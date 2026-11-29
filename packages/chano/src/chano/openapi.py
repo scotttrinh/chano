@@ -528,7 +528,7 @@ def _body_media_types(body: Sequence[RequestInput]) -> tuple[str, ...]:
     allowed: list[str] | None = None
     for request_input in body:
         for field in request_input.fields:
-            if not field.media_types:
+            if field.media_types is None:
                 continue
             if allowed is None:
                 allowed = list(dict.fromkeys(field.media_types))

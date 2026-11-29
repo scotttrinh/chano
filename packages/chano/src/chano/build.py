@@ -285,19 +285,25 @@ def _read_prerender(module: ModuleType, route: Route) -> bool:
 
 def _read_prerender_config(module: ModuleType, file: Path) -> dict[str, object] | None:
     """Read and validate module-level ``revalidate`` (and optional ``bypass_token``)."""
-    if not hasattr(module, "revalidate"):
-        return None
-    raw = module.revalidate
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
-        raise ValueError(f"invalid `revalidate` in {file}: expected a positive number")
-    config: dict[str, object] = {"expiration": raw}
-    if hasattr(module, "bypass_token"):
+    has_bypass = hasattr(module, "bypass_token")
+    if has_bypass:
         token = module.bypass_token
         if not isinstance(token, str) or not token.strip():
             raise ValueError(
                 f"invalid `bypass_token` in {file}: expected a non-empty string"
             )
-        config["bypassToken"] = token
+    if not hasattr(module, "revalidate"):
+        if has_bypass:
+            raise ValueError(
+                f"`bypass_token` in {file} requires `revalidate` to be set"
+            )
+        return None
+    raw = module.revalidate
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        raise ValueError(f"invalid `revalidate` in {file}: expected a positive number")
+    config: dict[str, object] = {"expiration": raw}
+    if has_bypass:
+        config["bypassToken"] = module.bypass_token
     return config
 
 

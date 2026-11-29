@@ -21,9 +21,7 @@ def _is_html_response(response: Response) -> bool:
         return False
     content_type = response.headers.get("content-type", "")
     media_type = content_type.split(";", 1)[0].strip().lower()
-    if media_type:
-        return media_type == "text/html"
-    return response.media_type == "text/html"
+    return media_type == "text/html"
 
 
 def _targets_match(hx_target: str, target: str) -> bool:

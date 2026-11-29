@@ -59,6 +59,7 @@ class Request:
         self._body_done = asyncio.Event()
         self._disconnected = False
         self.path_params: dict[str, str] = {}
+        self.base_path: str = (scope.get("root_path") or "").rstrip("/")
         # Generated eagerly so concurrent first reads of ``id`` agree.
         self._generated_id = uuid.uuid4().hex
 

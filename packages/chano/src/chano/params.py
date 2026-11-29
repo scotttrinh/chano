@@ -468,12 +468,34 @@ class Endpoint:
         kwargs: dict[str, Any] = {}
         body = _MISSING
         content_type = request.headers.get("content-type")
-        if any(field.embed for field in self.fields):  # keys of a JSON object
+        media_type = _parse_media_type(content_type)
+        strict_body = media_type != "application/x-www-form-urlencoded"
+        if any(field.embed for field in self.fields):  # keys of an object
+            allowed: list[str] | None = None
+            embedded_list_fields: set[str] = set()
+            embedded_bool_fields: set[str] = set()
+            for field in self.fields:
+                if not field.embed:
+                    continue
+                if field.is_list:
+                    embedded_list_fields.add(field.alias)
+                if _is_bool_type(field.annotation):
+                    embedded_bool_fields.add(field.alias)
+                if field.media_types is None:
+                    continue
+                if allowed is None:
+                    allowed = list(dict.fromkeys(field.media_types))
+                else:
+                    accepted = set(field.media_types)
+                    allowed = [mt for mt in allowed if mt in accepted]
             body = _decode_body(
                 await request.body(),
                 dict[str, Any],
                 errors,
                 content_type=content_type,
+                allowed_media_types=tuple(allowed) if allowed is not None else None,
+                list_fields=embedded_list_fields,
+                bool_fields=embedded_bool_fields,
             )
 
         for field in self.fields:
@@ -501,7 +523,9 @@ class Endpoint:
                 raw = (
                     body.get(field.alias, _MISSING) if isinstance(body, dict) else body
                 )
-                kwargs[field.name] = _convert(field, raw, strict=True, errors=errors)
+                kwargs[field.name] = _convert(
+                    field, raw, strict=strict_body, errors=errors
+                )
             else:
                 # Path, query, header and cookie values are strings: convert
                 # leniently.
@@ -557,23 +581,74 @@ def _error(loc: list[Any], exc: msgspec.MsgspecError) -> dict[str, Any]:
     return {"loc": loc, "msg": msg}
 
 
-def _form_list_fields(annotation: Any) -> set[str]:
+def _parse_media_type(content_type: str | None) -> str:
+    media_type = (
+        content_type.split(";", 1)[0].strip().lower()
+        if content_type
+        else "application/json"
+    )
+    return media_type or "application/json"
+
+
+def _is_bool_type(annotation: Any) -> bool:
+    annotation = _unwrap_type(annotation)
+    origin = get_origin(annotation)
+    if origin in (Union, types.UnionType):
+        non_none = [
+            arg
+            for arg in get_args(annotation)
+            if _unwrap_type(arg) not in (None, type(None))
+        ]
+        return bool(non_none) and all(_is_bool_type(arg) for arg in non_none)
+    return annotation is bool
+
+
+def _coerce_form_bool(value: Any) -> Any:
+    if isinstance(value, str):
+        lower = value.lower()
+        if lower in ("on", "true", "1", "yes"):
+            return True
+        if lower in ("off", "false", "0", "no"):
+            return False
+    return value
+
+
+def _iter_model_fields(annotation: Any) -> Iterator[tuple[str, Any]]:
     target = _unwrap_type(annotation)
+    origin = get_origin(target)
+    if origin in (Union, types.UnionType):
+        for arg in get_args(target):
+            if _unwrap_type(arg) not in (None, type(None)):
+                yield from _iter_model_fields(arg)
+        return
     if isinstance(target, type) and issubclass(target, msgspec.Struct):
-        return {
-            f.encode_name
-            for f in msgspec.structs.fields(target)
-            if _is_list_type(f.type)
-        }
-    if is_pydantic_model(target):
-        return {
-            getattr(info, "alias", None) or name
-            for name, info in getattr(target, "model_fields", {}).items()
-            if _is_list_type(info.annotation)
-        }
-    if dataclasses.is_dataclass(target):
-        return {f.name for f in dataclasses.fields(target) if _is_list_type(f.type)}
-    return set()
+        for f in msgspec.structs.fields(target):
+            yield f.encode_name, f.type
+    elif is_pydantic_model(target):
+        for name, info in getattr(target, "model_fields", {}).items():
+            yield getattr(info, "alias", None) or name, info.annotation
+    elif dataclasses.is_dataclass(target):
+        for f in dataclasses.fields(target):
+            yield f.name, f.type
+    elif isinstance(target, type) and hasattr(target, "__attrs_attrs__"):
+        for attr in target.__attrs_attrs__:
+            yield attr.name, attr.type
+
+
+def _form_list_fields(annotation: Any) -> set[str]:
+    return {
+        name
+        for name, field_type in _iter_model_fields(annotation)
+        if _is_list_type(field_type)
+    }
+
+
+def _form_bool_fields(annotation: Any) -> set[str]:
+    return {
+        name
+        for name, field_type in _iter_model_fields(annotation)
+        if _is_bool_type(field_type)
+    }
 
 
 def _decode_body(
@@ -584,14 +659,10 @@ def _decode_body(
     adapter: Any = None,
     content_type: str | None = None,
     allowed_media_types: tuple[str, ...] | None = None,
+    list_fields: set[str] | None = None,
+    bool_fields: set[str] | None = None,
 ) -> Any:
-    media_type = (
-        content_type.split(";", 1)[0].strip().lower()
-        if content_type
-        else "application/json"
-    )
-    if not media_type:
-        media_type = "application/json"
+    media_type = _parse_media_type(content_type)
 
     if allowed_media_types is not None and media_type not in allowed_media_types:
         raise UnsupportedMediaType(f"Unsupported media type: {media_type}")
@@ -614,9 +685,22 @@ def _decode_body(
             errors.append({"loc": ["body"], "msg": str(exc)})
             return None
         parsed = parse_qs(text, keep_blank_values=True)
-        list_fields = _form_list_fields(annotation)
+        resolved_list_fields = (
+            list_fields if list_fields is not None else _form_list_fields(annotation)
+        )
+        resolved_bool_fields = (
+            bool_fields if bool_fields is not None else _form_bool_fields(annotation)
+        )
         data = {
-            key: values if key in list_fields else values[-1]
+            key: (
+                values
+                if key in resolved_list_fields
+                else (
+                    _coerce_form_bool(values[-1])
+                    if key in resolved_bool_fields
+                    else values[-1]
+                )
+            )
             for key, values in parsed.items()
         }
         if adapter is not None:

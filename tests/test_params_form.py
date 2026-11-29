@@ -193,3 +193,95 @@ def test_form_dict_body():
     )
     assert res.status_code == 200
     assert res.json() == {"a": "1", "b": "3"}
+
+
+def test_embedded_multi_field_body_form_decoding_and_media_types():
+    app = Chano()
+
+    async def create(
+        title: Annotated[str, Body()],
+        priority: Annotated[int, Body()] = 1,
+        done: Annotated[bool, Body()] = False,
+        tags: Annotated[list[str] | None, Body()] = None,
+    ) -> dict[str, Any]:
+        return {
+            "title": title,
+            "priority": priority,
+            "done": done,
+            "tags": tags or [],
+        }
+
+    app.add_route("/embedded", create, ["POST"])
+
+    async def json_only(
+        title: Annotated[str, Body(media_types=("application/json",))],
+        priority: Annotated[int, Body()] = 1,
+    ) -> dict[str, Any]:
+        return {"title": title, "priority": priority}
+
+    app.add_route("/embedded-json", json_only, ["POST"])
+
+    client = make_client(app)
+
+    res_form = client(
+        "POST",
+        "/embedded",
+        content=b"title=Buy+milk&priority=3&done=on&tags=home&tags=errand",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_form.status_code == 200
+    assert res_form.json() == {
+        "title": "Buy milk",
+        "priority": 3,
+        "done": True,
+        "tags": ["home", "errand"],
+    }
+
+    res_json_strict = client(
+        "POST",
+        "/embedded",
+        content=b'{"title": "Buy milk", "priority": "3"}',
+        headers={"content-type": "application/json"},
+    )
+    assert res_json_strict.status_code == 422
+
+    res_415 = client(
+        "POST",
+        "/embedded-json",
+        content=b"title=Buy+milk&priority=3",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_415.status_code == 415
+
+    res_200 = client(
+        "POST",
+        "/embedded-json",
+        content=b'{"title": "Buy milk", "priority": 3}',
+        headers={"content-type": "application/json"},
+    )
+    assert res_200.status_code == 200
+    assert res_200.json() == {"title": "Buy milk", "priority": 3}
+
+
+def test_optional_union_body_form_list_and_checkbox_coercion():
+    app = Chano()
+
+    async def create(body: Annotated[TodoIn | None, Body()] = None) -> TodoIn | None:
+        return body
+
+    app.add_route("/optional", create, ["POST"])
+    client = make_client(app)
+
+    res = client(
+        "POST",
+        "/optional",
+        content=b"title=on&done=on&tags=a&tags=b",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "title": "on",
+        "priority": 1,
+        "done": True,
+        "tags": ["a", "b"],
+    }

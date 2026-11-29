@@ -138,3 +138,23 @@ def test_depends_get_htmx_in_chano_route():
             }
 
     asyncio.run(run())
+
+
+def test_depends_get_htmx_propagates_chano_base_path_without_root_path():
+    app = Chano(base_path="/web")
+
+    async def route_handler(hx: Htmx = Depends(get_htmx)) -> dict[str, str]:
+        return {"base_path": hx.base_path, "url": hx.url("/todos/1")}
+
+    app.add_route("/web/todos", route_handler, ["GET"])
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            res = await client.get("/web/todos")
+            assert res.status_code == 200
+            assert res.json() == {"base_path": "/web", "url": "/web/todos/1"}
+
+    asyncio.run(run())

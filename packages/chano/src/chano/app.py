@@ -512,6 +512,9 @@ class Chano:
             return
 
         request = Request(scope, receive)
+        request.base_path = self.base_path.rstrip("/") or (
+            scope.get("root_path") or ""
+        ).rstrip("/")
         async with _after_scope(self.after_backend):
             try:
                 response = await self._handle(request)

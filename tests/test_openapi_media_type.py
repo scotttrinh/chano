@@ -123,3 +123,28 @@ def test_openapi_body_media_types_intersects_across_consumers():
     spec = app.openapi()
     op = spec["paths"]["/todos"]["post"]
     assert list(op["requestBody"]["content"]) == ["application/json"]
+
+
+def test_openapi_body_empty_media_types_matches_runtime():
+    from tests.helpers import make_client
+
+    app = Chano()
+
+    async def create(
+        body: Annotated[TodoIn, Body(media_types=())],
+    ) -> JsonOk[TodoIn]:
+        return JsonOk(body)
+
+    app.add_route("/none", create, ["POST"])
+    spec = app.openapi()
+    op = spec["paths"]["/none"]["post"]
+    assert op["requestBody"]["content"] == {}
+
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/none",
+        content=b'{"title": "test"}',
+        headers={"content-type": "application/json"},
+    )
+    assert res.status_code == 415

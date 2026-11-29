@@ -315,3 +315,32 @@ def test_prerender_with_base_path_and_validation_errors(
     )
     with pytest.raises(ValueError, match="revalidate"):
         plan_build(proj_bad_reval, platform=None)
+
+    proj_bad_bypass = tmp_path / "bad_bypass"
+    proj_bad_bypass.mkdir()
+    (proj_bad_bypass / "pyproject.toml").write_text(
+        '[project]\nname = "bad-bypass"\nversion = "0.1.0"\n'
+    )
+    (proj_bad_bypass / "app").mkdir()
+    (proj_bad_bypass / "app" / "route.py").write_text(
+        "bypass_token = 'secret-bypass-token'\n"
+        "async def GET() -> dict[str, str]:\n"
+        "    return {'ok': 'no'}\n"
+    )
+    with pytest.raises(ValueError, match="bypass_token"):
+        plan_build(proj_bad_bypass, platform=None)
+
+    proj_empty_bypass = tmp_path / "empty_bypass"
+    proj_empty_bypass.mkdir()
+    (proj_empty_bypass / "pyproject.toml").write_text(
+        '[project]\nname = "empty-bypass"\nversion = "0.1.0"\n'
+    )
+    (proj_empty_bypass / "app").mkdir()
+    (proj_empty_bypass / "app" / "route.py").write_text(
+        "revalidate = 60\n"
+        "bypass_token = '   '\n"
+        "async def GET() -> dict[str, str]:\n"
+        "    return {'ok': 'no'}\n"
+    )
+    with pytest.raises(ValueError, match="bypass_token"):
+        plan_build(proj_empty_bypass, platform=None)

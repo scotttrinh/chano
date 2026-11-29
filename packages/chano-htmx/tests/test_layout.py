@@ -10,6 +10,7 @@ from chano.responses import (
     SSEResponse,
     StreamingResponse,
 )
+from chano.status import Accepted
 from chano_htmx.layout import layout
 
 
@@ -46,6 +47,9 @@ def test_nested_layouts_direct_boosted_targeted_and_passthrough():
         async def hx_redirect() -> HTMLResponse:
             return HTMLResponse("", headers={"HX-Redirect": "/login"})
 
+        async def accepted_empty() -> Accepted:
+            return Accepted()
+
         app.add_route("/dash/stats", stats, ["GET"], boundaries=[root_b, dash_b])
         app.add_route("/dash/json", json_data, ["GET"], boundaries=[root_b, dash_b])
         app.add_route("/dash/stream", stream_data, ["GET"], boundaries=[root_b, dash_b])
@@ -53,6 +57,9 @@ def test_nested_layouts_direct_boosted_targeted_and_passthrough():
         app.add_route("/dash/empty", no_content, ["GET"], boundaries=[root_b, dash_b])
         app.add_route(
             "/dash/redirect", hx_redirect, ["GET"], boundaries=[root_b, dash_b]
+        )
+        app.add_route(
+            "/dash/accepted", accepted_empty, ["POST"], boundaries=[root_b, dash_b]
         )
 
         transport = httpx.ASGITransport(app=app)
@@ -100,5 +107,9 @@ def test_nested_layouts_direct_boosted_targeted_and_passthrough():
             res_redir = await client.get("/dash/redirect")
             assert res_redir.headers["hx-redirect"] == "/login"
             assert res_redir.text == ""
+
+            res_accepted = await client.post("/dash/accepted")
+            assert res_accepted.status_code == 202
+            assert res_accepted.text == ""
 
     asyncio.run(run())
