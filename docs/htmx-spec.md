@@ -54,31 +54,31 @@ Enable first-class HTMX support for Chano applications while keeping `chano` cor
 
 ---
 
-## 2. `chano-htmx` Package Architecture
+## 2. `chano-htmx` Package Architecture (HTMX 4)
 
 `chano-htmx` depends only on `chano` (and `msgspec` transitively). Because routes and boundaries import it normally, Chano's static AST import tracer (`_trace.py`) automatically bundles it only into the serverless functions that use it.
 
 ### 2.1 Request Primitives (`Htmx` via `Depends`)
 
-- `Htmx` (frozen `msgspec.Struct`) injected via `htmx: Htmx = Depends(get_htmx)`:
+- `Htmx` (frozen `msgspec.Struct`) injected via `htmx: Htmx = Depends(get_htmx)` targeting HTMX 4 headers:
   - `request: bool` (`HX-Request == "true"`)
+  - `request_type: Literal["partial", "full"] | None` (`HX-Request-Type`: `"partial"` or `"full"`)
   - `boosted: bool` (`HX-Boosted == "true"`)
   - `history_restore: bool` (`HX-History-Restore-Request == "true"`)
-  - `target: str | None` (`HX-Target`)
-  - `trigger: str | None` (`HX-Trigger`)
-  - `trigger_name: str | None` (`HX-Trigger-Name`)
+  - `target: str | None` (`HX-Target`, formatted as `tag#id` or `tag`)
+  - `source: str | None` (`HX-Source`, formatted as `tag#id` or `tag`)
   - `current_url: str | None` (`HX-Current-URL`)
-  - `prompt: str | None` (`HX-Prompt`)
+  - `is_partial` property (`True` for partial swaps, `False` for `"full"`, `HX-Boosted`, or `HX-History-Restore-Request`)
 - `base_path`-aware URL helper (e.g., `htmx.url("/todos/1")`) that prefixes `request.base_path` so `hx-get` / `hx-post` attributes work identically in local dev and deployed prefixes.
 
 ### 2.2 Response Primitives & `HxHeaders` Builder
 
-- **`HTMLOutcome[T]` (`Ok[T]`, `Created[T]`, `Accepted[T]`, etc.):** Subclasses of `chano.responses.Outcome[T]` with `media_type = "text/html"` and `render()` delegating to `HtmxRenderer` or `__html__()`.
-- **`Fragment(*parts)` & `OOB(content, *, swap="outerHTML", target=None)`:** Compose multiple rendered `Struct`s, `__html__()` objects, or Out-of-Band swap blocks (`hx-swap-oob="..."`) into a single `text/html` response.
+- **`HTMLOutcome[T]` (`Ok[T]`, `Created[T]`, `Accepted[T]`):** Subclasses of `chano.responses.Outcome[T]` with `media_type = "text/html"` and `render()` honoring `__html__()` and HTML-escaping plain strings.
+- **`Fragment(*parts)`, `Partial(content, *, target=None, id=None, swap=None)`, & `OOB(content, *, swap="outerHTML", target=None)`:** Compose multiple rendered `Struct`s, `__html__()` objects, HTMX 4 `<hx-partial>` elements, or `hx-swap-oob` blocks into a single `text/html` response.
 - **`HxResponseHeaders` (`TypedDict`) & `HxHeaders` Builder:**
-  - `HxResponseHeaders` defines typed keys (`HX-Location`, `HX-Push-Url`, `HX-Redirect`, `HX-Refresh`, `HX-Replace-Url`, `HX-Reswap`, `HX-Retarget`, `HX-Reselect`, `HX-Trigger`, `HX-Trigger-After-Settle`, `HX-Trigger-After-Swap`).
-  - `HxHeaders` provides a fluent builder (`HxHeaders().trigger("todo-created").retarget("#list").reswap("beforeend")`) that is usable directly as `headers=...` (a `dict[str, str]` subclass or `.build()`), alongside standalone helper functions (`hx_trigger(...)`, `hx_redirect(...)`, etc.).
-- **HTMX + SSE:** `sse_fragment(event, data, renderer=...)` renders a `Struct` or `Fragment` into a `chano.ServerSentEvent` for `hx-ext="sse"`.
+  - `HxResponseHeaders` defines HTMX 4 typed keys (`HX-Location`, `HX-Push-Url`, `HX-Redirect`, `HX-Refresh`, `HX-Replace-Url`, `HX-Reswap`, `HX-Retarget`, `HX-Reselect`, `HX-Trigger`). (HTMX 4 consolidates `HX-Trigger-After-Swap` / `HX-Trigger-After-Settle` into `HX-Trigger`.)
+  - `HxHeaders` provides a fluent builder (`HxHeaders().trigger("todo-created").retarget("#list").reswap("beforeend")`) that is usable directly as `headers=...` (a `dict[str, str]` subclass with `.build()`), alongside standalone helper functions (`hx_trigger(...)`, `hx_redirect(...)`, etc.).
+- **HTMX + SSE:** `sse_fragment(event, data, renderer=...)` and `async_sse_fragment(...)` render a `Struct` or `Fragment` into a `chano.ServerSentEvent` for HTMX 4's `hx-sse` extension.
 
 ### 2.3 `Struct` → Fragment Rendering (`HtmxRenderer`)
 
@@ -92,22 +92,21 @@ Enable first-class HTMX support for Chano applications while keeping `chano` cor
 
 - **`negotiate(renderer, *, layout=None)`** (for `Boundary.negotiate`):
   - Extracts `payload = result.content` if `isinstance(result, Outcome)` else `result` (preserving `result.status_code` and `result.headers` when present).
-  - If `HX-Request: true`: returns `htmx.Ok` (or matching status `HTMLOutcome`) with `Vary: HX-Request, Accept`.
+  - If `HX-Request: true`: returns `HTMLResponse` with `Vary: HX-Request, Accept` (applying `layout` when `HX-Request-Type: full`, `HX-Boosted: true`, or `HX-History-Restore-Request: true`).
   - Else if `Accept` prefers/matches `text/html`: renders `layout(fragment, request)` if `layout` is provided, otherwise the bare fragment, with `Vary: HX-Request, Accept`.
   - Else if `Accept` matches `application/json` (or `*/*`): returns `JSONResponse(payload)` (preserving status/headers) with `Vary: HX-Request, Accept`.
   - Else: raises `NotAcceptable` (**406**).
 - **`html_error_recover(renderer, *, validation_status=422)`** (for `Boundary.recover`):
-  - When `HX-Request: true` (or `Accept: text/html`), renders `RequestValidationError` (422) and `Failure`s (404, 403, 406, 415, etc.) into HTML error fragments (using registered error renderers or a default HTML snippet).
-  - For non-HTML API clients, returns `None` so Chano's default JSON `Failure` response is emitted.
+  - When `HX-Request: true` (or `Accept: text/html`), renders `RequestValidationError` (422) and `Failure`s (404, 403, 406, 415, etc.) into HTML error fragments (which HTMX 4 swaps into the target by default).
+  - For non-HTML API clients, re-raises `exc` so Chano's default JSON `Failure` response is emitted.
 
 ### 2.5 Nested `Boundary` Layouts (`layout`)
 
 `Boundary.wrap` in `chano` already composes root-to-leaf (`app/boundary.py` outermost, sub-folder `boundary.py` inner). `chano-htmx` provides `layout(fn, *, target=None)` as a standard `Wrap` middleware:
 
 - Runs outside `negotiate` and `recover`, passing through non-`text/html` responses, `StreamingResponse`/`SSEResponse`, `204`/`304`, and `HX-Redirect`/`HX-Location` responses untouched while preserving status, headers, and cookies.
-- **Direct navigation (`HX-Request` absent):** All ancestor layouts wrap leaf → root into a full HTML document.
-- **Targeted HTMX swap (`HX-Request: true`):** If `HX-Target` matches a layout's `target` (e.g., `#dash`), wrapping stops inside that layout (partial layout rendering); otherwise all layouts are skipped so only the bare fragment is returned.
-- **`HX-Boosted: true`:** Wraps up to the root shell so HTMX swaps `<body>` and `<title>` seamlessly.
+- **Direct navigation / `HX-Request-Type: full` / `HX-Boosted: true` / `HX-History-Restore-Request: true`:** All ancestor layouts wrap leaf → root into a full HTML document.
+- **Targeted partial HTMX swap (`HX-Request: true`):** If `HX-Target` matches a layout's `target` (matching `#id` or `tag#id`, e.g. `section#dash`), wrapping stops inside that layout (partial layout rendering); otherwise all layouts are skipped so only the bare fragment is returned.
 
 ---
 

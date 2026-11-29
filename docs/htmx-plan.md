@@ -549,7 +549,7 @@ jj squash --into TASK --use-destination-message
 **Interfaces:**
 - Consumes: `Request` from `chano.requests`.
 - Produces:
-  - `Htmx(msgspec.Struct, frozen=True)` with fields `request: bool`, `boosted: bool`, `history_restore: bool`, `target: str | None`, `trigger: str | None`, `trigger_name: str | None`, `current_url: str | None`, `prompt: str | None`, `base_path: str = ""`, and method `url(self, path: str) -> str`.
+  - `Htmx(msgspec.Struct, frozen=True)` with fields `request: bool`, `request_type: Literal["partial", "full"] | None`, `boosted: bool`, `history_restore: bool`, `target: str | None`, `source: str | None`, `current_url: str | None`, `base_path: str = ""`, property `is_partial: bool`, and method `url(self, path: str) -> str`.
   - `get_htmx(request: Request) -> Htmx`.
 
 - [ ] **Step 1: Write the failing test**
@@ -666,10 +666,10 @@ jj squash --into TASK --use-destination-message
 - Consumes: `Outcome`, `ServerSentEvent` from `chano.responses`.
 - Produces:
   - `HTMLOutcome[T](Outcome[T])`, `Ok[T]`, `Created[T]`, `Accepted[T]` (`media_type = "text/html"`).
-  - `Fragment(*parts: Any)`, `OOB(content: Any, *, swap: str = "outerHTML", target: str | None = None)`.
-  - `HxResponseHeaders(TypedDict, total=False)` and `HxHeaders(dict[str, str])` fluent builder (`trigger`, `trigger_after_settle`, `trigger_after_swap`, `retarget`, `reswap`, `reselect`, `redirect`, `refresh`, `push_url`, `replace_url`, `location`, `build()`).
+  - `Fragment(*parts: Any)`, `Partial(content: Any, *, target: str | None = None, id: str | None = None, swap: str | None = None)`, `OOB(content: Any, *, swap: str = "outerHTML", target: str | None = None)`.
+  - `HxResponseHeaders(TypedDict, total=False)` and `HxHeaders(dict[str, str])` fluent builder (`trigger`, `retarget`, `reswap`, `reselect`, `redirect`, `refresh`, `push_url`, `replace_url`, `location`, `build()`).
   - Standalone helpers `hx_trigger(...)`, `hx_redirect(...)`, `hx_refresh()`, `hx_retarget(...)`, `hx_reswap(...)`, `hx_push_url(...)`.
-  - `sse_fragment(event: str, data: Any, *, renderer: HtmxRenderer | None = None, id: str | None = None, retry: int | None = None) -> ServerSentEvent`.
+  - `sse_fragment(event: str, data: Any, *, renderer: RendererProtocol | None = None, id: str | None = None, retry: int | None = None) -> ServerSentEvent` and `async_sse_fragment(...)`.
 
 - [ ] **Step 1: Write the failing test**
 

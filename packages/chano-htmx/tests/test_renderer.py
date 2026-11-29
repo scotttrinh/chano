@@ -3,7 +3,7 @@ import asyncio
 import msgspec
 
 from chano_htmx.renderer import HtmxRenderer
-from chano_htmx.responses import OOB, Fragment
+from chano_htmx.responses import OOB, Fragment, Partial
 
 
 class Todo(msgspec.Struct):
@@ -53,11 +53,15 @@ def test_renderer_async_generic_origin_fragment_oob_and_response():
 
         frag = Fragment(
             Todo(title="Main"),
+            Partial(Todo(title="Count"), target="#count", swap="innerHTML"),
             OOB(Todo(title="Side"), target="#sidebar"),
         )
         rendered_frag = await renderer.render(frag)
         assert rendered_frag == (
-            '<li>Main</li><li hx-swap-oob="outerHTML:#sidebar">Side</li>'
+            "<li>Main</li>"
+            '<hx-partial hx-target="#count" hx-swap="innerHTML">'
+            "<li>Count</li></hx-partial>"
+            '<li hx-swap-oob="outerHTML:#sidebar">Side</li>'
         )
 
         res = await renderer.render_response(

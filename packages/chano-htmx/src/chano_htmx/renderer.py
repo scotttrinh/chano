@@ -8,7 +8,14 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, get_origin
 
 from chano.responses import HTMLResponse
-from chano_htmx.responses import OOB, Fragment, _render_html, _wrap_oob
+from chano_htmx.responses import (
+    OOB,
+    Fragment,
+    Partial,
+    _render_html,
+    _wrap_oob,
+    _wrap_partial,
+)
 
 type RenderFn[T] = Callable[[T], str | Awaitable[str]]
 
@@ -55,13 +62,22 @@ class HtmxRenderer:
                 rendered = await rendered
             if isinstance(rendered, str):
                 return rendered
-            if isinstance(rendered, (Fragment, OOB)):
+            if isinstance(rendered, (Fragment, OOB, Partial)):
                 return await self.render(rendered)
             return _render_html(rendered)
 
         if isinstance(value, Fragment):
             parts = [await self.render(part) for part in value.parts]
             return "".join(parts)
+
+        if isinstance(value, Partial):
+            rendered = await self.render(value.content)
+            return _wrap_partial(
+                rendered,
+                target=value.target,
+                id=value.id,
+                swap=value.swap,
+            )
 
         if isinstance(value, OOB):
             rendered = await self.render(value.content)

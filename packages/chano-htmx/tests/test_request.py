@@ -28,19 +28,22 @@ def test_get_htmx_parses_headers_and_builds_base_path_urls():
     req = _make_request(
         {
             "HX-Request": "true",
+            "HX-Request-Type": "partial",
             "HX-Boosted": "true",
-            "HX-Target": "todo-list",
-            "HX-Trigger": "add-btn",
+            "HX-Target": "ul#todo-list",
+            "HX-Source": "button#add-btn",
         },
         root_path="/web",
     )
     hx = get_htmx(req)
     assert isinstance(hx, Htmx)
     assert hx.request is True
+    assert hx.request_type == "partial"
+    assert hx.is_partial is True
     assert hx.boosted is True
     assert hx.history_restore is False
-    assert hx.target == "todo-list"
-    assert hx.trigger == "add-btn"
+    assert hx.target == "ul#todo-list"
+    assert hx.source == "button#add-btn"
     assert hx.url("/todos/1") == "/web/todos/1"
     assert hx.url("/") == "/web/"
 
@@ -50,13 +53,13 @@ def test_get_htmx_non_htmx_defaults_and_url_without_base_path():
     hx = get_htmx(req)
     assert hx == Htmx()
     assert hx.request is False
+    assert hx.request_type is None
+    assert hx.is_partial is False
     assert hx.boosted is False
     assert hx.history_restore is False
     assert hx.target is None
-    assert hx.trigger is None
-    assert hx.trigger_name is None
+    assert hx.source is None
     assert hx.current_url is None
-    assert hx.prompt is None
     assert hx.base_path == ""
     assert hx.url("/todos/1") == "/todos/1"
     assert hx.url("todos/1") == "/todos/1"
@@ -66,22 +69,23 @@ def test_get_htmx_non_htmx_defaults_and_url_without_base_path():
 def test_get_htmx_all_headers_and_trailing_slash_base_path():
     req = _make_request(
         {
-            "HX-Request": "false",
+            "HX-Request": "true",
+            "HX-Request-Type": "full",
             "HX-Boosted": "false",
             "HX-History-Restore-Request": "true",
-            "HX-Trigger-Name": "title",
+            "HX-Source": "a#nav-link",
             "HX-Current-URL": "https://example.com/todos",
-            "HX-Prompt": "Confirm?",
         },
         root_path="/web/",
     )
     hx = get_htmx(req)
-    assert hx.request is False
+    assert hx.request is True
+    assert hx.request_type == "full"
+    assert hx.is_partial is False
     assert hx.boosted is False
     assert hx.history_restore is True
-    assert hx.trigger_name == "title"
+    assert hx.source == "a#nav-link"
     assert hx.current_url == "https://example.com/todos"
-    assert hx.prompt == "Confirm?"
     assert hx.url("/todos/1") == "/web/todos/1"
     assert hx.url("/") == "/web/"
 

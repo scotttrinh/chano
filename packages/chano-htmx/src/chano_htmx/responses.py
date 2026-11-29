@@ -86,8 +86,6 @@ HxResponseHeaders = TypedDict(
         "HX-Retarget": str,
         "HX-Reselect": str,
         "HX-Trigger": str,
-        "HX-Trigger-After-Settle": str,
-        "HX-Trigger-After-Swap": str,
     },
     total=False,
 )
@@ -143,12 +141,6 @@ class HxHeaders(dict[str, str]):
 
     def trigger(self, event: str, detail: Any = None) -> Self:
         return self._set_trigger("HX-Trigger", event, detail)
-
-    def trigger_after_settle(self, event: str, detail: Any = None) -> Self:
-        return self._set_trigger("HX-Trigger-After-Settle", event, detail)
-
-    def trigger_after_swap(self, event: str, detail: Any = None) -> Self:
-        return self._set_trigger("HX-Trigger-After-Swap", event, detail)
 
     def retarget(self, target: str) -> Self:
         self["HX-Retarget"] = target
@@ -235,6 +227,49 @@ def _wrap_oob(rendered: str, swap: str, target: str | None) -> str:
         rest = stripped[match.end() :]
         return f"<{tag}{attrs} {attr}{suffix}{rest}"
     return f"<div {attr}>{rendered}</div>"
+
+
+class Partial:
+    """Wrap HTML content in an HTMX 4 ``<hx-partial>`` element."""
+
+    def __init__(
+        self,
+        content: Any,
+        *,
+        target: str | None = None,
+        id: str | None = None,
+        swap: str | None = None,
+    ) -> None:
+        self.content = content
+        self.target = target
+        self.id = id
+        self.swap = swap
+
+    def __html__(self) -> str:
+        return _wrap_partial(
+            _render_html(self.content),
+            target=self.target,
+            id=self.id,
+            swap=self.swap,
+        )
+
+
+def _wrap_partial(
+    rendered: str,
+    *,
+    target: str | None = None,
+    id: str | None = None,
+    swap: str | None = None,
+) -> str:
+    attrs: list[str] = []
+    if id is not None:
+        attrs.append(f'id="{html.escape(id, quote=True)}"')
+    if target is not None:
+        attrs.append(f'hx-target="{html.escape(target, quote=True)}"')
+    if swap is not None:
+        attrs.append(f'hx-swap="{html.escape(swap, quote=True)}"')
+    attr_str = (" " + " ".join(attrs)) if attrs else ""
+    return f"<hx-partial{attr_str}>{rendered}</hx-partial>"
 
 
 class OOB:

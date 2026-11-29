@@ -25,7 +25,11 @@ def _is_html_response(response: Response) -> bool:
 
 
 def _targets_match(hx_target: str, target: str) -> bool:
-    return hx_target == target or hx_target.lstrip("#") == target.lstrip("#")
+    if hx_target == target:
+        return True
+    if target.startswith("#") and "#" in hx_target:
+        return hx_target.split("#", 1)[1] == target[1:]
+    return False
 
 
 def layout(
@@ -45,10 +49,15 @@ def layout(
 
         req_headers = request.headers
         hx_request = req_headers.get("hx-request") == "true"
+        hx_request_type = req_headers.get("hx-request-type")
         hx_boosted = req_headers.get("hx-boosted") == "true"
+        hx_history_restore = req_headers.get("hx-history-restore-request") == "true"
         hx_target = req_headers.get("hx-target")
 
-        if hx_request and not hx_boosted:
+        is_full = hx_request_type == "full" or (
+            hx_request_type is None and (hx_boosted or hx_history_restore)
+        )
+        if hx_request and not is_full:
             if (
                 target is not None
                 and hx_target is not None

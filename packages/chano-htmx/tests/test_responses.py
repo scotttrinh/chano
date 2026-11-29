@@ -10,6 +10,7 @@ from chano_htmx.responses import (
     HxHeaders,
     HxResponseHeaders,
     Ok,
+    Partial,
     async_sse_fragment,
     hx_push_url,
     hx_redirect,
@@ -48,8 +49,6 @@ def test_hx_headers_all_methods_and_helpers():
         HxHeaders()
         .trigger("first")
         .trigger("second", {"n": 2})
-        .trigger_after_settle("settled")
-        .trigger_after_swap("swapped", {"ok": True})
         .reselect("#inner")
         .redirect("/done")
         .refresh()
@@ -62,8 +61,6 @@ def test_hx_headers_all_methods_and_helpers():
         "first": None,
         "second": {"n": 2},
     }
-    assert headers["HX-Trigger-After-Settle"] == "settled"
-    assert headers["HX-Trigger-After-Swap"] == '{"swapped":{"ok":true}}'
     assert headers["HX-Reselect"] == "#inner"
     assert headers["HX-Redirect"] == "/done"
     assert headers["HX-Refresh"] == "true"
@@ -85,13 +82,19 @@ def test_hx_headers_all_methods_and_helpers():
 # @lat: [[tests#Chano HTMX#HTML outcomes, fragments, OOB, and HX headers]]
 def test_fragment_oob_and_html_outcome():
     frag = Fragment(
-        SafeHtml("<li>1</li>"), OOB(SafeHtml("<span>2</span>"), target="#count")
+        SafeHtml("<li>1</li>"),
+        Partial(SafeHtml("<span>2</span>"), target="#count", swap="innerHTML"),
+        OOB(SafeHtml("<span>3</span>"), target="#badge"),
     )
     res = Ok(frag).render()
     assert res.status_code == 200
     assert res.media_type == "text/html"
     assert b"<li>1</li>" in res.body
-    assert b'hx-swap-oob="outerHTML:#count"' in res.body
+    assert (
+        b'<hx-partial hx-target="#count" hx-swap="innerHTML">'
+        b"<span>2</span></hx-partial>" in res.body
+    )
+    assert b'hx-swap-oob="outerHTML:#badge"' in res.body
 
     created = Created("<script>alert(1)</script>").render()
     assert created.status_code == 201
@@ -182,6 +185,7 @@ def test_public_exports():
         "Created",
         "Accepted",
         "Fragment",
+        "Partial",
         "OOB",
         "HxHeaders",
         "HxResponseHeaders",

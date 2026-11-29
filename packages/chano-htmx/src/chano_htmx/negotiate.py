@@ -119,10 +119,14 @@ def negotiate(
         _merge_vary(headers)
         req_headers = request.headers
         hx_request = req_headers.get("hx-request") == "true"
+        hx_request_type = req_headers.get("hx-request-type")
         hx_boosted = req_headers.get("hx-boosted") == "true"
+        hx_history_restore = req_headers.get("hx-history-restore-request") == "true"
 
         if hx_request:
-            use_layout = hx_boosted
+            use_layout = hx_request_type == "full" or (
+                hx_request_type is None and (hx_boosted or hx_history_restore)
+            )
             return await _render_html_response(
                 renderer,
                 value,
