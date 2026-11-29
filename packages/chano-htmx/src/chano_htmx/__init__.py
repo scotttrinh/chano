@@ -1,5 +1,8 @@
 """First-class HTMX support for Chano."""
 
+from chano_htmx.layout import layout
+from chano_htmx.negotiate import html_error_recover, negotiate
+from chano_htmx.renderer import HtmxRenderer
 from chano_htmx.request import Htmx, get_htmx
 from chano_htmx.responses import (
     OOB,
@@ -30,6 +33,7 @@ __all__ = [
     "Fragment",
     "HTMLOutcome",
     "Htmx",
+    "HtmxRenderer",
     "HxHeaders",
     "HxResponseHeaders",
     "Ok",
@@ -37,11 +41,14 @@ __all__ = [
     "__version__",
     "async_sse_fragment",
     "get_htmx",
+    "html_error_recover",
     "hx_push_url",
     "hx_redirect",
     "hx_refresh",
     "hx_reswap",
     "hx_retarget",
     "hx_trigger",
+    "layout",
+    "negotiate",
     "sse_fragment",
 ]

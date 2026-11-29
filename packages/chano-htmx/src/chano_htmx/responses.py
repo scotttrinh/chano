@@ -220,6 +220,23 @@ class Fragment:
         return "".join(_render_html(part) for part in self.parts)
 
 
+def _wrap_oob(rendered: str, swap: str, target: str | None) -> str:
+    oob_value = f"{swap}:{target}" if target else swap
+    attr = f'hx-swap-oob="{html.escape(oob_value, quote=True)}"'
+    stripped = rendered.strip()
+    match = _OPENING_TAG_RE.match(stripped)
+    if (
+        match
+        and "hx-swap-oob" not in match.group(2)
+        and _is_single_root_element(stripped)
+    ):
+        tag, attrs, self_close = match.group(1), match.group(2), match.group(3)
+        suffix = "/>" if self_close else ">"
+        rest = stripped[match.end() :]
+        return f"<{tag}{attrs} {attr}{suffix}{rest}"
+    return f"<div {attr}>{rendered}</div>"
+
+
 class OOB:
     """Wrap or annotate HTML content with ``hx-swap-oob`` for out-of-band swaps."""
 
@@ -235,21 +252,7 @@ class OOB:
         self.target = target
 
     def __html__(self) -> str:
-        oob_value = f"{self.swap}:{self.target}" if self.target else self.swap
-        attr = f'hx-swap-oob="{html.escape(oob_value, quote=True)}"'
-        rendered = _render_html(self.content)
-        stripped = rendered.strip()
-        match = _OPENING_TAG_RE.match(stripped)
-        if (
-            match
-            and "hx-swap-oob" not in match.group(2)
-            and _is_single_root_element(stripped)
-        ):
-            tag, attrs, self_close = match.group(1), match.group(2), match.group(3)
-            suffix = "/>" if self_close else ">"
-            rest = stripped[match.end() :]
-            return f"<{tag}{attrs} {attr}{suffix}{rest}"
-        return f"<div {attr}>{rendered}</div>"
+        return _wrap_oob(_render_html(self.content), self.swap, self.target)
 
 
 class HTMLOutcome[T](Outcome[T]):
