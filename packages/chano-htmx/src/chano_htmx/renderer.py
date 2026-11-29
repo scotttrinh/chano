@@ -45,10 +45,12 @@ class HtmxRenderer:
             fn = self._registry.get(orig_class)
             if fn is not None:
                 return fn
-        value_type = type(value)
-        if (fn := self._registry.get(value_type)) is not None:
-            return fn
-        return self._origin_registry.get(value_type)
+        for cls in type(value).__mro__:
+            if (fn := self._registry.get(cls)) is not None:
+                return fn
+            if (fn := self._origin_registry.get(cls)) is not None:
+                return fn
+        return None
 
     def has_renderer(self, value: Any) -> bool:
         """Return whether a custom renderer is registered for ``value``."""

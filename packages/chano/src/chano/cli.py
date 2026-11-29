@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import json
 import os
+import signal
 import subprocess
 import sys
 from importlib.util import find_spec
@@ -109,6 +110,48 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _spawn_watcher(command: str, cwd: Path) -> subprocess.Popen[bytes]:
+    if os.name != "nt":
+        return subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            start_new_session=True,
+        )
+    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    return subprocess.Popen(
+        command,
+        shell=True,
+        cwd=cwd,
+        creationflags=creationflags,
+    )
+
+
+def _stop_watcher(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
+            proc.wait()
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _cmd_dev(args: argparse.Namespace) -> None:
     try:
         import uvicorn
@@ -129,9 +172,7 @@ def _cmd_dev(args: argparse.Namespace) -> None:
     try:
         for asset in config.assets:
             if asset.dev is not None:
-                watchers.append(
-                    subprocess.Popen(asset.dev, shell=True, cwd=project_dir)
-                )
+                watchers.append(_spawn_watcher(asset.dev, project_dir))
         uvicorn.run(
             "chano.cli:dev_app",
             factory=True,
@@ -143,13 +184,7 @@ def _cmd_dev(args: argparse.Namespace) -> None:
         )
     finally:
         for proc in watchers:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+            _stop_watcher(proc)
 
 
 def _cmd_build(args: argparse.Namespace) -> None:

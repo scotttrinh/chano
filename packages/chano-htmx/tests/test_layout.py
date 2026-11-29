@@ -76,10 +76,16 @@ def test_nested_layouts_direct_boosted_targeted_and_passthrough():
         async with httpx.AsyncClient(
             transport=transport, base_url="http://test"
         ) as client:
+            expected_vary = (
+                "HX-Request, HX-Request-Type, HX-Boosted, "
+                "HX-History-Restore-Request, HX-Target"
+            )
+
             res_direct = await client.get("/dash/stats")
             assert (
                 res_direct.text == "<html><section id='dash'><p>ok</p></section></html>"
             )
+            assert res_direct.headers["vary"] == expected_vary
 
             res_partial = await client.get(
                 "/dash/stats",
@@ -90,6 +96,7 @@ def test_nested_layouts_direct_boosted_targeted_and_passthrough():
                 },
             )
             assert res_partial.text == "<section id='dash'><p>ok</p></section>"
+            assert res_partial.headers["vary"] == expected_vary
 
             res_frag = await client.get(
                 "/dash/stats",
@@ -100,6 +107,7 @@ def test_nested_layouts_direct_boosted_targeted_and_passthrough():
                 },
             )
             assert res_frag.text == "<p>ok</p>"
+            assert res_frag.headers["vary"] == expected_vary
 
             res_full = await client.get(
                 "/dash/stats",

@@ -15,7 +15,7 @@ from chano_htmx.responses import (
     Ok,
     Partial,
     RendererProtocol,
-    async_sse_fragment,
+    SupportsHtml,
     hx_push_url,
     hx_redirect,
     hx_refresh,
@@ -23,6 +23,7 @@ from chano_htmx.responses import (
     hx_retarget,
     hx_trigger,
     sse_fragment,
+    sync_sse_fragment,
 )
 
 __version__ = "0.1.0"
@@ -40,8 +41,8 @@ __all__ = [
     "Ok",
     "Partial",
     "RendererProtocol",
+    "SupportsHtml",
     "__version__",
-    "async_sse_fragment",
     "get_htmx",
     "html_error_recover",
     "hx_push_url",
@@ -53,4 +54,5 @@ __all__ = [
     "layout",
     "negotiate",
     "sse_fragment",
+    "sync_sse_fragment",
 ]

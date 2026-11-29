@@ -7,6 +7,15 @@ import msgspec
 from chano.requests import Request
 
 
+def _targets_match(hx_target: str, target: str) -> bool:
+    """Return ``True`` when ``hx_target`` matches ``target`` (with ``tag#id``)."""
+    if hx_target == target:
+        return True
+    if target.startswith("#") and "#" in hx_target:
+        return hx_target.split("#", 1)[1] == target[1:]
+    return False
+
+
 class Htmx(msgspec.Struct, frozen=True):
     """Typed HTMX 4 request headers and base-path-aware URL helper."""
 
@@ -27,6 +36,16 @@ class Htmx(msgspec.Struct, frozen=True):
         if self.request_type is not None:
             return self.request_type == "partial"
         return not self.boosted and not self.history_restore
+
+    def targets(self, selector: str) -> bool:
+        """Return ``True`` when ``HX-Target`` matches ``selector``.
+
+        Matches exact values (such as ``div#list`` or ``body``) and normalizes
+        HTMX 4 ``tag#id`` headers against ``#id`` selectors.
+        """
+        if self.target is None:
+            return False
+        return _targets_match(self.target, selector)
 
     def url(self, path: str) -> str:
         """Prefix ``path`` with ``base_path`` when mounted under a sub-path."""

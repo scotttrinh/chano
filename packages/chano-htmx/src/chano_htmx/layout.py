@@ -8,8 +8,17 @@ from collections.abc import Awaitable, Callable
 from chano.app import CallNext, Wrap
 from chano.requests import Request
 from chano.responses import HTMLResponse, Response, StreamingResponse
+from chano_htmx.negotiate import _merge_vary
+from chano_htmx.request import _targets_match
 
 _LAYOUT_STOP_KEY = "_chano_htmx_layout_stop"
+_LAYOUT_VARY_HEADERS = (
+    "HX-Request",
+    "HX-Request-Type",
+    "HX-Boosted",
+    "HX-History-Restore-Request",
+    "HX-Target",
+)
 
 
 def _is_html_response(response: Response) -> bool:
@@ -24,25 +33,25 @@ def _is_html_response(response: Response) -> bool:
     return media_type == "text/html"
 
 
-def _targets_match(hx_target: str, target: str) -> bool:
-    if hx_target == target:
-        return True
-    if target.startswith("#") and "#" in hx_target:
-        return hx_target.split("#", 1)[1] == target[1:]
-    return False
-
-
 def layout(
     fn: Callable[[str, Request], str | Awaitable[str]],
     *,
     target: str | None = None,
 ) -> Wrap:
-    """Create a ``Wrap`` hook that wraps HTML responses in ``fn(body, request)``."""
+    """Create a ``Wrap`` hook that wraps HTML responses in ``fn(body, request)``.
+
+    When ``target`` is set, it should match the outer element produced by
+    ``fn`` (for example, ``#console-shell`` with ``hx-swap="outerHTML"``), not
+    an inner slot inside ``fn``: a matching partial ``HX-Target`` causes ``fn``
+    to wrap the response and stops outer ancestor layouts from wrapping it.
+    """
 
     async def _layout_wrap(request: Request, call_next: CallNext) -> Response:
         response = await call_next(request)
         if not _is_html_response(response):
             return response
+
+        _merge_vary(response.headers, _LAYOUT_VARY_HEADERS)
 
         if request.scope.get(_LAYOUT_STOP_KEY):
             return response

@@ -1110,7 +1110,7 @@ Verify `HTMLOutcome`, `Ok`, `Created`, `Accepted`, `Fragment`, `OOB` single/mult
 
 ### SSE fragment with sync and async renderers
 
-Verify [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment]] and [[packages/chano-htmx/src/chano_htmx/responses.py#async_sse_fragment]] format rendered HTML events and reject async renderers in sync mode.
+Verify [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment]] and [[packages/chano-htmx/src/chano_htmx/responses.py#sync_sse_fragment]] format rendered HTML events and reject async renderers in sync mode.
 
 ### Type-based HtmxRenderer registry and escaping
 

@@ -33,6 +33,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import warnings
 from collections.abc import Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +74,7 @@ from chano.routing import (
     Route,
     create_app,
     discover_routes,
+    load_segment_boundaries,
 )
 from chano.schedules import LoadedSchedule, load_all_schedules
 from chano.workflows import (
@@ -191,7 +193,7 @@ class BuildPlan:
     functions: tuple[FunctionSpec, ...]
     static_files: tuple[StaticFile, ...]
     """Generated files written into ``static/`` over ``public/``."""
-    routes: tuple[dict[str, str], ...]
+    routes: tuple[dict[str, object], ...]
     """The ``routes`` array of ``config.json``."""
     schedules: tuple[tuple[str, dict[str, str]], ...] = ()
     """Sorted ``(name, config)`` pairs for ``config.json["schedules"]``."""
@@ -284,7 +286,13 @@ def _read_prerender(module: ModuleType, route: Route) -> bool:
 
 
 def _read_prerender_config(module: ModuleType, file: Path) -> dict[str, object] | None:
-    """Read and validate module-level ``revalidate`` (and optional ``bypass_token``)."""
+    """Read and validate module-level ``revalidate`` (and optional ``bypass_token``).
+
+    Note: Vercel ISR caches responses by URL by default unless ``allowHeader``
+    is configured. Avoid combining ``revalidate`` with ``Boundary.negotiate``
+    (which varies on ``HX-Request`` / ``Accept``) unless single-variant caching
+    is intended.
+    """
     has_bypass = hasattr(module, "bypass_token")
     if has_bypass:
         token = module.bypass_token
@@ -520,8 +528,12 @@ def _prerender_static_path(url_path: str, base_path: str, ext: str) -> str:
 
 
 def _prerender_route(
-    app: Chano, route: Route, base_path: str
-) -> tuple[StaticFile, dict[str, str] | None]:
+    app: Chano,
+    route: Route,
+    base_path: str,
+    *,
+    has_function: bool = False,
+) -> tuple[StaticFile, dict[str, object] | None]:
     status, headers, body = _invoke_asgi_get(app, route.url_path)
     if status != 200:
         raise RuntimeError(
@@ -530,12 +542,14 @@ def _prerender_route(
     ext = _prerender_extension(headers.get("content-type", ""))
     static_path = _prerender_static_path(route.url_path, base_path, ext)
     static_file = StaticFile(static_path, body.decode("utf-8"))
-    if f"/{static_path}" != route.url_path and not (
-        route.url_path == "/" and static_path == "index.html"
-    ):
-        rewrite: dict[str, str] | None = {
+    needs_rewrite = f"/{static_path}" != route.url_path and (
+        has_function or not (route.url_path == "/" and static_path == "index.html")
+    )
+    if needs_rewrite:
+        rewrite: dict[str, object] | None = {
             "src": f"^{re.escape(route.url_path)}$",
             "dest": f"/{static_path}",
+            "methods": ["GET", "HEAD"],
         }
     else:
         rewrite = None
@@ -561,20 +575,23 @@ def _plan_routes(
     routes: list[Route],
     base_path: str,
     *,
-    extra_rewrites: Sequence[dict[str, str]] = (),
-) -> tuple[dict[str, str], ...]:
-    # Static files and static-path functions are matched by the filesystem
-    # check; only dynamic routes (and extensionless prerendered files) need
-    # a rewrite.
+    prerender_rewrites: Sequence[dict[str, object]] = (),
+) -> tuple[dict[str, object], ...]:
+    # Prerender rewrites run before the filesystem check with GET/HEAD
+    # method restrictions so a retained function (e.g. for POST on the same
+    # path) does not shadow the prerendered static file. Static files and
+    # static-path functions are then matched by the filesystem check; only
+    # dynamic routes and /docs need a post-filesystem rewrite.
     docs = re.escape(f"{base_path}/docs")
-    rewrites = [{"src": f"^{docs}$", "dest": f"{base_path}/docs.html"}]
-    rewrites.extend(extra_rewrites)
+    rewrites: list[dict[str, object]] = [
+        {"src": f"^{docs}$", "dest": f"{base_path}/docs.html"}
+    ]
     rewrites += [
         {"src": route.pattern, "dest": f"/{route.function}"}
         for route in routes
         if route.pattern
     ]
-    return ({"handle": "filesystem"}, *rewrites)
+    return (*prerender_rewrites, {"handle": "filesystem"}, *rewrites)
 
 
 def _validate_output_dir(
@@ -655,19 +672,20 @@ def plan_build(
         package = None
     base_path = config.base_path
     app_dir = project_dir / "app"
-    public: Path | None = project_dir / "public"
-    if not public.is_dir():
-        public = None
     output_dir = (
         Path(output).resolve() if output is not None else project_dir / OUTPUT_DIR
     )
-    _validate_output_dir(output_dir, project_dir, app_dir, public)
+    _validate_output_dir(output_dir, project_dir, app_dir, None)
+    _run_asset_builds(config, project_dir)
+    public: Path | None = project_dir / "public"
+    if not public.is_dir():
+        public = None
     routes = discover_routes(app_dir, base_path)
     queues = load_all_queues(app_dir)
     schedules = load_all_schedules(app_dir)
 
     route_functions_list: list[FunctionSpec] = []
-    prerender_routes: list[Route] = []
+    prerender_routes: list[tuple[Route, bool]] = []
     for route in routes:
         module = route.load()
         is_prerender = _read_prerender(module, route)
@@ -676,9 +694,22 @@ def plan_build(
             raise ValueError(
                 f"cannot set both `prerender` and `revalidate` in {route.file}"
             )
+        if prerender_config is not None:
+            boundaries = load_segment_boundaries(route.load_segments(BOUNDARY_FILE))
+            if any(b.negotiate for b in boundaries):
+                warnings.warn(
+                    f"Route {route.url_path} ({route.file}) sets `revalidate` "
+                    "under a Boundary with `negotiate` hooks. Vercel ISR "
+                    "caches by URL by default unless `allowHeader` is "
+                    "configured, so negotiated responses may serve one "
+                    "representation to all callers.",
+                    UserWarning,
+                    stacklevel=2,
+                )
         if is_prerender:
-            prerender_routes.append(route)
-            if _is_get_only_route(module):
+            has_function = not _is_get_only_route(module)
+            prerender_routes.append((route, has_function))
+            if not has_function:
                 continue
         route_functions_list.append(
             _plan_function(
@@ -713,9 +744,11 @@ def plan_build(
 
     app = create_app(app_dir, title=project_dir.name, base_path=base_path)
     prerender_static_files: list[StaticFile] = []
-    prerender_rewrites: list[dict[str, str]] = []
-    for route in prerender_routes:
-        static_file, rewrite = _prerender_route(app, route, base_path)
+    prerender_rewrites: list[dict[str, object]] = []
+    for route, has_function in prerender_routes:
+        static_file, rewrite = _prerender_route(
+            app, route, base_path, has_function=has_function
+        )
         prerender_static_files.append(static_file)
         if rewrite is not None:
             prerender_rewrites.append(rewrite)
@@ -733,7 +766,7 @@ def plan_build(
         platform=platform,
         functions=all_functions,
         static_files=_plan_static(app, base_path, prerender_static_files),
-        routes=_plan_routes(routes, base_path, extra_rewrites=prerender_rewrites),
+        routes=_plan_routes(routes, base_path, prerender_rewrites=prerender_rewrites),
         schedules=schedule_entries,
     )
 
@@ -793,16 +826,15 @@ def _write_function(spec: FunctionSpec, shared: Path, functions_dir: Path) -> Pa
     return func_dir
 
 
-def _run_asset_builds(plan: BuildPlan) -> None:
-    """Run ``[[tool.chano.assets]]`` build hooks before copying ``public/``."""
-    for asset in plan.config.assets:
-        subprocess.run(asset.build, shell=True, cwd=plan.project_dir, check=True)
+def _run_asset_builds(config: ChanoConfig, project_dir: Path) -> None:
+    """Run ``[[tool.chano.assets]]`` build hooks before prerendering and static copy."""
+    for asset in config.assets:
+        subprocess.run(asset.build, shell=True, cwd=project_dir, check=True)
 
 
 def _write_static(plan: BuildPlan, static_dir: Path) -> None:
     """Copy ``public/`` to ``static/<base_path>/``, then write the generated
     files (whose paths already carry the prefix) over it."""
-    _run_asset_builds(plan)
     public_dir = plan.public_dir or (plan.project_dir / "public")
     public_dest = static_dir / _static_prefix(plan.config.base_path)
     if public_dir.is_dir():

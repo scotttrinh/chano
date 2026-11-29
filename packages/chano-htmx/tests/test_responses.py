@@ -11,7 +11,7 @@ from chano_htmx.responses import (
     HxResponseHeaders,
     Ok,
     Partial,
-    async_sse_fragment,
+    SupportsHtml,
     hx_push_url,
     hx_redirect,
     hx_refresh,
@@ -19,6 +19,7 @@ from chano_htmx.responses import (
     hx_retarget,
     hx_trigger,
     sse_fragment,
+    sync_sse_fragment,
 )
 
 
@@ -142,15 +143,25 @@ def test_oob_variants_and_accepted_outcome():
     assert with_body.headers["hx-trigger"] == "queued"
 
 
-def test_sse_fragment_formats_event():
-    ev = sse_fragment("todo", SafeHtml("<li>new</li>"), id="42")
-    assert ev.event == "todo"
-    assert ev.id == "42"
-    assert ev.data == "<li>new</li>"
+def test_sse_fragment_formats_unnamed_and_named_events():
+    import asyncio
+
+    unnamed = asyncio.run(sse_fragment(SafeHtml("<li>new</li>"), id="42"))
+    assert unnamed.event is None
+    assert unnamed.id == "42"
+    assert unnamed.data == "<li>new</li>"
+    assert b"event:" not in unnamed.encode()
+
+    named = asyncio.run(sse_fragment(SafeHtml("<li>new</li>"), event="todo", id="42"))
+    assert named.event == "todo"
+    assert named.id == "42"
+    assert named.data == "<li>new</li>"
 
 
 # @lat: [[tests#Chano HTMX#SSE fragment with sync and async renderers]]
 def test_sse_fragment_with_sync_and_async_renderer():
+    import asyncio
+
     class SyncRenderer:
         def render(self, value: object) -> str:
             return f"<b>{value}</b>"
@@ -159,24 +170,30 @@ def test_sse_fragment_with_sync_and_async_renderer():
         async def render(self, value: object) -> str:
             return f"<i>{value}</i>"
 
-    ev = sse_fragment("item", "hello", renderer=SyncRenderer(), retry=3000)
+    ev = sync_sse_fragment("hello", event="item", renderer=SyncRenderer(), retry=3000)
+    assert ev.event == "item"
     assert ev.data == "<b>hello</b>"
     assert ev.retry == 3000
 
-    with pytest.raises(TypeError, match="async_sse_fragment"):
-        sse_fragment("item", "hello", renderer=AsyncRenderer())
-
-    import asyncio
+    with pytest.raises(TypeError, match="sse_fragment"):
+        sync_sse_fragment("hello", event="item", renderer=AsyncRenderer())
 
     async_ev = asyncio.run(
-        async_sse_fragment("item", "hello", renderer=AsyncRenderer(), id="9")
+        sse_fragment("hello", event="item", renderer=AsyncRenderer(), id="9")
     )
     assert async_ev.event == "item"
     assert async_ev.id == "9"
     assert async_ev.data == "<i>hello</i>"
 
+    async_from_sync = asyncio.run(sse_fragment("hello", renderer=SyncRenderer()))
+    assert async_from_sync.event is None
+    assert async_from_sync.data == "<b>hello</b>"
+
 
 def test_public_exports():
+    ok_html: Ok[SupportsHtml] = Ok(SafeHtml("<p>hi</p>"))
+    assert ok_html.body == b"<p>hi</p>"
+
     for name in (
         "Htmx",
         "get_htmx",
@@ -189,6 +206,7 @@ def test_public_exports():
         "OOB",
         "HxHeaders",
         "HxResponseHeaders",
+        "SupportsHtml",
         "hx_trigger",
         "hx_redirect",
         "hx_refresh",
@@ -196,5 +214,6 @@ def test_public_exports():
         "hx_reswap",
         "hx_push_url",
         "sse_fragment",
+        "sync_sse_fragment",
     ):
         assert hasattr(chano_htmx, name)

@@ -59,27 +59,40 @@ def _accept_score(accept: str, media_type: str) -> tuple[int, float]:
     return best_specificity, best_q
 
 
+_BASE_VARY_HEADERS = ("HX-Request", "Accept")
+_LAYOUT_NEGOTIATE_VARY_HEADERS = (
+    "HX-Request",
+    "HX-Request-Type",
+    "HX-Boosted",
+    "HX-History-Restore-Request",
+    "Accept",
+)
+
+
 def _prefers_html(accept: str | None) -> bool:
     if not accept or not accept.strip():
         return False
     html_spec, html_q = _accept_score(accept, "text/html")
     if html_spec < 2 or html_q <= 0.0:
         return False
-    json_spec, json_q = _accept_score(accept, "application/json")
-    return json_spec < 2 or html_q >= json_q
+    _json_spec, json_q = _accept_score(accept, "application/json")
+    return html_q >= json_q
 
 
-def _merge_vary(headers: dict[str, str]) -> dict[str, str]:
+def _merge_vary(
+    headers: dict[str, str],
+    required: tuple[str, ...] = _BASE_VARY_HEADERS,
+) -> dict[str, str]:
     existing = headers.get("vary")
     if not existing:
-        headers["vary"] = "HX-Request, Accept"
+        headers["vary"] = ", ".join(required)
         return headers
     tokens = [t.strip() for t in existing.split(",") if t.strip()]
     lower_tokens = {t.lower() for t in tokens}
-    for required in ("HX-Request", "Accept"):
-        if required.lower() not in lower_tokens:
-            tokens.append(required)
-            lower_tokens.add(required.lower())
+    for header in required:
+        if header.lower() not in lower_tokens:
+            tokens.append(header)
+            lower_tokens.add(header.lower())
     headers["vary"] = ", ".join(tokens)
     return headers
 
@@ -94,13 +107,22 @@ def negotiate(
     *,
     layout: Callable[[str, Request], str | Awaitable[str]] | None = None,
 ) -> Negotiate:
-    """Create a Chano ``Negotiate`` hook for HTMX, HTML, and JSON responses."""
+    """Create a Chano ``Negotiate`` hook for HTMX, HTML, and JSON responses.
+
+    Adds ``Vary`` headers for the request headers inspected during negotiation.
+    Note: avoid combining ``Boundary.negotiate`` with URL-keyed Vercel ISR
+    (``revalidate``) unless ``allowHeader`` is configured, as ISR caches by URL
+    by default.
+    """
+    vary_headers = (
+        _LAYOUT_NEGOTIATE_VARY_HEADERS if layout is not None else _BASE_VARY_HEADERS
+    )
 
     async def _negotiate(request: Request, result: Any) -> Response | None:
         if isinstance(result, HTMLOutcome):
             return None
         if isinstance(result, Outcome):
-            if _is_bodyless_outcome(result):
+            if _is_bodyless_outcome(result) or result.content is None:
                 return None
             value = result.content
             status_code = result.status_code
@@ -116,7 +138,7 @@ def negotiate(
             headers = {}
             appended_headers = []
 
-        _merge_vary(headers)
+        _merge_vary(headers, vary_headers)
         req_headers = request.headers
         hx_request = req_headers.get("hx-request") == "true"
         hx_request_type = req_headers.get("hx-request-type")
@@ -144,9 +166,9 @@ def negotiate(
             return response
 
         html_spec, html_q = _accept_score(accept, "text/html")
-        json_spec, json_q = _accept_score(accept, "application/json")
+        _json_spec, json_q = _accept_score(accept, "application/json")
 
-        if html_spec >= 2 and html_q > 0.0 and (json_spec < 2 or html_q >= json_q):
+        if html_spec >= 2 and html_q > 0.0 and html_q >= json_q:
             return await _render_html_response(
                 renderer,
                 value,

@@ -47,7 +47,12 @@ _AFTER_BACKENDS = ("local", "wait_until")
 
 @dataclass(frozen=True)
 class Boundary:
-    """Folder-scoped guards, error recovery, response negotiation, and HTTP wrappers."""
+    """Folder-scoped guards, error recovery, response negotiation, and HTTP wrappers.
+
+    Note: when using ``negotiate`` hooks that vary responses by request headers
+    (such as ``Accept`` or ``HX-Request``), avoid combining them with
+    URL-keyed Vercel ISR (``revalidate``) unless ``allowHeader`` is configured.
+    """
 
     guards: Sequence[Guard] = ()
     recover: Sequence[Recover] = ()

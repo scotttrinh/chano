@@ -75,3 +75,39 @@ def test_renderer_async_generic_origin_fragment_oob_and_response():
         assert res.headers["hx-trigger"] == "todo-created"
 
     asyncio.run(run())
+
+
+def test_renderer_walks_mro_for_subclasses():
+    from chano.responses import Failure
+    from chano.status import BadRequest, NotFound
+
+    async def run() -> None:
+        renderer = HtmxRenderer()
+
+        @renderer.register(Failure)
+        def render_failure(err: Failure) -> str:
+            return f"<p class='err-{err.status}'>{err.content.detail}</p>"
+
+        assert (
+            await renderer.render(NotFound("Missing item"))
+            == "<p class='err-404'>Missing item</p>"
+        )
+        assert (
+            await renderer.render(BadRequest("Bad input"))
+            == "<p class='err-400'>Bad input</p>"
+        )
+
+        @renderer.register(NotFound)
+        def render_not_found(err: NotFound) -> str:
+            return f"<h1>404: {err.content.detail}</h1>"
+
+        assert (
+            await renderer.render(NotFound("Missing item"))
+            == "<h1>404: Missing item</h1>"
+        )
+        assert (
+            await renderer.render(BadRequest("Bad input"))
+            == "<p class='err-400'>Bad input</p>"
+        )
+
+    asyncio.run(run())

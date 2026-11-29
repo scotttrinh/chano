@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from chano import static_url as top_level_static_url
-from chano.build import _write_static, build, plan_build
+from chano.build import build, plan_build
 from chano.cli import _cmd_dev
 from chano.config import AssetConfig, load_config
 from chano.responses import static_url
@@ -118,9 +118,8 @@ def test_build_fails_when_asset_hook_exits_nonzero(tmp_path: Path):
         f'build = "{sys.executable} -c \\"import sys; sys.exit(2)\\""\n'
     )
     (tmp_path / "app").mkdir()
-    plan = plan_build(tmp_path, platform=None)
     with pytest.raises(subprocess.CalledProcessError) as exc_info:
-        _write_static(plan, tmp_path / ".vercel" / "output" / "static")
+        plan_build(tmp_path, platform=None)
     assert exc_info.value.returncode == 2
 
 
@@ -189,7 +188,15 @@ def test_prerender_and_isr_build_outputs(
     assert not (out / "functions" / "about.func").exists()
 
     config = json.loads((out / "config.json").read_text())
-    assert {"src": "^/about$", "dest": "/about.html"} in config["routes"]
+    about_route = {
+        "src": "^/about$",
+        "dest": "/about.html",
+        "methods": ["GET", "HEAD"],
+    }
+    assert about_route in config["routes"]
+    assert config["routes"].index(about_route) < config["routes"].index(
+        {"handle": "filesystem"}
+    )
 
     assert (out / "functions" / "posts.func").is_dir()
     isr_cfg = json.loads(
@@ -249,7 +256,21 @@ def test_prerender_root_json_base_path_and_bypass_token(
     assert not (out / "functions" / "data.func").exists()
 
     config = json.loads((out / "config.json").read_text())
-    assert {"src": "^/data$", "dest": "/data.json"} in config["routes"]
+    fs_idx = config["routes"].index({"handle": "filesystem"})
+    data_route = {
+        "src": "^/data$",
+        "dest": "/data.json",
+        "methods": ["GET", "HEAD"],
+    }
+    form_route = {
+        "src": "^/form$",
+        "dest": "/form.html",
+        "methods": ["GET", "HEAD"],
+    }
+    assert data_route in config["routes"]
+    assert config["routes"].index(data_route) < fs_idx
+    assert form_route in config["routes"]
+    assert config["routes"].index(form_route) < fs_idx
 
     feed_cfg = json.loads(
         (out / "functions" / "feed.prerender-config.json").read_text()
@@ -285,7 +306,11 @@ def test_prerender_with_base_path_and_validation_errors(
     build(proj_a, output=out_a, platform=None)
     assert (out_a / "static" / "web" / "about.html").read_text() == "<h1>Web About</h1>"
     config = json.loads((out_a / "config.json").read_text())
-    assert {"src": "^/web/about$", "dest": "/web/about.html"} in config["routes"]
+    assert {
+        "src": "^/web/about$",
+        "dest": "/web/about.html",
+        "methods": ["GET", "HEAD"],
+    } in config["routes"]
 
     proj_bad = tmp_path / "bad_dynamic"
     proj_bad.mkdir()
@@ -344,3 +369,108 @@ def test_prerender_with_base_path_and_validation_errors(
     )
     with pytest.raises(ValueError, match="bypass_token"):
         plan_build(proj_empty_bypass, platform=None)
+
+
+def test_asset_builds_run_once_before_prerendering(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    count_file = tmp_path / "runs.txt"
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "asset-order"\nversion = "0.1.0"\n'
+        "[[tool.chano.assets]]\n"
+        f'build = "{sys.executable} -c \\"from pathlib import Path; '
+        "p = Path('public'); p.mkdir(exist_ok=True); "
+        "(p / 'app.css').write_text('body{color:blue}'); "
+        "c = Path('runs.txt'); "
+        "c.write_text((c.read_text() if c.exists() else '') + '1')\\\"\"\n"
+    )
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "route.py").write_text(
+        "from chano.responses import HTMLResponse, static_url\n"
+        "prerender = True\n"
+        "async def GET() -> HTMLResponse:\n"
+        '    return HTMLResponse(f\'<link href="{static_url("/app.css")}">\')\n'
+    )
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out = tmp_path / ".vercel" / "output"
+    build(tmp_path, output=out, platform=None)
+
+    expected_hash = hashlib.sha256(b"body{color:blue}").hexdigest()[:8]
+    assert (
+        out / "static" / "index.html"
+    ).read_text() == f'<link href="/app.css?v={expected_hash}">'
+    assert count_file.read_text() == "1"
+
+
+def test_revalidate_with_boundary_negotiate_emits_warning(
+    tmp_path: Path, isolated_project_imports: None
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "isr-warn"\nversion = "0.1.0"\n'
+    )
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "boundary.py").write_text(
+        "from chano import Boundary\n"
+        "def _neg(request, result):\n"
+        "    return None\n"
+        "boundary = Boundary(negotiate=(_neg,))\n"
+    )
+    (app_dir / "route.py").write_text(
+        "revalidate = 60\n"
+        "async def GET() -> dict[str, str]:\n"
+        "    return {'ok': 'yes'}\n"
+    )
+
+    with pytest.warns(UserWarning, match="revalidate.*negotiate"):
+        plan_build(tmp_path, platform=None)
+
+
+def test_dev_terminates_watcher_process_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import os
+    import time
+
+    if os.name == "nt":
+        pytest.skip("POSIX process-group test")
+
+    pid_file = tmp_path / "child.pid"
+    child_script = (
+        "import os, pathlib, time; "
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); "
+        "time.sleep(30)"
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "0.1.0"\n'
+        '[[tool.chano.assets]]\nbuild = "echo build"\n'
+        f'dev = "{sys.executable} -c \\"{child_script}\\" & wait"\n'
+    )
+    monkeypatch.chdir(tmp_path)
+
+    def fake_run(*args, **kwargs):
+        deadline = time.monotonic() + 5.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=fake_run))
+
+    _cmd_dev(argparse.Namespace(host="127.0.0.1", port=8000))
+
+    assert pid_file.exists()
+    child_pid = int(pid_file.read_text().strip())
+    deadline = time.monotonic() + 3.0
+    alive = True
+    while time.monotonic() < deadline:
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert not alive

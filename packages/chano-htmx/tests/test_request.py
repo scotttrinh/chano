@@ -46,6 +46,10 @@ def test_get_htmx_parses_headers_and_builds_base_path_urls():
     assert hx.source == "button#add-btn"
     assert hx.url("/todos/1") == "/web/todos/1"
     assert hx.url("/") == "/web/"
+    assert hx.targets("#todo-list") is True
+    assert hx.targets("ul#todo-list") is True
+    assert hx.targets("#other") is False
+    assert hx.targets("div#todo-list") is False
 
 
 def test_get_htmx_non_htmx_defaults_and_url_without_base_path():
@@ -58,6 +62,7 @@ def test_get_htmx_non_htmx_defaults_and_url_without_base_path():
     assert hx.boosted is False
     assert hx.history_restore is False
     assert hx.target is None
+    assert hx.targets("#anything") is False
     assert hx.source is None
     assert hx.current_url is None
     assert hx.base_path == ""

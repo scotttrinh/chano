@@ -68,6 +68,12 @@ def _is_single_root_element(markup: str) -> bool:
     return parser.root_count == 1 and parser.depth == 0
 
 
+class SupportsHtml(Protocol):
+    """Structural protocol satisfied by HTML-safe objects (e.g. htpy, Markup)."""
+
+    def __html__(self) -> str: ...
+
+
 class RendererProtocol(Protocol):
     """Structural protocol satisfied by sync or async template renderers."""
 
@@ -345,10 +351,34 @@ class Accepted[T = None](HTMLOutcome[T]):
         super().__init__(content, headers=headers)
 
 
-def sse_fragment(
-    event: str,
+async def sse_fragment(
     data: Any,
     *,
+    event: str | None = None,
+    renderer: RendererProtocol | None = None,
+    id: str | None = None,
+    retry: int | None = None,
+) -> ServerSentEvent:
+    """Format HTML data as a ``ServerSentEvent``, awaiting ``renderer`` if async.
+
+    Defaults to an unnamed event (``event=None``), which HTMX 4's ``hx-sse``
+    swaps directly into the target element. Pass ``event`` to dispatch a named
+    DOM event instead.
+    """
+    if renderer is None:
+        rendered = _render_html(data)
+    else:
+        result = renderer.render(data)
+        if inspect.isawaitable(result):
+            result = await result
+        rendered = result if isinstance(result, str) else _render_html(result)
+    return ServerSentEvent(data=rendered, event=event, id=id, retry=retry)
+
+
+def sync_sse_fragment(
+    data: Any,
+    *,
+    event: str | None = None,
     renderer: RendererProtocol | None = None,
     id: str | None = None,
     retry: int | None = None,
@@ -356,7 +386,7 @@ def sse_fragment(
     """Format HTML data as a ``ServerSentEvent`` synchronously.
 
     If ``renderer`` is provided and returns an awaitable, use
-    :func:`async_sse_fragment` instead.
+    :func:`sse_fragment` instead.
     """
     if renderer is None:
         rendered = _render_html(data)
@@ -366,27 +396,8 @@ def sse_fragment(
             if inspect.iscoroutine(result):
                 result.close()
             raise TypeError(
-                "sse_fragment requires a synchronous renderer; "
-                "use async_sse_fragment for async renderers"
+                "sync_sse_fragment requires a synchronous renderer; "
+                "use sse_fragment for async renderers"
             )
-        rendered = result if isinstance(result, str) else _render_html(result)
-    return ServerSentEvent(data=rendered, event=event, id=id, retry=retry)
-
-
-async def async_sse_fragment(
-    event: str,
-    data: Any,
-    *,
-    renderer: RendererProtocol | None = None,
-    id: str | None = None,
-    retry: int | None = None,
-) -> ServerSentEvent:
-    """Format HTML data as a ``ServerSentEvent``, awaiting ``renderer`` if async."""
-    if renderer is None:
-        rendered = _render_html(data)
-    else:
-        result = renderer.render(data)
-        if inspect.isawaitable(result):
-            result = await result
         rendered = result if isinstance(result, str) else _render_html(result)
     return ServerSentEvent(data=rendered, event=event, id=id, retry=retry)
