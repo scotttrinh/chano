@@ -21,6 +21,7 @@ from chano.responses import (
 from chano.routing import create_app, create_route_app
 from chano.schedules import create_schedule_app, invoke_schedule
 from chano.security import HTTPBearer
+from chano.status import NotAcceptable, UnsupportedMediaType
 from chano.workflows import create_workflow_app
 
 __all__ = [
@@ -40,6 +41,7 @@ __all__ = [
     "HTTPBearer",
     "Header",
     "JSONResponse",
+    "NotAcceptable",
     "Outcome",
     "PlainTextResponse",
     "Query",
@@ -51,6 +53,7 @@ __all__ = [
     "SSEResponse",
     "ServerSentEvent",
     "StreamingResponse",
+    "UnsupportedMediaType",
     "WorkflowConfig",
     "Wrap",
     "after",

@@ -26,6 +26,7 @@ import types
 from collections.abc import Awaitable, Callable, Coroutine, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Annotated, Any, Union, get_args, get_origin, overload
+from urllib.parse import parse_qs
 
 import msgspec
 
@@ -39,6 +40,7 @@ from chano.exceptions import RequestValidationError
 from chano.requests import Request
 from chano.responses import Response, _unwrap_type
 from chano.security import HTTPBearer
+from chano.status import UnsupportedMediaType
 
 _MISSING: Any = object()
 
@@ -49,9 +51,20 @@ class DependsInfo:
 
 
 class ParamInfo:
-    def __init__(self, source: str, alias: str | None) -> None:
+    def __init__(
+        self,
+        source: str,
+        alias: str | None,
+        *,
+        media_types: Sequence[str] | None = None,
+    ) -> None:
         self.source = source
         self.alias = alias
+        self.media_types = (
+            tuple(mt.split(";", 1)[0].strip().lower() for mt in media_types)
+            if media_types is not None
+            else None
+        )
 
 
 @overload
@@ -74,8 +87,12 @@ def Cookie(*, alias: str | None = None) -> ParamInfo:
     return ParamInfo("cookie", alias)
 
 
-def Body(*, alias: str | None = None) -> ParamInfo:
-    return ParamInfo("body", alias)
+def Body(
+    *,
+    alias: str | None = None,
+    media_types: Sequence[str] | None = None,
+) -> ParamInfo:
+    return ParamInfo("body", alias, media_types=media_types)
 
 
 @overload
@@ -221,6 +238,8 @@ class Field:
     has several body fields; otherwise it decodes the whole body."""
     adapter: Any = None
     """Cached ``pydantic.TypeAdapter`` for Pydantic-backed annotations."""
+    media_types: tuple[str, ...] | None = None
+    """Allowed media types for ``Body(...)`` parameters."""
 
     @property
     def required(self) -> bool:
@@ -241,7 +260,12 @@ def _is_list_type(annotation: Any) -> bool:
             if _unwrap_type(arg) not in (None, type(None))
         ]
         return bool(non_none) and all(_is_list_type(arg) for arg in non_none)
-    return origin in (list, set, tuple) or annotation in (list, set, tuple)
+    return origin in (list, set, tuple, Sequence) or annotation in (
+        list,
+        set,
+        tuple,
+        Sequence,
+    )
 
 
 def _key(func: Callable[..., Any]) -> Any:
@@ -443,8 +467,14 @@ class Endpoint:
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
         body = _MISSING
+        content_type = request.headers.get("content-type")
         if any(field.embed for field in self.fields):  # keys of a JSON object
-            body = _decode_body(await request.body(), dict[str, Any], errors)
+            body = _decode_body(
+                await request.body(),
+                dict[str, Any],
+                errors,
+                content_type=content_type,
+            )
 
         for field in self.fields:
             if field.source == "request":
@@ -461,6 +491,8 @@ class Endpoint:
                     field.annotation,
                     errors,
                     adapter=field.adapter,
+                    content_type=content_type,
+                    allowed_media_types=field.media_types,
                 )
                 kwargs[field.name] = _or_default(field, value, ["body"], errors)
             elif field.source == "body":
@@ -525,22 +557,77 @@ def _error(loc: list[Any], exc: msgspec.MsgspecError) -> dict[str, Any]:
     return {"loc": loc, "msg": msg}
 
 
+def _form_list_fields(annotation: Any) -> set[str]:
+    target = _unwrap_type(annotation)
+    if isinstance(target, type) and issubclass(target, msgspec.Struct):
+        return {
+            f.encode_name
+            for f in msgspec.structs.fields(target)
+            if _is_list_type(f.type)
+        }
+    if is_pydantic_model(target):
+        return {
+            getattr(info, "alias", None) or name
+            for name, info in getattr(target, "model_fields", {}).items()
+            if _is_list_type(info.annotation)
+        }
+    if dataclasses.is_dataclass(target):
+        return {f.name for f in dataclasses.fields(target) if _is_list_type(f.type)}
+    return set()
+
+
 def _decode_body(
     raw: bytes,
     annotation: Any,
     errors: list[dict[str, Any]],
     *,
     adapter: Any = None,
+    content_type: str | None = None,
+    allowed_media_types: tuple[str, ...] | None = None,
 ) -> Any:
-    if not raw:
-        return _MISSING
-    if adapter is not None:
-        return validate_json(adapter, raw, ["body"], errors)
-    try:
-        return msgspec.json.decode(raw, type=annotation)
-    except msgspec.MsgspecError as exc:
-        errors.append(_error(["body"], exc))
-        return None
+    media_type = (
+        content_type.split(";", 1)[0].strip().lower()
+        if content_type
+        else "application/json"
+    )
+    if not media_type:
+        media_type = "application/json"
+
+    if allowed_media_types is not None and media_type not in allowed_media_types:
+        raise UnsupportedMediaType(f"Unsupported media type: {media_type}")
+
+    if media_type == "application/json":
+        if not raw:
+            return _MISSING
+        if adapter is not None:
+            return validate_json(adapter, raw, ["body"], errors)
+        try:
+            return msgspec.json.decode(raw, type=annotation)
+        except msgspec.MsgspecError as exc:
+            errors.append(_error(["body"], exc))
+            return None
+
+    if media_type == "application/x-www-form-urlencoded":
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            errors.append({"loc": ["body"], "msg": str(exc)})
+            return None
+        parsed = parse_qs(text, keep_blank_values=True)
+        list_fields = _form_list_fields(annotation)
+        data = {
+            key: values if key in list_fields else values[-1]
+            for key, values in parsed.items()
+        }
+        if adapter is not None:
+            return validate_python(adapter, data, ["body"], strict=False, errors=errors)
+        try:
+            return msgspec.convert(data, annotation, strict=False)
+        except msgspec.MsgspecError as exc:
+            errors.append(_error(["body"], exc))
+            return None
+
+    raise UnsupportedMediaType(f"Unsupported media type: {media_type}")
 
 
 def _or_default(
@@ -622,6 +709,13 @@ def _field(
     alias = marker.alias if isinstance(marker, ParamInfo) and marker.alias else name
     if source == "header" and alias == name:
         alias = name.replace("_", "-")
+    media_types = marker.media_types if isinstance(marker, ParamInfo) else None
     return Field(
-        name, source, alias, declared, default, adapter=pydantic_adapter(declared)
+        name,
+        source,
+        alias,
+        declared,
+        default,
+        adapter=pydantic_adapter(declared),
+        media_types=media_types,
     )
