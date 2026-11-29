@@ -1,0 +1,139 @@
+import asyncio
+
+import httpx
+import pytest
+
+from chano import Chano, Depends
+from chano.requests import Request
+from chano_htmx.request import Htmx, get_htmx
+
+
+async def _empty_receive() -> dict[str, object]:
+    return {"type": "http.request", "body": b"", "more_body": False}
+
+
+def _make_request(headers: dict[str, str], root_path: str = "") -> Request:
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/",
+        "root_path": root_path,
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+    }
+    return Request(scope, _empty_receive)
+
+
+def test_get_htmx_parses_headers_and_builds_base_path_urls():
+    req = _make_request(
+        {
+            "HX-Request": "true",
+            "HX-Boosted": "true",
+            "HX-Target": "todo-list",
+            "HX-Trigger": "add-btn",
+        },
+        root_path="/web",
+    )
+    hx = get_htmx(req)
+    assert isinstance(hx, Htmx)
+    assert hx.request is True
+    assert hx.boosted is True
+    assert hx.history_restore is False
+    assert hx.target == "todo-list"
+    assert hx.trigger == "add-btn"
+    assert hx.url("/todos/1") == "/web/todos/1"
+    assert hx.url("/") == "/web/"
+
+
+def test_get_htmx_non_htmx_defaults_and_url_without_base_path():
+    req = _make_request({})
+    hx = get_htmx(req)
+    assert hx == Htmx()
+    assert hx.request is False
+    assert hx.boosted is False
+    assert hx.history_restore is False
+    assert hx.target is None
+    assert hx.trigger is None
+    assert hx.trigger_name is None
+    assert hx.current_url is None
+    assert hx.prompt is None
+    assert hx.base_path == ""
+    assert hx.url("/todos/1") == "/todos/1"
+    assert hx.url("todos/1") == "/todos/1"
+    assert hx.url("/") == "/"
+
+
+def test_get_htmx_all_headers_and_trailing_slash_base_path():
+    req = _make_request(
+        {
+            "HX-Request": "false",
+            "HX-Boosted": "false",
+            "HX-History-Restore-Request": "true",
+            "HX-Trigger-Name": "title",
+            "HX-Current-URL": "https://example.com/todos",
+            "HX-Prompt": "Confirm?",
+        },
+        root_path="/web/",
+    )
+    hx = get_htmx(req)
+    assert hx.request is False
+    assert hx.boosted is False
+    assert hx.history_restore is True
+    assert hx.trigger_name == "title"
+    assert hx.current_url == "https://example.com/todos"
+    assert hx.prompt == "Confirm?"
+    assert hx.url("/todos/1") == "/web/todos/1"
+    assert hx.url("/") == "/web/"
+
+
+def test_htmx_struct_is_frozen():
+    hx = Htmx(request=True)
+    with pytest.raises(AttributeError):
+        hx.request = False  # ty: ignore[invalid-assignment]
+
+
+def test_depends_get_htmx_in_chano_route():
+    from chano_htmx import Htmx as ExportedHtmx
+    from chano_htmx import get_htmx as exported_get_htmx
+
+    assert ExportedHtmx is Htmx
+    assert exported_get_htmx is get_htmx
+
+    app = Chano(base_path="/web")
+
+    async def route_handler(hx: Htmx = Depends(get_htmx)) -> dict[str, object]:
+        return {
+            "request": hx.request,
+            "boosted": hx.boosted,
+            "target": hx.target,
+            "url": hx.url("/todos/1"),
+        }
+
+    app.add_route("/web/todos", route_handler, ["GET"])
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app, root_path="/web")
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://test"
+        ) as client:
+            res_hx = await client.get(
+                "/todos",
+                headers={"HX-Request": "true", "HX-Target": "list"},
+            )
+            assert res_hx.status_code == 200
+            assert res_hx.json() == {
+                "request": True,
+                "boosted": False,
+                "target": "list",
+                "url": "/web/todos/1",
+            }
+
+            res_plain = await client.get("/todos")
+            assert res_plain.status_code == 200
+            assert res_plain.json() == {
+                "request": False,
+                "boosted": False,
+                "target": None,
+                "url": "/web/todos/1",
+            }
+
+    asyncio.run(run())
