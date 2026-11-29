@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -587,9 +588,16 @@ def _write_function(spec: FunctionSpec, shared: Path, functions_dir: Path) -> Pa
     return func_dir
 
 
+def _run_asset_builds(plan: BuildPlan) -> None:
+    """Run ``[[tool.chano.assets]]`` build hooks before copying ``public/``."""
+    for asset in plan.config.assets:
+        subprocess.run(asset.build, shell=True, cwd=plan.project_dir, check=True)
+
+
 def _write_static(plan: BuildPlan, static_dir: Path) -> None:
     """Copy ``public/`` to ``static/<base_path>/``, then write the generated
     files (whose paths already carry the prefix) over it."""
+    _run_asset_builds(plan)
     public_dir = plan.public_dir or (plan.project_dir / "public")
     public_dest = static_dir / _static_prefix(plan.config.base_path)
     if public_dir.is_dir():

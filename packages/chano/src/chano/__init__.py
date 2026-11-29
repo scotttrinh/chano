@@ -1,5 +1,5 @@
 from chano.app import Boundary, CallNext, Chano, Guard, Negotiate, Recover, Wrap, after
-from chano.config import ChanoConfig, WorkflowConfig, load_config
+from chano.config import AssetConfig, ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
 from chano.openapi import openapi
 from chano.params import Body, Cookie, Depends, Header, Query, lazy
@@ -17,6 +17,7 @@ from chano.responses import (
     ServerSentEvent,
     SSEResponse,
     StreamingResponse,
+    static_url,
 )
 from chano.routing import create_app, create_route_app
 from chano.schedules import create_schedule_app, invoke_schedule
@@ -25,6 +26,7 @@ from chano.status import NotAcceptable, UnsupportedMediaType
 from chano.workflows import create_workflow_app
 
 __all__ = [
+    "AssetConfig",
     "Body",
     "Boundary",
     "CallNext",
@@ -68,4 +70,5 @@ __all__ = [
     "lazy",
     "load_config",
     "openapi",
+    "static_url",
 ]

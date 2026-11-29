@@ -76,12 +76,24 @@ class WorkflowConfig(msgspec.Struct, frozen=True):
         return self.entrypoint.split(":", 1)[1]
 
 
+class AssetConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
+    """One ``[[tool.chano.assets]]`` build/watch hook."""
+
+    build: str
+    dev: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.build or not self.build.strip():
+            raise ValueError("asset `build` command must be a non-empty string")
+
+
 class _ChanoTable(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """Strict schema for ``[tool.chano]``; unknown keys are an error."""
 
     base_path: str = ""
     tree_shake: bool = True
     include: tuple[str, ...] = ()
+    assets: tuple[AssetConfig, ...] = ()
 
 
 class ChanoConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -93,6 +105,8 @@ class ChanoConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """Bundle only the distributions each function imports."""
     include: tuple[str, ...] = ()
     """Distribution names bundled into every function."""
+    assets: tuple[AssetConfig, ...] = ()
+    """Entries declared under ``[[tool.chano.assets]]``."""
     workflows: tuple[WorkflowConfig, ...] = ()
     """Entries declared under ``[[tool.vercel.workflows]]``."""
 
@@ -161,13 +175,14 @@ def load_config(pyproject: str | Path) -> ChanoConfig:
         raise ValueError(f"{error}: `tool.chano` must be a table")
     try:
         parsed = msgspec.convert(table, _ChanoTable)
-    except msgspec.ValidationError as exc:
+    except (msgspec.ValidationError, ValueError) as exc:
         raise ValueError(f"invalid [tool.chano] in {pyproject}: {exc}") from exc
     workflows = _load_workflows(tool, pyproject)
     return ChanoConfig(
         base_path=parsed.base_path,
         tree_shake=parsed.tree_shake,
         include=parsed.include,
+        assets=parsed.assets,
         workflows=workflows,
     )
 

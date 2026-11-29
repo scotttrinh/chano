@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
 import math
 import operator
 import re
@@ -11,6 +12,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -28,6 +30,7 @@ from typing import (
 import msgspec
 
 from chano._pydantic import enc_hook as _pydantic_enc_hook
+from chano.config import normalize_base_path
 
 if TYPE_CHECKING:
     from chano.requests import Message, Receive, Send
@@ -590,3 +593,27 @@ class SSEResponse(StreamingResponse):
                 pending.cancel()
                 await asyncio.wait([pending])
             await _aclose(iterator)
+
+
+def static_url(
+    path: str,
+    *,
+    base_path: str = "",
+    public_dir: str | Path | None = "public",
+    hash: bool = True,
+) -> str:
+    """Return the URL for a static asset, optionally suffixed with ``?v=<hash>``.
+
+    When ``hash`` is true and ``path`` resolves to a file inside ``public_dir``,
+    the first 8 hex characters of its SHA-256 digest are appended as ``?v=``.
+    """
+    prefix = normalize_base_path(base_path)
+    clean_path = path.lstrip("/")
+    url = f"{prefix}/{clean_path}"
+    if hash and public_dir is not None:
+        root = Path(public_dir).resolve()
+        candidate = (root / clean_path).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()[:8]
+            return f"{url}?v={digest}"
+    return url

@@ -4,14 +4,16 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 from importlib.util import find_spec
+from pathlib import Path
 
 import msgspec
 
 from chano._pydantic import enc_hook as _pydantic_enc_hook
 from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, build
-from chano.config import PYPROJECT
+from chano.config import PYPROJECT, ChanoConfig, load_config
 from chano.queues import invoke_queue, load_all_queues
 from chano.responses import Response
 from chano.schedules import invoke_schedule, load_all_schedules
@@ -115,19 +117,39 @@ def _cmd_dev(args: argparse.Namespace) -> None:
             raise
         raise SystemExit("chano dev requires uvicorn; install chano[dev]") from None
 
-    sys.path.insert(0, os.getcwd())
+    project_dir = Path.cwd()
+    pyproject = project_dir / PYPROJECT
+    config = load_config(pyproject) if pyproject.is_file() else ChanoConfig()
+
+    sys.path.insert(0, str(project_dir))
     # base_path lives in pyproject.toml. Only the watchfiles reloader
     # honors non-.py patterns; uvicorn warns about them otherwise.
     includes = ["*.py", PYPROJECT] if find_spec("watchfiles") else None
-    uvicorn.run(
-        "chano.cli:dev_app",
-        factory=True,
-        host=args.host,
-        port=args.port,
-        reload=True,
-        reload_dirs=[os.getcwd()],
-        reload_includes=includes,
-    )
+    watchers: list[subprocess.Popen[bytes]] = []
+    try:
+        for asset in config.assets:
+            if asset.dev is not None:
+                watchers.append(
+                    subprocess.Popen(asset.dev, shell=True, cwd=project_dir)
+                )
+        uvicorn.run(
+            "chano.cli:dev_app",
+            factory=True,
+            host=args.host,
+            port=args.port,
+            reload=True,
+            reload_dirs=[str(project_dir)],
+            reload_includes=includes,
+        )
+    finally:
+        for proc in watchers:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
 
 
 def _cmd_build(args: argparse.Namespace) -> None:
