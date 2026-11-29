@@ -1,4 +1,4 @@
-from chano.app import Boundary, CallNext, Chano, Guard, Recover, Wrap, after
+from chano.app import Boundary, CallNext, Chano, Guard, Negotiate, Recover, Wrap, after
 from chano.config import ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
 from chano.openapi import openapi
@@ -41,6 +41,7 @@ __all__ = [
     "HTTPBearer",
     "Header",
     "JSONResponse",
+    "Negotiate",
     "NotAcceptable",
     "Outcome",
     "PlainTextResponse",

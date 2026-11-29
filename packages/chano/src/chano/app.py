@@ -30,12 +30,13 @@ from chano.responses import (
     Response,
     _unwrap_type,
 )
-from chano.status import MethodNotAllowed, NotFound
+from chano.status import MethodNotAllowed, NotAcceptable, NotFound
 
 _PATH_PARAM = re.compile(r"\{(\w+)(:path)?\}")
 
 type CallNext = Callable[[Request], Awaitable[Response]]
 type Guard = Callable[..., object]
+type Negotiate = Callable[[Request, Any], Response | Awaitable[Response | None] | None]
 type Recover = Callable[[Request, Any], Response | Awaitable[Response]]
 type Wrap = Callable[[Request, CallNext], Awaitable[Response]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
@@ -46,16 +47,18 @@ _AFTER_BACKENDS = ("local", "wait_until")
 
 @dataclass(frozen=True)
 class Boundary:
-    """Folder-scoped guards, error recovery, and HTTP wrappers."""
+    """Folder-scoped guards, error recovery, response negotiation, and HTTP wrappers."""
 
     guards: Sequence[Guard] = ()
     recover: Sequence[Recover] = ()
     wrap: Sequence[Wrap] = ()
+    negotiate: Sequence[Negotiate] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "guards", tuple(self.guards))
         object.__setattr__(self, "recover", tuple(self.recover))
         object.__setattr__(self, "wrap", tuple(self.wrap))
+        object.__setattr__(self, "negotiate", tuple(self.negotiate))
 
 
 class _AfterState:
@@ -224,6 +227,87 @@ def _recover_candidates(boundaries: Sequence[Boundary]) -> tuple[Recover, ...]:
     return tuple(fn for b in reversed(boundaries) for fn in b.recover)
 
 
+def _negotiate_candidates(
+    boundaries: Sequence[Boundary], app_negotiate: Sequence[Negotiate]
+) -> tuple[Negotiate, ...]:
+    return tuple(fn for b in reversed(boundaries) for fn in b.negotiate) + tuple(
+        app_negotiate
+    )
+
+
+async def _run_negotiate(
+    candidates: Sequence[Negotiate], request: Request, result: Any
+) -> Response | None:
+    """Run negotiate hooks (nearest folder first, then app); first Response wins."""
+    for fn in candidates:
+        response = fn(request, result)
+        if inspect.isawaitable(response):
+            response = await response
+        if response is not None:
+            if not isinstance(response, Response):
+                name = getattr(fn, "__qualname__", repr(fn))
+                raise TypeError(
+                    f"negotiate {fn.__module__}.{name} "
+                    f"returned {response!r}, not a Response or None"
+                )
+            return response
+    return None
+
+
+def _accepts_media_type(accept: str, media_type: str) -> bool:
+    """Return whether ``accept`` allows ``media_type`` per RFC 9110 specificity."""
+    if "/" not in media_type:
+        return True
+    resp_type, resp_subtype = media_type.split("/", 1)
+    best_specificity = 0
+    best_q = 0.0
+    for item in accept.split(","):
+        parts = item.split(";")
+        media_range = parts[0].strip().lower()
+        if "/" not in media_range:
+            continue
+        req_type, req_subtype = media_range.split("/", 1)
+        if media_range == "*/*":
+            specificity = 1
+        elif req_type == resp_type and req_subtype == "*":
+            specificity = 2
+        elif req_type == resp_type and req_subtype == resp_subtype:
+            specificity = 3
+        else:
+            continue
+        q = 1.0
+        for param in parts[1:]:
+            if "=" in param:
+                key, value = param.split("=", 1)
+                if key.strip().lower() == "q":
+                    try:
+                        q = float(value.strip())
+                    except ValueError:
+                        q = 0.0
+                    break
+        if specificity > best_specificity or (
+            specificity == best_specificity and q > best_q
+        ):
+            best_specificity = specificity
+            best_q = q
+    return best_specificity > 0 and best_q > 0.0
+
+
+def _check_accept(request: Request, response: Response) -> None:
+    """Raise ``NotAcceptable`` if ``request``'s Accept header excludes ``response``."""
+    accept = request.headers.get("accept")
+    if not accept or not accept.strip():
+        return
+    content_type = response.headers.get("content-type")
+    if not content_type:
+        return
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if not media_type:
+        return
+    if not _accepts_media_type(accept, media_type):
+        raise NotAcceptable(f"Cannot satisfy Accept header {accept!r} for {media_type}")
+
+
 async def _run_recover(
     candidates: Sequence[Recover], request: Request, exc: Exception
 ) -> Response:
@@ -298,8 +382,10 @@ class Chano:
         public_dir: str | Path | None = None,
         base_path: str = "",
         after_backend: AfterBackend = "local",
+        negotiate: Sequence[Negotiate] = (),
     ) -> None:
         self.after_backend: AfterBackend = _validate_after_backend(after_backend)
+        self.negotiate: tuple[Negotiate, ...] = tuple(negotiate)
         self.title = title
         self.base_path = normalize_base_path(base_path)
         self.version = version
@@ -465,7 +551,11 @@ class Chano:
             if match := pattern.fullmatch(request.path):
                 request.path_params = match.groupdict()
                 boundaries = self.boundaries.get(path, ())
-                call = self._endpoint_call(endpoints, _recover_candidates(boundaries))
+                call = self._endpoint_call(
+                    endpoints,
+                    _recover_candidates(boundaries),
+                    _negotiate_candidates(boundaries, self.negotiate),
+                )
                 for wrapper in reversed([w for b in boundaries for w in b.wrap]):
                     call = _wrap(wrapper, call)
                 return await call(request)
@@ -473,7 +563,9 @@ class Chano:
 
     @staticmethod
     def _endpoint_call(
-        endpoints: dict[str, Endpoint], recover: Sequence[Recover]
+        endpoints: dict[str, Endpoint],
+        recover: Sequence[Recover],
+        negotiate: Sequence[Negotiate] = (),
     ) -> CallNext:
         async def call(request: Request) -> Response:
             method = "GET" if request.method == "HEAD" else request.method
@@ -485,9 +577,13 @@ class Chano:
                 result = await endpoint.call(request)
                 if isinstance(result, Failure):
                     raise result
-                if isinstance(result, Response):
-                    return result
-                return JSONResponse(result)
+                response = await _run_negotiate(negotiate, request, result)
+                if response is None:
+                    response = (
+                        result if isinstance(result, Response) else JSONResponse(result)
+                    )
+                _check_accept(request, response)
+                return response
             except Exception as exc:
                 return await _run_recover(recover, request, exc)
 
