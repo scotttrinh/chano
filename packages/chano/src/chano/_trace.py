@@ -40,6 +40,8 @@ class FunctionSpec:
     """Distributions that MUST exist in the build store for this function."""
     source_file: Path | None = None
     """Primary source file for display in ``--explain``."""
+    prerender_config: dict[str, object] | None = None
+    """ISR configuration written as ``<name>.prerender-config.json``."""
 
 
 @dataclass(frozen=True)

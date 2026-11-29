@@ -25,16 +25,19 @@ what Vercel's own Python builder produces.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from chano._importcheck import _check_function_imports
 from chano._report import (
@@ -55,6 +58,7 @@ from chano._vendor import (
     _install_dependencies,
     _project_name,
 )
+from chano.app import Chano
 from chano.config import (
     PYPROJECT,
     ChanoConfig,
@@ -65,6 +69,7 @@ from chano.openapi import swagger_html
 from chano.queues import LoadedQueue, load_all_queues
 from chano.routing import (
     BOUNDARY_FILE,
+    HTTP_METHODS,
     Route,
     create_app,
     discover_routes,
@@ -261,7 +266,56 @@ def _base_vc_config(python: str, module: ModuleType | None = None) -> dict[str, 
     return config
 
 
-def _plan_function(route: Route, python: str, base_path: str) -> FunctionSpec:
+def _read_prerender(module: ModuleType, route: Route) -> bool:
+    """Read and validate module-level ``prerender`` from a route module."""
+    if not hasattr(module, "prerender"):
+        return False
+    raw = module.prerender
+    if not isinstance(raw, bool):
+        raise ValueError(f"invalid `prerender` in {route.file}: expected a bool")
+    if raw and (
+        route.pattern is not None or not callable(getattr(module, "GET", None))
+    ):
+        raise ValueError(
+            f"prerender = True in {route.file} requires a static route "
+            "with a GET handler"
+        )
+    return raw
+
+
+def _read_prerender_config(module: ModuleType, file: Path) -> dict[str, object] | None:
+    """Read and validate module-level ``revalidate`` (and optional ``bypass_token``)."""
+    if not hasattr(module, "revalidate"):
+        return None
+    raw = module.revalidate
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        raise ValueError(f"invalid `revalidate` in {file}: expected a positive number")
+    config: dict[str, object] = {"expiration": raw}
+    if hasattr(module, "bypass_token"):
+        token = module.bypass_token
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError(
+                f"invalid `bypass_token` in {file}: expected a non-empty string"
+            )
+        config["bypassToken"] = token
+    return config
+
+
+def _is_get_only_route(module: ModuleType) -> bool:
+    """Return True when a route module defines no HTTP handlers beyond GET/HEAD."""
+    return not any(
+        method not in ("GET", "HEAD") and callable(getattr(module, method, None))
+        for method in HTTP_METHODS
+    )
+
+
+def _plan_function(
+    route: Route,
+    python: str,
+    base_path: str,
+    *,
+    prerender_config: dict[str, object] | None = None,
+) -> FunctionSpec:
     module = route.load()
     config = _base_vc_config(python, module)
     return FunctionSpec(
@@ -277,6 +331,7 @@ def _plan_function(route: Route, python: str, base_path: str) -> FunctionSpec:
         ),
         include=_read_module_include(module, route.file),
         source_file=route.file,
+        prerender_config=prerender_config,
     )
 
 
@@ -378,24 +433,136 @@ def _static_prefix(base_path: str) -> str:
     return f"{base_path.lstrip('/')}/" if base_path else ""
 
 
+def _invoke_asgi_get(app: Chano, path: str) -> tuple[int, dict[str, str], bytes]:
+    """Invoke an ASGI app with a synthetic ``GET`` request at build time."""
+
+    async def _call() -> tuple[int, dict[str, str], bytes]:
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("utf-8"),
+            "query_string": b"",
+            "root_path": "",
+            "headers": [],
+            "server": ("localhost", 80),
+        }
+        status = 500
+        headers: dict[str, str] = {}
+        body_parts: list[bytes] = []
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: MutableMapping[str, Any]) -> None:
+            nonlocal status
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                raw_status = message.get("status", 500)
+                if isinstance(raw_status, int):
+                    status = raw_status
+                raw_headers = message.get("headers", ())
+                if isinstance(raw_headers, Sequence):
+                    for pair in raw_headers:
+                        if isinstance(pair, (tuple, list)) and len(pair) == 2:
+                            k, v = pair
+                            if isinstance(k, bytes) and isinstance(v, bytes):
+                                headers[k.decode("latin-1").lower()] = v.decode(
+                                    "latin-1"
+                                )
+            elif msg_type == "http.response.body":
+                chunk = message.get("body", b"")
+                if isinstance(chunk, (bytes, bytearray)) and chunk:
+                    body_parts.append(bytes(chunk))
+
+        await app(scope, receive, send)
+        return status, headers, b"".join(body_parts)
+
+    def _run() -> tuple[int, dict[str, str], bytes]:
+        return asyncio.run(_call())
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return _run()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(_run).result()
+
+
+def _prerender_extension(content_type: str) -> str:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    if media_type == "text/html":
+        return ".html"
+    if media_type == "application/json":
+        return ".json"
+    if media_type == "text/plain":
+        return ".txt"
+    return ""
+
+
+def _prerender_static_path(url_path: str, base_path: str, ext: str) -> str:
+    if url_path == "/":
+        rel = "index"
+    elif base_path and url_path == base_path:
+        rel = f"{_static_prefix(base_path)}index"
+    else:
+        rel = url_path.lstrip("/")
+    return f"{rel}{ext}"
+
+
+def _prerender_route(
+    app: Chano, route: Route, base_path: str
+) -> tuple[StaticFile, dict[str, str] | None]:
+    status, headers, body = _invoke_asgi_get(app, route.url_path)
+    if status != 200:
+        raise RuntimeError(
+            f"prerender of {route.url_path} ({route.file}) returned status {status}"
+        )
+    ext = _prerender_extension(headers.get("content-type", ""))
+    static_path = _prerender_static_path(route.url_path, base_path, ext)
+    static_file = StaticFile(static_path, body.decode("utf-8"))
+    if f"/{static_path}" != route.url_path and not (
+        route.url_path == "/" and static_path == "index.html"
+    ):
+        rewrite: dict[str, str] | None = {
+            "src": f"^{re.escape(route.url_path)}$",
+            "dest": f"/{static_path}",
+        }
+    else:
+        rewrite = None
+    return static_file, rewrite
+
+
 def _plan_static(
-    project_dir: Path, app_dir: Path, base_path: str
+    app: Chano,
+    base_path: str,
+    prerender_files: Sequence[StaticFile] = (),
 ) -> tuple[StaticFile, ...]:
-    """Render the API docs once, at build time, as static files."""
-    app = create_app(app_dir, title=project_dir.name, base_path=base_path)
+    """Render the API docs and any prerendered routes at build time."""
     prefix = _static_prefix(base_path)
     openapi_url = f"{base_path}/openapi.json"
     return (
         StaticFile(f"{prefix}openapi.json", _dump_json(app.openapi())),
         StaticFile(f"{prefix}docs.html", swagger_html(app.title, openapi_url)),
+        *prerender_files,
     )
 
 
-def _plan_routes(routes: list[Route], base_path: str) -> tuple[dict[str, str], ...]:
+def _plan_routes(
+    routes: list[Route],
+    base_path: str,
+    *,
+    extra_rewrites: Sequence[dict[str, str]] = (),
+) -> tuple[dict[str, str], ...]:
     # Static files and static-path functions are matched by the filesystem
-    # check; only dynamic routes need a rewrite to their function.
+    # check; only dynamic routes (and extensionless prerendered files) need
+    # a rewrite.
     docs = re.escape(f"{base_path}/docs")
     rewrites = [{"src": f"^{docs}$", "dest": f"{base_path}/docs.html"}]
+    rewrites.extend(extra_rewrites)
     rewrites += [
         {"src": route.pattern, "dest": f"/{route.function}"}
         for route in routes
@@ -493,9 +660,29 @@ def plan_build(
     queues = load_all_queues(app_dir)
     schedules = load_all_schedules(app_dir)
 
-    route_functions = tuple(
-        _plan_function(route, python, base_path) for route in routes
-    )
+    route_functions_list: list[FunctionSpec] = []
+    prerender_routes: list[Route] = []
+    for route in routes:
+        module = route.load()
+        is_prerender = _read_prerender(module, route)
+        prerender_config = _read_prerender_config(module, route.file)
+        if is_prerender and prerender_config is not None:
+            raise ValueError(
+                f"cannot set both `prerender` and `revalidate` in {route.file}"
+            )
+        if is_prerender:
+            prerender_routes.append(route)
+            if _is_get_only_route(module):
+                continue
+        route_functions_list.append(
+            _plan_function(
+                route,
+                python,
+                base_path,
+                prerender_config=prerender_config,
+            )
+        )
+    route_functions = tuple(route_functions_list)
     queue_functions = tuple(_plan_queue_function(q, python) for q in queues)
     schedule_functions = tuple(_plan_schedule_function(s, python) for s in schedules)
     schedule_entries = tuple(
@@ -518,6 +705,15 @@ def plan_build(
             raise ValueError(f"duplicate function path {spec.name!r} in build plan")
         seen_functions.add(spec.name)
 
+    app = create_app(app_dir, title=project_dir.name, base_path=base_path)
+    prerender_static_files: list[StaticFile] = []
+    prerender_rewrites: list[dict[str, str]] = []
+    for route in prerender_routes:
+        static_file, rewrite = _prerender_route(app, route, base_path)
+        prerender_static_files.append(static_file)
+        if rewrite is not None:
+            prerender_rewrites.append(rewrite)
+
     # Plan.
     return BuildPlan(
         project_dir=project_dir,
@@ -530,8 +726,8 @@ def plan_build(
         python=python,
         platform=platform,
         functions=all_functions,
-        static_files=_plan_static(project_dir, app_dir, base_path),
-        routes=_plan_routes(routes, base_path),
+        static_files=_plan_static(app, base_path, prerender_static_files),
+        routes=_plan_routes(routes, base_path, extra_rewrites=prerender_rewrites),
         schedules=schedule_entries,
     )
 
@@ -585,6 +781,9 @@ def _write_function(spec: FunctionSpec, shared: Path, functions_dir: Path) -> Pa
     shutil.copytree(shared, func_dir, copy_function=os.link)
     (func_dir / ENTRYPOINT).write_text(spec.entrypoint)
     (func_dir / ".vc-config.json").write_text(_dump_json(spec.vc_config, indent=2))
+    if spec.prerender_config is not None:
+        prerender_path = functions_dir / f"{spec.name}.prerender-config.json"
+        prerender_path.write_text(_dump_json(spec.prerender_config, indent=2))
     return func_dir
 
 

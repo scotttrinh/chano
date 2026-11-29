@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -151,3 +152,162 @@ def test_dev_spawns_and_terminates_asset_watchers(
 
     assert len(spawned) == 1
     assert spawned[0].poll() is not None
+
+
+def test_prerender_and_isr_build_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "isr-demo"\nversion = "0.1.0"\n'
+    )
+    app_dir = tmp_path / "app"
+    (app_dir / "about").mkdir(parents=True)
+    (app_dir / "about" / "route.py").write_text(
+        "from chano.responses import HTMLResponse\n"
+        "prerender = True\n"
+        "async def GET() -> HTMLResponse:\n"
+        "    return HTMLResponse('<h1>About</h1>')\n"
+    )
+    (app_dir / "posts").mkdir(parents=True)
+    (app_dir / "posts" / "route.py").write_text(
+        "from chano.responses import HTMLResponse\n"
+        "revalidate = 60\n"
+        "async def GET() -> HTMLResponse:\n"
+        "    return HTMLResponse('<h1>Posts</h1>')\n"
+    )
+
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out = tmp_path / ".vercel" / "output"
+    build(tmp_path, output=out, platform=None)
+
+    assert (out / "static" / "about.html").read_text() == "<h1>About</h1>"
+    assert not (out / "functions" / "about.func").exists()
+
+    config = json.loads((out / "config.json").read_text())
+    assert {"src": "^/about$", "dest": "/about.html"} in config["routes"]
+
+    assert (out / "functions" / "posts.func").is_dir()
+    isr_cfg = json.loads(
+        (out / "functions" / "posts.prerender-config.json").read_text()
+    )
+    assert isr_cfg == {"expiration": 60}
+
+
+def test_prerender_root_json_base_path_and_bypass_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "isr-extra"\nversion = "0.1.0"\n'
+    )
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "route.py").write_text(
+        "from chano.responses import HTMLResponse\n"
+        "prerender = True\n"
+        "async def GET() -> HTMLResponse:\n"
+        "    return HTMLResponse('<h1>Home</h1>')\n"
+    )
+    (app_dir / "data").mkdir()
+    (app_dir / "data" / "route.py").write_text(
+        "prerender = True\n"
+        "async def GET() -> dict[str, str]:\n"
+        "    return {'hello': 'world'}\n"
+    )
+    (app_dir / "feed").mkdir()
+    (app_dir / "feed" / "route.py").write_text(
+        "from chano.responses import HTMLResponse\n"
+        "revalidate = 30.5\n"
+        "bypass_token = 'secret-bypass-token'\n"
+        "async def GET() -> HTMLResponse:\n"
+        "    return HTMLResponse('<p>Feed</p>')\n"
+    )
+    (app_dir / "form").mkdir()
+    (app_dir / "form" / "route.py").write_text(
+        "from chano.responses import HTMLResponse\n"
+        "prerender = True\n"
+        "async def GET() -> HTMLResponse:\n"
+        "    return HTMLResponse('<form></form>')\n"
+        "async def POST() -> dict[str, bool]:\n"
+        "    return {'ok': True}\n"
+    )
+
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out = tmp_path / ".vercel" / "output"
+    build(tmp_path, output=out, platform=None)
+
+    assert (out / "static" / "index.html").read_text() == "<h1>Home</h1>"
+    assert not (out / "functions" / "index.func").exists()
+
+    assert json.loads((out / "static" / "data.json").read_text()) == {"hello": "world"}
+    assert not (out / "functions" / "data.func").exists()
+
+    config = json.loads((out / "config.json").read_text())
+    assert {"src": "^/data$", "dest": "/data.json"} in config["routes"]
+
+    feed_cfg = json.loads(
+        (out / "functions" / "feed.prerender-config.json").read_text()
+    )
+    assert feed_cfg == {"bypassToken": "secret-bypass-token", "expiration": 30.5}
+
+    assert (out / "static" / "form.html").read_text() == "<form></form>"
+    assert (out / "functions" / "form.func").is_dir()
+
+
+def test_prerender_with_base_path_and_validation_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    proj_a = tmp_path / "prefixed"
+    proj_a.mkdir()
+    (proj_a / "pyproject.toml").write_text(
+        '[project]\nname = "prefixed"\nversion = "0.1.0"\n'
+        '[tool.chano]\nbase_path = "/web"\n'
+    )
+    (proj_a / "app" / "about").mkdir(parents=True)
+    (proj_a / "app" / "about" / "route.py").write_text(
+        "from chano.responses import HTMLResponse\n"
+        "prerender = True\n"
+        "async def GET() -> HTMLResponse:\n"
+        "    return HTMLResponse('<h1>Web About</h1>')\n"
+    )
+
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out_a = proj_a / ".vercel" / "output"
+    build(proj_a, output=out_a, platform=None)
+    assert (out_a / "static" / "web" / "about.html").read_text() == "<h1>Web About</h1>"
+    config = json.loads((out_a / "config.json").read_text())
+    assert {"src": "^/web/about$", "dest": "/web/about.html"} in config["routes"]
+
+    proj_bad = tmp_path / "bad_dynamic"
+    proj_bad.mkdir()
+    (proj_bad / "pyproject.toml").write_text(
+        '[project]\nname = "bad"\nversion = "0.1.0"\n'
+    )
+    (proj_bad / "app" / "[item_id]").mkdir(parents=True)
+    (proj_bad / "app" / "[item_id]" / "route.py").write_text(
+        "from chano.responses import HTMLResponse\n"
+        "prerender = True\n"
+        "async def GET(item_id: str) -> HTMLResponse:\n"
+        "    return HTMLResponse(item_id)\n"
+    )
+    with pytest.raises(ValueError, match="prerender"):
+        plan_build(proj_bad, platform=None)
+
+    proj_bad_reval = tmp_path / "bad_reval"
+    proj_bad_reval.mkdir()
+    (proj_bad_reval / "pyproject.toml").write_text(
+        '[project]\nname = "bad-reval"\nversion = "0.1.0"\n'
+    )
+    (proj_bad_reval / "app").mkdir()
+    (proj_bad_reval / "app" / "route.py").write_text(
+        "revalidate = True\n"
+        "async def GET() -> dict[str, str]:\n"
+        "    return {'ok': 'no'}\n"
+    )
+    with pytest.raises(ValueError, match="revalidate"):
+        plan_build(proj_bad_reval, platform=None)
