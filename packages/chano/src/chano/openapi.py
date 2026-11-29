@@ -272,6 +272,11 @@ def _add_schema(entry: dict[str, Any], media_type: str, schema: dict[str, Any]) 
     content[media_type]["schema"] = {"anyOf": variants}
 
 
+def _is_json_media_type(media_type: str) -> bool:
+    normalized = media_type.split(";", 1)[0].strip().lower()
+    return normalized == "application/json" or normalized.endswith("+json")
+
+
 def _add_outcome(
     responses: dict[int, dict[str, Any]],
     annotation: Any,
@@ -289,11 +294,13 @@ def _add_outcome(
         or content_type in (None, type(None))
     ):
         return
-    _add_schema(
-        entry,
-        cls.media_type or "application/json",
-        _schema(content_type, components, mode="serialization"),
+    media_type = cls.media_type or "application/json"
+    schema = (
+        _schema(content_type, components, mode="serialization")
+        if _is_json_media_type(media_type)
+        else {"type": "string"}
     )
+    _add_schema(entry, media_type, schema)
 
 
 def _rewrite_refs(node: Any, renames: dict[str, str]) -> Any:
@@ -514,6 +521,23 @@ def _operation_parameters(
     ]
 
 
+_DEFAULT_BODY_MEDIA_TYPES = ("application/json", "application/x-www-form-urlencoded")
+
+
+def _body_media_types(body: Sequence[RequestInput]) -> tuple[str, ...]:
+    allowed: list[str] | None = None
+    for request_input in body:
+        for field in request_input.fields:
+            if not field.media_types:
+                continue
+            if allowed is None:
+                allowed = list(dict.fromkeys(field.media_types))
+            else:
+                accepted = set(field.media_types)
+                allowed = [mt for mt in allowed if mt in accepted]
+    return tuple(allowed) if allowed is not None else _DEFAULT_BODY_MEDIA_TYPES
+
+
 def _operation_request_body(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
@@ -538,9 +562,10 @@ def _operation_request_body(
             }
         )
     body_schema = parts[0] if len(parts) == 1 else {"allOf": parts}
+    media_types = _body_media_types(body)
     return {
         "required": any(field.required for field in body),
-        "content": {"application/json": {"schema": body_schema}},
+        "content": {mt: {"schema": copy.deepcopy(body_schema)} for mt in media_types},
     }
 
 
