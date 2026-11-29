@@ -18,6 +18,7 @@ from chano.config import AssetConfig, load_config
 from chano.responses import static_url
 
 
+# @lat: [[tests#Static assets and ISR#Asset config and static_url hashing]]
 def test_assets_config_parses_and_static_url_hashes(tmp_path: Path):
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "0.1.0"\n'
@@ -86,6 +87,7 @@ def test_static_url_options_and_edge_cases(tmp_path: Path):
     assert static_url("/../secret.txt", public_dir=public) == "/../secret.txt"
 
 
+# @lat: [[tests#Static assets and ISR#Build hooks and dev watchers]]
 def test_build_runs_asset_hooks_before_copying_public(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -154,6 +156,7 @@ def test_dev_spawns_and_terminates_asset_watchers(
     assert spawned[0].poll() is not None
 
 
+# @lat: [[tests#Static assets and ISR#Prerender and ISR build outputs]]
 def test_prerender_and_isr_build_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
 ):
@@ -257,6 +260,7 @@ def test_prerender_root_json_base_path_and_bypass_token(
     assert (out / "functions" / "form.func").is_dir()
 
 
+# @lat: [[tests#Static assets and ISR#Prerender mixed methods and validation]]
 def test_prerender_with_base_path_and_validation_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
 ):

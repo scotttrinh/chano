@@ -23,6 +23,7 @@ def _make_request(headers: dict[str, str], root_path: str = "") -> Request:
     return Request(scope, _empty_receive)
 
 
+# @lat: [[tests#Chano HTMX#HTMX request metadata and base_path URLs]]
 def test_get_htmx_parses_headers_and_builds_base_path_urls():
     req = _make_request(
         {

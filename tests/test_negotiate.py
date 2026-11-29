@@ -17,6 +17,7 @@ class Item(msgspec.Struct):
     name: str
 
 
+# @lat: [[tests#Content negotiation#Boundary negotiate runs leaf to root]]
 def test_negotiate_leaf_to_root_and_outcome_content_preserved():
     seen: list[str] = []
 
@@ -51,6 +52,7 @@ def test_negotiate_leaf_to_root_and_outcome_content_preserved():
     assert seen == ["leaf"]
 
 
+# @lat: [[tests#Content negotiation#Falls back to Chano negotiate hooks]]
 def test_negotiate_falls_back_to_chano_root_hook():
     seen: list[str] = []
 
@@ -103,6 +105,7 @@ def test_async_negotiate_hook():
     assert res.text == "<span>async-widget</span>"
 
 
+# @lat: [[tests#Content negotiation#Strict Accept returns 406]]
 def test_strict_accept_returns_406_when_json_excluded():
     app = Chano()
 
@@ -115,6 +118,7 @@ def test_strict_accept_returns_406_when_json_excluded():
     assert res.status_code == 406
 
 
+# @lat: [[tests#Content negotiation#Accept q=0 and wildcards]]
 def test_accept_q_zero_exclusion():
     app = Chano()
 
@@ -155,6 +159,7 @@ def test_accept_wildcards_and_browser_header_match_json():
     assert res.json() == {"name": "widget"}
 
 
+# @lat: [[tests#Content negotiation#Boundary recover handles NotAcceptable]]
 def test_boundary_recover_catches_not_acceptable():
     def recover_406(req: Request, exc: NotAcceptable) -> Response:
         return PlainTextResponse("custom 406", status_code=406)
@@ -195,6 +200,7 @@ def test_response_passthrough_when_no_hook_matches():
     assert not_ok.status_code == 406
 
 
+# @lat: [[tests#Content negotiation#Bodyless and raw responses skip Accept]]
 def test_bodyless_and_untyped_responses_skip_accept_check():
     app = Chano()
 

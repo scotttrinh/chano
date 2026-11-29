@@ -27,6 +27,7 @@ class Problem(msgspec.Struct):
     detail: str
 
 
+# @lat: [[tests#OpenAPI media types#Emits Outcome media_type and form requestBody]]
 def test_openapi_emits_outcome_media_type_and_form_body():
     app = Chano()
 
@@ -79,6 +80,7 @@ def test_openapi_body_media_types_restricts_request_body_content():
     ]
 
 
+# @lat: [[tests#OpenAPI media types#Combines negotiated Outcome media types]]
 def test_openapi_outcome_json_and_negotiated_media_types():
     app = Chano()
 
@@ -100,6 +102,7 @@ def test_openapi_outcome_json_and_negotiated_media_types():
     }
 
 
+# @lat: [[tests#OpenAPI media types#Restricts and intersects Body media_types]]
 def test_openapi_body_media_types_intersects_across_consumers():
     from chano import Depends
 

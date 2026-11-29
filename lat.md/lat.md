@@ -9,4 +9,5 @@ High-level architecture, domain rules, design decisions, and test specifications
 - [[params]] — Signature-driven parameter resolution, validation, and dependencies
 - [[vercel-primitives]] — Vercel Queues, Schedules, and Workflows integration
 - [[build]] — Vercel Build Output API v3 bundling and static OpenAPI generation
+- [[htmx]] — First-class HTMX support via the `chano-htmx` workspace package
 - [[tests]] — Test specifications anchored to the test suite

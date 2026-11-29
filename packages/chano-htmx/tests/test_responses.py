@@ -82,6 +82,7 @@ def test_hx_headers_all_methods_and_helpers():
     assert hx_push_url(False) == {"HX-Push-Url": "false"}
 
 
+# @lat: [[tests#Chano HTMX#HTML outcomes, fragments, OOB, and HX headers]]
 def test_fragment_oob_and_html_outcome():
     frag = Fragment(
         SafeHtml("<li>1</li>"), OOB(SafeHtml("<span>2</span>"), target="#count")
@@ -145,6 +146,7 @@ def test_sse_fragment_formats_event():
     assert ev.data == "<li>new</li>"
 
 
+# @lat: [[tests#Chano HTMX#SSE fragment with sync and async renderers]]
 def test_sse_fragment_with_sync_and_async_renderer():
     class SyncRenderer:
         def render(self, value: object) -> str:

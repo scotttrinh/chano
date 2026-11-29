@@ -34,6 +34,7 @@ def test_renderer_registry_html_protocol_and_escape():
     asyncio.run(run())
 
 
+# @lat: [[tests#Chano HTMX#Type-based HtmxRenderer registry and escaping]]
 def test_renderer_async_generic_origin_fragment_oob_and_response():
     async def run() -> None:
         renderer = HtmxRenderer()

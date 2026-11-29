@@ -13,6 +13,7 @@ class Todo(msgspec.Struct):
     title: str
 
 
+# @lat: [[tests#Chano HTMX#HTMX negotiation matrix and Vary header]]
 def test_negotiate_matrix_and_vary_header():
     async def run() -> None:
         renderer = HtmxRenderer()
@@ -65,6 +66,7 @@ def test_negotiate_matrix_and_vary_header():
     asyncio.run(run())
 
 
+# @lat: [[tests#Chano HTMX#HTML error recovery and JSON passthrough]]
 def test_html_error_recover_htmx_html_and_json_passthrough():
     async def run() -> None:
         renderer = HtmxRenderer()

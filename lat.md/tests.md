@@ -1007,3 +1007,123 @@ Verify `chano schedule run` prints nothing for `None` or empty `Response`, print
 ### Invalid arguments exit with usage error
 
 Verify missing or unknown subcommands exit with code `2` and print `usage: chano` to stderr.
+
+## Form body and media types
+
+Tests for [[packages/chano/src/chano/params.py#_decode_body]] form-urlencoded parsing, `Body(media_types=...)` filtering, and `406`/`415` exports.
+
+### Form urlencoded decoding and coercion
+
+Verify `application/x-www-form-urlencoded` decodes scalars, repeated list fields, single list items, and defaults with lenient type coercion.
+
+### Unsupported media types return 415
+
+Verify unsupported request `content-type` headers and `Body(media_types=...)` rejections return `415` [[packages/chano/src/chano/status.py#UnsupportedMediaType]].
+
+### Form validation returns 422
+
+Verify empty form bodies, missing required form fields, and invalid field values return `422` `RequestValidationError`.
+
+### Absent content-type defaults to JSON
+
+Verify requests omitting `content-type` default to JSON body decoding.
+
+### Status 406 and 415 exports
+
+Verify [[packages/chano/src/chano/status.py#NotAcceptable]] (`406`) and [[packages/chano/src/chano/status.py#UnsupportedMediaType]] (`415`) are re-exported from `chano`.
+
+## Content negotiation
+
+Tests for `Chano.negotiate`, `Boundary.negotiate`, and strict `Accept` header enforcement via [[packages/chano/src/chano/app.py#_check_accept]].
+
+### Boundary negotiate runs leaf to root
+
+Verify leaf-to-root `Boundary.negotiate` hooks run first and receive raw `Outcome` values with status and content preserved.
+
+### Falls back to Chano negotiate hooks
+
+Verify [[packages/chano/src/chano/app.py#_run_negotiate]] falls back from boundary hooks returning `None` to `Chano.negotiate` hooks, including async hooks.
+
+### Strict Accept returns 406
+
+Verify requests whose `Accept` header excludes the response `content-type` return `406` `NotAcceptable`.
+
+### Accept q=0 and wildcards
+
+Verify `q=0` rules out JSON even alongside `*/*` while standard browser `Accept` headers and wildcards match JSON.
+
+### Boundary recover handles NotAcceptable
+
+Verify `406` [[packages/chano/src/chano/status.py#NotAcceptable]] errors raised by [[packages/chano/src/chano/app.py#_check_accept]] flow through `Boundary.recover`.
+
+### Bodyless and raw responses skip Accept
+
+Verify bodyless `204`/`307` responses without `content-type` and `StreamingResponse` pass without `406` rejection.
+
+## OpenAPI media types
+
+Tests for `Outcome.media_type`, `application/x-www-form-urlencoded` request bodies, and `Body(media_types=...)` in OpenAPI 3.1.
+
+### Emits Outcome media_type and form requestBody
+
+Verify non-JSON `Outcome.media_type` (`text/html`) emits a string schema and `Body()` documents both JSON and form-urlencoded content types.
+
+### Restricts and intersects Body media_types
+
+Verify `Body(media_types=...)` narrows `requestBody.content` and intersects media types across handler and dependency consumers.
+
+### Combines negotiated Outcome media types
+
+Verify union return annotations with distinct `Outcome.media_type` values emit separate media-type entries per status code.
+
+## Static assets and ISR
+
+Tests for `[[tool.chano.assets]]`, [[packages/chano/src/chano/responses.py#static_url]], static `prerender`, and `revalidate`/`bypass_token` ISR outputs.
+
+### Asset config and static_url hashing
+
+Verify `[[tool.chano.assets]]` config parsing/validation and [[packages/chano/src/chano/responses.py#static_url]] `base_path`, SHA-256 `?v=` hashing, and traversal safety.
+
+### Build hooks and dev watchers
+
+Verify [[packages/chano/src/chano/build.py#_write_static]] runs asset build commands before copying `public/` and [[packages/chano/src/chano/cli.py#_cmd_dev]] spawns and terminates `dev` watchers.
+
+### Prerender and ISR build outputs
+
+Verify `prerender = True` writes static files/rewrites without a `.func` for GET-only routes and `revalidate`/`bypass_token` emit `.prerender-config.json`.
+
+### Prerender mixed methods and validation
+
+Verify prerendered routes with `POST` keep their `.func`, honor `base_path`, and reject dynamic `prerender` or boolean `revalidate`.
+
+## Chano HTMX
+
+Tests for the [[packages/chano-htmx]] workspace package (`chano_htmx`).
+
+### HTMX request metadata and base_path URLs
+
+Verify [[packages/chano-htmx/src/chano_htmx/request.py#get_htmx]] parses `HX-*` headers into [[packages/chano-htmx/src/chano_htmx/request.py#Htmx]] and prefixes `url()` with `base_path` inside `Depends`.
+
+### HTML outcomes, fragments, OOB, and HX headers
+
+Verify `HTMLOutcome`, `Ok`, `Created`, `Accepted`, `Fragment`, `OOB` single/multi-root wrapping, and `HxHeaders` builders.
+
+### SSE fragment with sync and async renderers
+
+Verify [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment]] and [[packages/chano-htmx/src/chano_htmx/responses.py#async_sse_fragment]] format rendered HTML events and reject async renderers in sync mode.
+
+### Type-based HtmxRenderer registry and escaping
+
+Verify [[packages/chano-htmx/src/chano_htmx/renderer.py#HtmxRenderer]] dispatches exact, generic origin, and `__orig_class__` renderers, handles `Fragment`/`OOB`, and escapes fallback values.
+
+### HTMX negotiation matrix and Vary header
+
+Verify [[packages/chano-htmx/src/chano_htmx/negotiate.py#negotiate]] handles HTMX partials, boosted/full-page layouts, JSON fallbacks, `406`, and `Vary: HX-Request, Accept`.
+
+### HTML error recovery and JSON passthrough
+
+Verify [[packages/chano-htmx/src/chano_htmx/negotiate.py#html_error_recover]] renders HTML errors for HTMX/HTML requests and re-raises failures for JSON callers.
+
+### Nested HTMX-aware layout wrapping
+
+Verify [[packages/chano-htmx/src/chano_htmx/layout.py#layout]] wraps direct/boosted responses, stops at matching `HX-Target` boundaries, and skips non-HTML or redirect responses.

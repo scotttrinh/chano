@@ -13,6 +13,7 @@ class TodoIn(msgspec.Struct):
     tags: list[str] = []
 
 
+# @lat: [[tests#Form body and media types#Form urlencoded decoding and coercion]]
 def test_form_urlencoded_body_decodes_scalars_lists_and_coerces():
     app = Chano()
 
@@ -59,6 +60,7 @@ def test_form_urlencoded_single_list_item_and_defaults():
     }
 
 
+# @lat: [[tests#Form body and media types#Unsupported media types return 415]]
 def test_unsupported_content_type_returns_415():
     app = Chano()
 
@@ -105,6 +107,7 @@ def test_body_media_types_restricts_form_urlencoded():
     assert res_json.json()["title"] == "Buy milk"
 
 
+# @lat: [[tests#Form body and media types#Form validation returns 422]]
 def test_empty_form_body_and_missing_fields_return_422():
     app = Chano()
 
@@ -148,6 +151,7 @@ def test_form_validation_error_returns_422():
     assert res.status_code == 422
 
 
+# @lat: [[tests#Form body and media types#Absent content-type defaults to JSON]]
 def test_absent_content_type_defaults_to_json():
     app = Chano()
 
@@ -161,6 +165,7 @@ def test_absent_content_type_defaults_to_json():
     assert res.json()["title"] == "From JSON"
 
 
+# @lat: [[tests#Form body and media types#Status 406 and 415 exports]]
 def test_status_406_and_415_exports():
     from chano import NotAcceptable, UnsupportedMediaType
     from chano.status import NotAcceptable as StatusNotAcceptable

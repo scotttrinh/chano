@@ -13,6 +13,7 @@ from chano.responses import (
 from chano_htmx.layout import layout
 
 
+# @lat: [[tests#Chano HTMX#Nested HTMX-aware layout wrapping]]
 def test_nested_layouts_direct_boosted_targeted_and_passthrough():
     async def run() -> None:
         root_b = Boundary(wrap=(layout(lambda body, _req: f"<html>{body}</html>"),))
