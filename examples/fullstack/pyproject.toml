@@ -5,4 +5,4 @@ exclude-newer = "2 days"
 members = ["backend"]
 
 [tool.uv.sources]
-chano = { path = "../..", editable = true }
+chano = { path = "../../packages/chano", editable = true }

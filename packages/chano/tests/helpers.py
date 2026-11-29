@@ -13,8 +13,9 @@ import pytest
 
 from chano import Chano
 
-EXAMPLE = Path(__file__).parent.parent / "examples" / "hello"
-FULLSTACK = Path(__file__).parent.parent / "examples" / "fullstack"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+EXAMPLE = REPO_ROOT / "examples" / "hello"
+FULLSTACK = REPO_ROOT / "examples" / "fullstack"
 AUTH = {"Authorization": "Bearer secret"}
 HOST_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 
