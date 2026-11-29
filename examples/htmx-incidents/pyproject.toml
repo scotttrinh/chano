@@ -1,0 +1,32 @@
+[project]
+name = "htmx-incidents"
+version = "0.1.0"
+description = "Pulse — Incident & Status Page Command Center built with Chano, chano-htmx, sqlstruct, htpy, HTMX 4, Hyperscript, and DaisyUI"
+requires-python = ">=3.13"
+dependencies = [
+    "chano",
+    "chano-htmx",
+    "htpy>=25.1",
+    "sqlstruct",
+]
+
+[dependency-groups]
+dev = [
+    "chano[dev]",
+]
+
+[tool.uv]
+exclude-newer = "2 days"
+package = false
+
+[tool.uv.sources]
+chano = { path = "../../packages/chano", editable = true }
+chano-htmx = { path = "../../packages/chano-htmx", editable = true }
+# Local sibling checkout of sqlstruct (relative to .workspaces/htmx/examples/htmx-incidents).
+sqlstruct = { path = "../../../../../sqlstruct", editable = true }
+
+# General build/dev asset hooks: compile Tailwind CSS v4 + DaisyUI v5 into public/app.css
+# before `chano build` copies `public/` to `.vercel/output/static/`.
+[[tool.chano.assets]]
+build = "npx @tailwindcss/cli -i styles/app.css -o public/app.css --minify"
+dev = "npx @tailwindcss/cli -i styles/app.css -o public/app.css --watch"

@@ -1,0 +1,5 @@
+pulse.db
+pulse.db-shm
+pulse.db-wal
+node_modules/
+public/app.css
