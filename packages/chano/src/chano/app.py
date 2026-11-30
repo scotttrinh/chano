@@ -48,6 +48,7 @@ from chano.responses import (
     Outcome,
     PlainTextResponse,
     Response,
+    _asset_manifest_scope,
     _is_bodyless_status,
     _unwrap_type,
 )
@@ -369,6 +370,7 @@ class Chano:
         self._schedule_runner: Callable[..., Awaitable[Any]] | None = None
         self._startup_hooks: list[Callable[[], Awaitable[None]]] = []
         self._shutdown_hooks: list[Callable[[], Awaitable[None]]] = []
+        self._asset_manifest: Mapping[str, str] | None = None
 
     def on_startup(self, hook: Callable[[], Awaitable[None]]) -> None:
         """Register an async hook invoked on ASGI ``lifespan.startup``."""
@@ -492,14 +494,22 @@ class Chano:
         request.base_path = self.base_path.rstrip("/") or (
             scope.get("root_path") or ""
         ).rstrip("/")
-        async with _after_scope(self.after_backend):
-            try:
-                response = await self._handle(request)
-            except Exception as exc:  # unmatched paths and middleware errors
-                response = error_response(exc)
-            await response(
-                request._response_receive, send, include_body=request.method != "HEAD"
-            )
+        manifest_ctx = (
+            _asset_manifest_scope(self._asset_manifest)
+            if self._asset_manifest is not None
+            else contextlib.nullcontext()
+        )
+        with manifest_ctx:
+            async with _after_scope(self.after_backend):
+                try:
+                    response = await self._handle(request)
+                except Exception as exc:  # unmatched paths and middleware errors
+                    response = error_response(exc)
+                await response(
+                    request._response_receive,
+                    send,
+                    include_body=request.method != "HEAD",
+                )
 
     async def _handle(self, request: Request) -> Response:
         """Match in Build Output order: literal routes, then docs and

@@ -22,6 +22,7 @@ deployed, each route is its own function running a single-route app
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sys
 from collections.abc import Mapping, Sequence
@@ -44,7 +45,12 @@ from chano.queues import (
 )
 from chano.representations import check_route_representations
 from chano.requests import Request
-from chano.responses import Response
+from chano.responses import (
+    ASSET_MANIFEST_FILE,
+    Response,
+    _asset_manifest_scope,
+    _load_manifest_file,
+)
 from chano.schedules import (
     ScheduleNotFoundError,
     invoke_loaded_schedule,
@@ -362,8 +368,17 @@ def create_route_app(
         body_decoders=body_decoders,
         cross_origin=cross_origin,
     )
+    manifest_path = Path(app_dir).parent / ASSET_MANIFEST_FILE
+    if manifest_path.is_file():
+        app._asset_manifest = _load_manifest_file(manifest_path)
+    manifest_ctx = (
+        _asset_manifest_scope(app._asset_manifest)
+        if app._asset_manifest is not None
+        else contextlib.nullcontext()
+    )
     for route in discover_routes(app_dir, app.base_path):
         if route.function == function:
-            _add_route(app, route, production=True)
+            with manifest_ctx:
+                _add_route(app, route, production=True)
             return app
     raise LookupError(f"no route for function {function!r} in {app_dir}")

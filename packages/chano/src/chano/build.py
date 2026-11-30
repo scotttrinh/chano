@@ -33,7 +33,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, MutableMapping, Sequence
+from collections.abc import Callable, Iterator, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -68,6 +68,11 @@ from chano.config import (
 from chano.openapi import swagger_html
 from chano.queues import LoadedQueue, load_all_queues
 from chano.representations import DeclaredRepresentation, declared_representations
+from chano.responses import (
+    ASSET_MANIFEST_FILE,
+    _asset_manifest_scope,
+    _hash_bytes,
+)
 from chano.routing import (
     BOUNDARY_FILE,
     HTTP_METHODS,
@@ -196,6 +201,8 @@ class BuildPlan:
     """The ``routes`` array of ``config.json``."""
     schedules: tuple[tuple[str, dict[str, str]], ...] = ()
     """Sorted ``(name, config)`` pairs for ``config.json["schedules"]``."""
+    asset_manifest: tuple[tuple[str, str], ...] = ()
+    """Sorted ``(path, hash)`` pairs for ``public/`` written into function bundles."""
 
 
 def _clone_config(value: object) -> object:
@@ -605,6 +612,59 @@ def _prerender_route(
     return static_file, rewrite
 
 
+def _iter_public_files(public_dir: Path) -> Iterator[tuple[str, Path]]:
+    """Yield ``(rel_posix, path)`` for non-directory entries under ``public_dir``,
+    following symlinks while guarding against directory cycles."""
+    ancestors: set[tuple[int, int]] = set()
+
+    def walk(directory: Path) -> Iterator[tuple[str, Path]]:
+        try:
+            st = os.stat(directory)
+        except OSError:
+            return
+        dir_key = (st.st_dev, st.st_ino)
+        if dir_key in ancestors:
+            return
+        ancestors.add(dir_key)
+        try:
+            try:
+                with os.scandir(directory) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                return
+            for entry in entries:
+                entry_path = directory / entry.name
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=True)
+                except OSError:
+                    continue
+                if is_dir:
+                    yield from walk(entry_path)
+                else:
+                    yield entry_path.relative_to(public_dir).as_posix(), entry_path
+        finally:
+            ancestors.remove(dir_key)
+
+    yield from walk(public_dir)
+
+
+def _build_asset_manifest(public_dir: Path | None) -> tuple[tuple[str, str], ...]:
+    """Compute sorted ``(rel_posix, hash)`` pairs for all files under ``public_dir``."""
+    if public_dir is None or not public_dir.is_dir():
+        return ()
+    entries: list[tuple[str, str]] = []
+    for rel, entry_path in _iter_public_files(public_dir):
+        try:
+            if not entry_path.is_file():
+                continue
+            digest = _hash_bytes(entry_path.read_bytes())
+        except OSError:
+            continue
+        entries.append((rel, digest))
+    entries.sort(key=lambda item: item[0])
+    return tuple(entries)
+
+
 def _check_output_collisions(
     functions: Sequence[FunctionSpec],
     prerendered: Sequence[tuple[StaticFile, Route, bool]],
@@ -627,38 +687,8 @@ def _check_output_collisions(
     claim(f"/{prefix}docs.html", "generated API docs")
 
     if public_dir is not None and public_dir.is_dir():
-        ancestors: set[tuple[int, int]] = set()
-
-        def walk_public(directory: Path) -> None:
-            try:
-                st = os.stat(directory)
-            except OSError:
-                return
-            dir_key = (st.st_dev, st.st_ino)
-            if dir_key in ancestors:
-                return
-            ancestors.add(dir_key)
-            try:
-                try:
-                    with os.scandir(directory) as it:
-                        entries = sorted(it, key=lambda e: e.name)
-                except OSError:
-                    return
-                for entry in entries:
-                    entry_path = directory / entry.name
-                    try:
-                        is_dir = entry.is_dir(follow_symlinks=True)
-                    except OSError:
-                        continue
-                    if is_dir:
-                        walk_public(entry_path)
-                    else:
-                        rel = entry_path.relative_to(public_dir).as_posix()
-                        claim(f"/{prefix}{rel}", str(entry_path))
-            finally:
-                ancestors.remove(dir_key)
-
-        walk_public(public_dir)
+        for rel, entry_path in _iter_public_files(public_dir):
+            claim(f"/{prefix}{rel}", str(entry_path))
 
     for spec in functions:
         source = (
@@ -800,77 +830,85 @@ def plan_build(
     public: Path | None = project_dir / "public"
     if not public.is_dir():
         public = None
-    routes = discover_routes(app_dir, base_path)
-    queues = load_all_queues(app_dir)
-    schedules = load_all_schedules(app_dir)
+    asset_manifest = _build_asset_manifest(public)
+    with _asset_manifest_scope(dict(asset_manifest)):
+        routes = discover_routes(app_dir, base_path)
+        queues = load_all_queues(app_dir)
+        schedules = load_all_schedules(app_dir)
 
-    route_functions_list: list[FunctionSpec] = []
-    prerender_routes: list[tuple[Route, bool, str | None]] = []
-    for route in routes:
-        module = route.load()
-        is_prerender = _read_prerender(module, route)
-        prerender_config = _read_prerender_config(module, route.file)
-        if is_prerender and prerender_config is not None:
-            raise ValueError(
-                f"cannot set both `prerender` and `revalidate` in {route.file}"
+        route_functions_list: list[FunctionSpec] = []
+        prerender_routes: list[tuple[Route, bool, str | None]] = []
+        for route in routes:
+            module = route.load()
+            is_prerender = _read_prerender(module, route)
+            prerender_config = _read_prerender_config(module, route.file)
+            if is_prerender and prerender_config is not None:
+                raise ValueError(
+                    f"cannot set both `prerender` and `revalidate` in {route.file}"
+                )
+            if is_prerender:
+                rep = _check_cached_representations(
+                    module, route, kind="prerender = True"
+                )
+                has_function = not _is_get_only_route(module)
+                prerender_routes.append(
+                    (route, has_function, rep.media_type if rep is not None else None)
+                )
+                if not has_function:
+                    continue
+            elif prerender_config is not None:
+                _check_cached_representations(module, route, kind="revalidate")
+            route_functions_list.append(
+                _plan_function(
+                    route,
+                    python,
+                    base_path,
+                    prerender_config=prerender_config,
+                )
             )
-        if is_prerender:
-            rep = _check_cached_representations(module, route, kind="prerender = True")
-            has_function = not _is_get_only_route(module)
-            prerender_routes.append(
-                (route, has_function, rep.media_type if rep is not None else None)
+        route_functions = tuple(route_functions_list)
+        queue_functions = tuple(_plan_queue_function(q, python) for q in queues)
+        schedule_functions = tuple(
+            _plan_schedule_function(s, python) for s in schedules
+        )
+        schedule_entries = tuple(
+            sorted(
+                ((s.schedule_name, s.to_config_schedule()) for s in schedules),
+                key=lambda item: item[0],
             )
-            if not has_function:
-                continue
-        elif prerender_config is not None:
-            _check_cached_representations(module, route, kind="revalidate")
-        route_functions_list.append(
-            _plan_function(
+        )
+        workflow_functions = _plan_workflow_functions(
+            config.workflows, project_dir, python
+        )
+
+        all_functions = (
+            *route_functions,
+            *queue_functions,
+            *schedule_functions,
+            *workflow_functions,
+        )
+        seen_functions: set[str] = set()
+        for spec in all_functions:
+            if spec.name in seen_functions:
+                raise ValueError(f"duplicate function path {spec.name!r} in build plan")
+            seen_functions.add(spec.name)
+
+        app = create_app(app_dir, title=project_dir.name, base_path=base_path)
+        prerender_static_files: list[StaticFile] = []
+        prerendered_pairs: list[tuple[StaticFile, Route, bool]] = []
+        prerender_rewrites: list[dict[str, object]] = []
+        for route, has_function, media_type in prerender_routes:
+            static_file, rewrite = _prerender_route(
+                app,
                 route,
-                python,
                 base_path,
-                prerender_config=prerender_config,
+                has_function=has_function,
+                media_type=media_type,
             )
-        )
-    route_functions = tuple(route_functions_list)
-    queue_functions = tuple(_plan_queue_function(q, python) for q in queues)
-    schedule_functions = tuple(_plan_schedule_function(s, python) for s in schedules)
-    schedule_entries = tuple(
-        sorted(
-            ((s.schedule_name, s.to_config_schedule()) for s in schedules),
-            key=lambda item: item[0],
-        )
-    )
-    workflow_functions = _plan_workflow_functions(config.workflows, project_dir, python)
-
-    all_functions = (
-        *route_functions,
-        *queue_functions,
-        *schedule_functions,
-        *workflow_functions,
-    )
-    seen_functions: set[str] = set()
-    for spec in all_functions:
-        if spec.name in seen_functions:
-            raise ValueError(f"duplicate function path {spec.name!r} in build plan")
-        seen_functions.add(spec.name)
-
-    app = create_app(app_dir, title=project_dir.name, base_path=base_path)
-    prerender_static_files: list[StaticFile] = []
-    prerendered_pairs: list[tuple[StaticFile, Route, bool]] = []
-    prerender_rewrites: list[dict[str, object]] = []
-    for route, has_function, media_type in prerender_routes:
-        static_file, rewrite = _prerender_route(
-            app,
-            route,
-            base_path,
-            has_function=has_function,
-            media_type=media_type,
-        )
-        prerender_static_files.append(static_file)
-        prerendered_pairs.append((static_file, route, has_function))
-        if rewrite is not None:
-            prerender_rewrites.append(rewrite)
+            prerender_static_files.append(static_file)
+            prerendered_pairs.append((static_file, route, has_function))
+            if rewrite is not None:
+                prerender_rewrites.append(rewrite)
 
     _check_output_collisions(
         all_functions,
@@ -894,6 +932,7 @@ def plan_build(
         static_files=_plan_static(app, base_path, prerender_static_files),
         routes=_plan_routes(routes, base_path, prerender_rewrites=prerender_rewrites),
         schedules=schedule_entries,
+        asset_manifest=asset_manifest,
     )
 
 
@@ -1017,6 +1056,9 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
             ignore_dangling_symlinks=True,
         )
         (shared / f"{HANDLER_MODULE}.py").write_text(TRAMPOLINE_SOURCE)
+        (shared / ASSET_MANIFEST_FILE).write_text(
+            _dump_json(dict(plan.asset_manifest), indent=2)
+        )
         store_dir = Path(tmp) / "store"
         _install_dependencies(
             plan.workspace_root,

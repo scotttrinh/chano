@@ -828,3 +828,196 @@ def test_cached_route_layout_always_renders_full_document(
         assert resp.status_code == 200
         assert resp.text == "<html><body><main>isr</main></body></html>"
         assert "vary" not in resp.headers
+
+
+# @lat: [[tests#Static assets and ISR#Asset manifest written into function bundles]]
+def test_build_writes_asset_manifest_into_every_function_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    import os
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "manifest-demo"\nversion = "0.1.0"\n'
+        "[[tool.chano.assets]]\n"
+        f'build = "{sys.executable} -c \\"from pathlib import Path; '
+        "p = Path('public'); p.mkdir(exist_ok=True); "
+        "(p / 'built.css').write_text('body{color:green}')\\\"\"\n"
+    )
+    public = tmp_path / "public"
+    (public / "js").mkdir(parents=True)
+    (public / "js" / "app.js").write_bytes(b"console.log(1);")
+
+    # Symlinks to a file and a directory to verify clean traversal.
+    external = tmp_path / "shared.css"
+    external.write_text("a{color:blue}")
+    os.symlink(external, public / "linked.css")
+    external_dir = tmp_path / "vendor-assets"
+    external_dir.mkdir()
+    (external_dir / "theme.css").write_text("main{margin:0}")
+    os.symlink(external_dir, public / "themes")
+
+    app_dir = tmp_path / "app"
+    (app_dir / "items").mkdir(parents=True)
+    (app_dir / "route.py").write_text(
+        "async def GET() -> dict[str, str]:\n    return {'page': 'home'}\n"
+    )
+    (app_dir / "items" / "route.py").write_text(
+        "async def GET() -> dict[str, str]:\n    return {'page': 'items'}\n"
+    )
+
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out = tmp_path / ".vercel" / "output"
+    build(tmp_path, output=out, platform=None)
+
+    expected = {
+        "built.css": hashlib.sha256(b"body{color:green}").hexdigest()[:8],
+        "js/app.js": hashlib.sha256(b"console.log(1);").hexdigest()[:8],
+        "linked.css": hashlib.sha256(b"a{color:blue}").hexdigest()[:8],
+        "themes/theme.css": hashlib.sha256(b"main{margin:0}").hexdigest()[:8],
+    }
+
+    for func_name in ("index", "items"):
+        func_dir = out / "functions" / f"{func_name}.func"
+        assert not (func_dir / "public").exists()
+        manifest_path = func_dir / "_chano_asset_manifest.json"
+        assert manifest_path.is_file()
+        assert json.loads(manifest_path.read_text()) == expected
+
+
+# @lat: [[tests#Static assets and ISR#static_url manifest lookup and missing paths]]
+def test_static_url_uses_manifest_without_public_and_raises_on_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    manifest_data = {
+        "app.css": "11223344",
+        "js/app.js": "aabbccdd",
+    }
+    manifest_file = tmp_path / "_chano_asset_manifest.json"
+    manifest_file.write_text(json.dumps(manifest_data))
+    assert not (tmp_path / "public").exists()
+
+    monkeypatch.chdir(tmp_path)
+
+    assert static_url("/app.css") == "/app.css?v=11223344"
+    assert static_url("js/app.js", base_path="/web") == "/web/js/app.js?v=aabbccdd"
+    assert static_url("/app.css", base_path="/web", hash=False) == "/web/app.css"
+
+    with pytest.raises(FileNotFoundError, match="missing.css"):
+        static_url("/missing.css")
+
+    with pytest.raises(FileNotFoundError):
+        static_url("/../secret.txt")
+
+    # Explicit manifest argument also works regardless of public_dir.
+    assert (
+        static_url("/app.css", public_dir=None, manifest={"app.css": "deadbeef"})
+        == "/app.css?v=deadbeef"
+    )
+    with pytest.raises(FileNotFoundError):
+        static_url("/other.css", public_dir=None, manifest={"app.css": "deadbeef"})
+
+
+# @lat: [[tests#Static assets and ISR#static_url disk mtime caching]]
+def test_static_url_caches_disk_hash_by_mtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    public = tmp_path / "public"
+    public.mkdir()
+    css = public / "app.css"
+    css.write_bytes(b"body { color: red; }")
+
+    read_count = 0
+    real_read_bytes = Path.read_bytes
+
+    def counting_read_bytes(self: Path) -> bytes:
+        nonlocal read_count
+        if self.resolve() == css.resolve():
+            read_count += 1
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counting_read_bytes)
+
+    hash1 = hashlib.sha256(b"body { color: red; }").hexdigest()[:8]
+    assert static_url("/app.css", public_dir=public) == f"/app.css?v={hash1}"
+    assert static_url("/app.css", public_dir=public) == f"/app.css?v={hash1}"
+    assert read_count == 1
+
+    css.write_bytes(b"body { color: blue; }")
+    st = css.stat()
+    os.utime(css, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+    hash2 = hashlib.sha256(b"body { color: blue; }").hexdigest()[:8]
+    assert hash2 != hash1
+    assert static_url("/app.css", public_dir=public) == f"/app.css?v={hash2}"
+    assert static_url("/app.css", public_dir=public) == f"/app.css?v={hash2}"
+    assert read_count == 2
+
+
+# @lat: [[tests#Static assets and ISR#Prerender and function static_url parity]]
+def test_prerendered_and_function_rendered_emit_same_static_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    from chano import create_route_app
+    from tests.helpers import make_client
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "parity-demo"\nversion = "0.1.0"\n'
+        '[tool.chano]\nbase_path = "/web"\n'
+        "[[tool.chano.assets]]\n"
+        f'build = "{sys.executable} -c \\"from pathlib import Path; '
+        "p = Path('public'); p.mkdir(exist_ok=True); "
+        "(p / 'site.css').write_text('h1{font-size:2rem}')\\\"\"\n"
+    )
+    app_dir = project / "app"
+    (app_dir / "static-page").mkdir(parents=True)
+    (app_dir / "static-page" / "route.py").write_text(
+        "from chano.responses import HTMLResponse, static_url\n"
+        "prerender = True\n"
+        'HREF = static_url("/site.css", base_path="/web")\n'
+        "async def GET() -> HTMLResponse:\n"
+        '    rt = static_url("/site.css", base_path="/web")\n'
+        '    return HTMLResponse(f\'<link href="{HREF}" data-rt="{rt}">\')\n'
+    )
+    (app_dir / "live-page").mkdir(parents=True)
+    (app_dir / "live-page" / "route.py").write_text(
+        "from chano.responses import HTMLResponse, static_url\n"
+        'HREF = static_url("/site.css", base_path="/web")\n'
+        "async def GET() -> HTMLResponse:\n"
+        '    rt = static_url("/site.css", base_path="/web")\n'
+        '    return HTMLResponse(f\'<link href="{HREF}" data-rt="{rt}">\')\n'
+    )
+
+    # Run build from a separate working directory without public/ to verify
+    # prerendering and function rendering both use the built asset manifest
+    # for module-level and request-time static_url calls.
+    other_cwd = tmp_path / "other"
+    other_cwd.mkdir()
+    monkeypatch.chdir(other_cwd)
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out = project / ".vercel" / "output"
+    build(project, output=out, platform=None)
+
+    expected_hash = hashlib.sha256(b"h1{font-size:2rem}").hexdigest()[:8]
+    expected_url = f"/web/site.css?v={expected_hash}"
+    expected_html = f'<link href="{expected_url}" data-rt="{expected_url}">'
+
+    prerendered_html = (out / "static" / "web" / "static-page.html").read_text()
+    assert prerendered_html == expected_html
+
+    func_dir = out / "functions" / "web" / "live-page.func"
+    assert not (func_dir / "public").exists()
+    client = make_client(
+        create_route_app(func_dir / "app", "web/live-page", base_path="/web")
+    )
+    resp = client("GET", "/web/live-page")
+    assert resp.status_code == 200
+    assert resp.text == prerendered_html

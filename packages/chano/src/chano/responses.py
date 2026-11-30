@@ -3,11 +3,22 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import json
 import math
 import operator
+import os
 import re
+import stat
 import types
-from collections.abc import AsyncIterable, AsyncIterator, Coroutine, Iterable
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Coroutine,
+    Generator,
+    Iterable,
+    Mapping,
+)
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import format_datetime
@@ -617,25 +628,116 @@ class SSEResponse(StreamingResponse):
             await _aclose(iterator)
 
 
+ASSET_MANIFEST_FILE = "_chano_asset_manifest.json"
+
+_active_asset_manifest: ContextVar[Mapping[str, str] | None] = ContextVar(
+    "chano_active_asset_manifest", default=None
+)
+_DISK_HASH_CACHE: dict[Path, tuple[int, int, str]] = {}
+_MANIFEST_FILE_CACHE: dict[Path, tuple[int, int, dict[str, str]]] = {}
+
+
+def _hash_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:8]
+
+
+@contextmanager
+def _asset_manifest_scope(manifest: Mapping[str, str] | None) -> Generator[None]:
+    token = _active_asset_manifest.set(manifest)
+    try:
+        yield
+    finally:
+        _active_asset_manifest.reset(token)
+
+
+def _load_manifest_file(path: Path) -> dict[str, str]:
+    st = path.stat()
+    resolved = path.resolve()
+    cached = _MANIFEST_FILE_CACHE.get(resolved)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    raw = json.loads(resolved.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
+    ):
+        raise ValueError(f"invalid asset manifest in {path}: expected string mapping")
+    _MANIFEST_FILE_CACHE[resolved] = (st.st_mtime_ns, st.st_size, raw)
+    return raw
+
+
+def _find_manifest_file() -> dict[str, str] | None:
+    candidates = [Path(ASSET_MANIFEST_FILE)]
+    entrypoint = os.environ.get("__VC_HANDLER_ENTRYPOINT_ABS")
+    if entrypoint:
+        candidates.append(Path(entrypoint).parent / ASSET_MANIFEST_FILE)
+    for candidate in candidates:
+        try:
+            return _load_manifest_file(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def _hash_file_cached(candidate: Path, mtime_ns: int, size: int) -> str:
+    cached = _DISK_HASH_CACHE.get(candidate)
+    if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+        return cached[2]
+    digest = _hash_bytes(candidate.read_bytes())
+    _DISK_HASH_CACHE[candidate] = (mtime_ns, size, digest)
+    return digest
+
+
 def static_url(
     path: str,
     *,
     base_path: str = "",
     public_dir: str | Path | None = "public",
     hash: bool = True,
+    manifest: str | Path | Mapping[str, str] | None = None,
 ) -> str:
     """Return the URL for a static asset, optionally suffixed with ``?v=<hash>``.
 
-    When ``hash`` is true and ``path`` resolves to a file inside ``public_dir``,
-    the first 8 hex characters of its SHA-256 digest are appended as ``?v=``.
+    When ``hash`` is true and an asset manifest is present (passed explicitly,
+    active for a built function or prerender, or found at
+    ``_chano_asset_manifest.json``), the digest is read from the manifest and
+    unknown paths raise ``FileNotFoundError``. Without a manifest, ``path`` is
+    hashed from ``public_dir`` on disk and cached by modification time.
     """
     prefix = normalize_base_path(base_path)
     clean_path = path.lstrip("/")
     url = f"{prefix}/{clean_path}"
-    if hash and public_dir is not None:
+    if not hash:
+        return url
+
+    resolved_manifest: Mapping[str, str] | None
+    if isinstance(manifest, Mapping):
+        resolved_manifest = manifest
+    elif manifest is not None:
+        resolved_manifest = _load_manifest_file(Path(manifest))
+    elif (active := _active_asset_manifest.get()) is not None:
+        resolved_manifest = active
+    else:
+        resolved_manifest = _find_manifest_file()
+
+    if resolved_manifest is not None:
+        digest = resolved_manifest.get(clean_path)
+        if digest is None:
+            digest = resolved_manifest.get(f"/{clean_path}")
+        if digest is None:
+            raise FileNotFoundError(
+                f"static asset {path!r} not found in asset manifest"
+            )
+        return f"{url}?v={digest}"
+
+    if public_dir is not None:
         root = Path(public_dir).resolve()
         candidate = (root / clean_path).resolve()
-        if candidate.is_relative_to(root) and candidate.is_file():
-            digest = hashlib.sha256(candidate.read_bytes()).hexdigest()[:8]
-            return f"{url}?v={digest}"
+        if candidate.is_relative_to(root):
+            try:
+                st = candidate.stat()
+            except OSError:
+                return url
+            if stat.S_ISREG(st.st_mode):
+                digest = _hash_file_cached(candidate, st.st_mtime_ns, st.st_size)
+                return f"{url}?v={digest}"
     return url

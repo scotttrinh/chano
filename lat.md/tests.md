@@ -1212,6 +1212,22 @@ Verify `prerender = True` and `revalidate` enforce a single representation, send
 
 Verify cached routes (`prerender = True` and `revalidate`) always render full layouts without layout `Vary` headers, and that production ISR functions via [[packages/chano/src/chano/routing.py#create_route_app]] do not reject mismatched `Accept` headers.
 
+### Asset manifest written into function bundles
+
+Verify `chano build` computes a `{path: hash}` manifest from `public/` (including files produced by `[[tool.chano.assets]]` hooks and symlinked files/directories) and writes `_chano_asset_manifest.json` into every `.func` bundle.
+
+### static_url manifest lookup and missing paths
+
+Verify [[packages/chano/src/chano/responses.py#static_url]] resolves hashed URLs from `_chano_asset_manifest.json` (or an explicit `manifest`) without a `public/` directory and raises `FileNotFoundError` for unknown or traversal paths.
+
+### static_url disk mtime caching
+
+Verify [[packages/chano/src/chano/responses.py#static_url]] hashes from disk when no manifest is present, avoids re-reading unchanged files, and recomputes the hash after modification.
+
+### Prerender and function static_url parity
+
+Verify a prerendered route and a built function route emit identical `base_path`-prefixed `?v=<hash>` asset URLs even when built and served without `public/` in the working directory.
+
 ## Chano HTMX
 
 Tests for the [[packages/chano-htmx]] workspace package (`chano_htmx`).
