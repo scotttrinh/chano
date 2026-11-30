@@ -23,9 +23,20 @@ import inspect
 import re
 import threading
 import types
-from collections.abc import Awaitable, Callable, Coroutine, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin, overload
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Literal,
+    Protocol,
+    Union,
+    get_args,
+    get_origin,
+    get_type_hints,
+    overload,
+)
 from urllib.parse import parse_qs
 
 import msgspec
@@ -446,13 +457,18 @@ class Endpoint:
             level, checks = [*next_level, *checks], []
 
     async def call(
-        self, request: Request, *, cache: dict[Any, Any] | None = None
+        self,
+        request: Request,
+        *,
+        cache: dict[Any, Any] | None = None,
+        body_decoders: Mapping[str, BodyDecoder] | None = None,
     ) -> Any:
         errors: list[dict[str, Any]] = []
         shared_cache: dict[Any, Any] = cache if cache is not None else {}
+        decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
         try:
             for check in self.checks:  # root to leaf, before any argument
-                result = await _depend(check, request, shared_cache, errors)
+                result = await _depend(check, request, shared_cache, errors, decoders)
                 if errors:
                     raise RequestValidationError(errors)
                 if inspect.isgenerator(result) or inspect.isasyncgen(result):
@@ -464,7 +480,7 @@ class Endpoint:
                     )
                 if isinstance(result, Response):
                     return result
-            result = await self._call(request, shared_cache, errors)
+            result = await self._call(request, shared_cache, errors, decoders)
         except _ShortCircuit as stop:
             return stop.response
         if errors:
@@ -476,12 +492,16 @@ class Endpoint:
         *leading: Any,
         request: Request,
         cache: dict[Any, Any] | None = None,
+        body_decoders: Mapping[str, BodyDecoder] | None = None,
     ) -> Any:
         """Call ``func(*leading, **resolved)``, sharing ``cache`` across deps."""
         errors: list[dict[str, Any]] = []
         shared_cache: dict[Any, Any] = cache if cache is not None else {}
+        decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
         try:
-            result = await self._call(request, shared_cache, errors, leading=leading)
+            result = await self._call(
+                request, shared_cache, errors, decoders, leading=leading
+            )
         except _ShortCircuit as stop:
             return stop.response
         if errors:
@@ -493,6 +513,7 @@ class Endpoint:
         request: Request,
         cache: dict[Any, Any],
         errors: list[dict[str, Any]],
+        body_decoders: Mapping[str, BodyDecoder],
         *,
         leading: tuple[Any, ...] = (),
     ) -> Any:
@@ -500,7 +521,7 @@ class Endpoint:
         instances with ``async def __call__``) on the loop, others in a
         worker thread. An awaitable result, such as a sync wrapper's
         coroutine, is awaited, so a check can never be skipped unawaited."""
-        kwargs = await self._resolve(request, cache, errors)
+        kwargs = await self._resolve(request, cache, errors, body_decoders)
         if errors:
             return None
         if _is_async(self.func):
@@ -512,24 +533,19 @@ class Endpoint:
         return result
 
     async def _resolve(
-        self, request: Request, cache: dict[Any, Any], errors: list[dict[str, Any]]
+        self,
+        request: Request,
+        cache: dict[Any, Any],
+        errors: list[dict[str, Any]],
+        body_decoders: Mapping[str, BodyDecoder],
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
         body = _MISSING
-        content_type = request.headers.get("content-type")
-        media_type = _parse_media_type(content_type)
-        strict_body = media_type != "application/x-www-form-urlencoded"
-        if any(field.embed for field in self.fields):  # keys of an object
+        strict_body = True
+        embedded_fields = [field for field in self.fields if field.embed]
+        if embedded_fields:  # keys of an object
             allowed: list[str] | None = None
-            embedded_list_fields: set[str] = set()
-            embedded_bool_fields: set[str] = set()
-            for field in self.fields:
-                if not field.embed:
-                    continue
-                if field.is_list:
-                    embedded_list_fields.add(field.alias)
-                if _is_bool_type(field.annotation):
-                    embedded_bool_fields.add(field.alias)
+            for field in embedded_fields:
                 if field.media_types is None:
                     continue
                 if allowed is None:
@@ -537,34 +553,45 @@ class Endpoint:
                 else:
                     accepted = set(field.media_types)
                     allowed = [mt for mt in allowed if mt in accepted]
-            body = _decode_body(
-                await request.body(),
-                dict[str, Any],
-                errors,
-                content_type=content_type,
-                allowed_media_types=tuple(allowed) if allowed is not None else None,
-                list_fields=embedded_list_fields,
-                bool_fields=embedded_bool_fields,
+            decoder = await _select_body_decoder(
+                request,
+                body_decoders,
+                tuple(allowed) if allowed is not None else None,
             )
+            if decoder is not None:
+                if isinstance(decoder, FormBodyDecoder):
+                    strict_body = False
+                    body = await _run_decoder(
+                        decoder.decode_fields(request, embedded_fields),
+                        errors,
+                    )
+                else:
+                    body = await _run_decoder(
+                        decoder.decode(request, dict[str, Any]),
+                        errors,
+                    )
 
         for field in self.fields:
             if field.source == "request":
                 kwargs[field.name] = request
             elif field.dependency:
-                value = await _depend(field.dependency, request, cache, errors)
+                value = await _depend(
+                    field.dependency, request, cache, errors, body_decoders
+                )
                 if isinstance(value, Response):
                     raise _ShortCircuit(value)
                 kwargs[field.name] = value
             elif field.source == "body" and not field.embed:
-                # Decode and validate straight from the bytes, in one pass.
-                value = _decode_body(
-                    await request.body(),
-                    field.annotation,
-                    errors,
-                    adapter=field.adapter,
-                    content_type=content_type,
-                    allowed_media_types=field.media_types,
+                decoder = await _select_body_decoder(
+                    request, body_decoders, field.media_types
                 )
+                if decoder is None:
+                    value = _MISSING
+                else:
+                    value = await _run_decoder(
+                        decoder.decode(request, field.annotation),
+                        errors,
+                    )
                 kwargs[field.name] = _or_default(field, value, ["body"], errors)
             elif field.source == "body":
                 if body is None:
@@ -603,12 +630,13 @@ async def _depend(
     request: Request,
     cache: dict[Any, Any],
     errors: list[dict[str, Any]],
+    body_decoders: Mapping[str, BodyDecoder],
 ) -> Any:
     """``dependency``'s result, running it only on its first use in this
     request: inherited checks and ``Depends`` share ``cache``."""
     key = _key(dependency.func)
     if key not in cache:
-        cache[key] = await dependency._call(request, cache, errors)
+        cache[key] = await dependency._call(request, cache, errors, body_decoders)
     return cache[key]
 
 
@@ -630,36 +658,74 @@ def _error(loc: list[Any], exc: msgspec.MsgspecError) -> dict[str, Any]:
     return {"loc": loc, "msg": msg}
 
 
-def _parse_media_type(content_type: str | None) -> str:
-    media_type = (
-        content_type.split(";", 1)[0].strip().lower()
-        if content_type
-        else "application/json"
-    )
-    return media_type or "application/json"
+class BodyDecoder(Protocol):
+    """Protocol for decoding a request body for a specific media type."""
+
+    @property
+    def media_type(self) -> str: ...
+
+    async def decode(self, request: Request, annotation: Any) -> Any: ...
 
 
-def _is_bool_type(annotation: Any) -> bool:
+def _parse_media_type(content_type: str | None) -> str | None:
+    if not content_type:
+        return None
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return media_type or None
+
+
+def _union_members(annotation: Any) -> tuple[Any, ...]:
     annotation = _unwrap_type(annotation)
     origin = get_origin(annotation)
     if origin in (Union, types.UnionType):
-        non_none = [
-            arg
-            for arg in get_args(annotation)
-            if _unwrap_type(arg) not in (None, type(None))
-        ]
-        return bool(non_none) and all(_is_bool_type(arg) for arg in non_none)
-    return annotation is bool
+        members: list[Any] = []
+        for arg in get_args(annotation):
+            members.extend(_union_members(arg))
+        return tuple(members)
+    return (annotation,)
+
+
+def _accepts_none(annotation: Any) -> bool:
+    return any(m in (None, type(None)) for m in _union_members(annotation))
+
+
+def _accepts_str(annotation: Any) -> bool:
+    for m in _union_members(annotation):
+        if m in (str, Any, object):
+            return True
+        if get_origin(m) is Literal and "" in get_args(m):
+            return True
+    return False
+
+
+def _is_optional_non_string(annotation: Any) -> bool:
+    return _accepts_none(annotation) and not _accepts_str(annotation)
+
+
+def _is_bool_type(annotation: Any) -> bool:
+    non_none = [m for m in _union_members(annotation) if m not in (None, type(None))]
+    return bool(non_none) and all(m is bool for m in non_none)
+
+
+def _is_plain_bool_type(annotation: Any) -> bool:
+    return _is_bool_type(annotation) and not _accepts_none(annotation)
 
 
 def _coerce_form_bool(value: Any) -> Any:
     if isinstance(value, str):
         lower = value.lower()
-        if lower in ("on", "true", "1", "yes"):
+        if lower in ("on", "true", "1"):
             return True
-        if lower in ("off", "false", "0", "no"):
+        if lower in ("off", "false", "0"):
             return False
     return value
+
+
+def _resolved_type_hints(cls: type) -> dict[str, Any]:
+    try:
+        return get_type_hints(cls, include_extras=True)
+    except Exception:
+        return {}
 
 
 def _iter_model_fields(annotation: Any) -> Iterator[tuple[str, Any]]:
@@ -671,96 +737,160 @@ def _iter_model_fields(annotation: Any) -> Iterator[tuple[str, Any]]:
                 yield from _iter_model_fields(arg)
         return
     if isinstance(target, type) and issubclass(target, msgspec.Struct):
+        hints = _resolved_type_hints(target)
         for f in msgspec.structs.fields(target):
-            yield f.encode_name, f.type
+            yield f.encode_name, hints.get(f.name, f.type)
     elif is_pydantic_model(target):
         for name, info in getattr(target, "model_fields", {}).items():
             yield getattr(info, "alias", None) or name, info.annotation
-    elif dataclasses.is_dataclass(target):
+    elif dataclasses.is_dataclass(target) and isinstance(target, type):
+        hints = _resolved_type_hints(target)
         for f in dataclasses.fields(target):
-            yield f.name, f.type
+            yield f.name, hints.get(f.name, f.type)
     elif isinstance(target, type) and hasattr(target, "__attrs_attrs__"):
+        hints = _resolved_type_hints(target)
         for attr in target.__attrs_attrs__:
-            yield attr.name, attr.type
+            yield attr.name, hints.get(attr.name, attr.type)
 
 
-def _form_list_fields(annotation: Any) -> set[str]:
-    return {
-        name
-        for name, field_type in _iter_model_fields(annotation)
-        if _is_list_type(field_type)
+def _coerce_form_data(
+    parsed: dict[str, list[str]],
+    field_types: Sequence[tuple[str, Any]],
+) -> dict[str, Any]:
+    list_fields = {name for name, ft in field_types if _is_list_type(ft)}
+    bool_fields = {name for name, ft in field_types if _is_bool_type(ft)}
+    plain_bool_fields = {name for name, ft in field_types if _is_plain_bool_type(ft)}
+    optional_non_string_fields = {
+        name for name, ft in field_types if _is_optional_non_string(ft)
     }
+    data: dict[str, Any] = {}
+    for key, values in parsed.items():
+        if key in list_fields:
+            if values == [""] and key in optional_non_string_fields:
+                data[key] = None
+            else:
+                data[key] = values
+            continue
+        val = values[-1]
+        if val == "" and key in optional_non_string_fields:
+            data[key] = None
+        elif key in bool_fields:
+            data[key] = _coerce_form_bool(val)
+        else:
+            data[key] = val
+    for key in plain_bool_fields:
+        if key not in data:
+            data[key] = False
+    return data
 
 
-def _form_bool_fields(annotation: Any) -> set[str]:
-    return {
-        name
-        for name, field_type in _iter_model_fields(annotation)
-        if _is_bool_type(field_type)
-    }
+class JSONBodyDecoder:
+    """Default ``application/json`` body decoder."""
 
+    media_type: str = "application/json"
 
-def _decode_body(
-    raw: bytes,
-    annotation: Any,
-    errors: list[dict[str, Any]],
-    *,
-    adapter: Any = None,
-    content_type: str | None = None,
-    allowed_media_types: tuple[str, ...] | None = None,
-    list_fields: set[str] | None = None,
-    bool_fields: set[str] | None = None,
-) -> Any:
-    media_type = _parse_media_type(content_type)
-
-    if allowed_media_types is not None and media_type not in allowed_media_types:
-        raise UnsupportedMediaType(f"Unsupported media type: {media_type}")
-
-    if media_type == "application/json":
+    async def decode(self, request: Request, annotation: Any) -> Any:
+        raw = await request.body()
         if not raw:
             return _MISSING
+        adapter = pydantic_adapter(annotation)
         if adapter is not None:
-            return validate_json(adapter, raw, ["body"], errors)
-        try:
-            return msgspec.json.decode(raw, type=annotation)
-        except msgspec.MsgspecError as exc:
-            errors.append(_error(["body"], exc))
-            return None
+            errors: list[dict[str, Any]] = []
+            value = validate_json(adapter, raw, ["body"], errors)
+            if errors:
+                raise RequestValidationError(errors)
+            return value
+        return msgspec.json.decode(raw, type=annotation)
 
-    if media_type == "application/x-www-form-urlencoded":
+
+class FormBodyDecoder:
+    """Default ``application/x-www-form-urlencoded`` body decoder."""
+
+    media_type: str = "application/x-www-form-urlencoded"
+
+    async def _parse_form(self, request: Request) -> dict[str, list[str]]:
+        raw = await request.body()
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            errors.append({"loc": ["body"], "msg": str(exc)})
-            return None
-        parsed = parse_qs(text, keep_blank_values=True)
-        resolved_list_fields = (
-            list_fields if list_fields is not None else _form_list_fields(annotation)
-        )
-        resolved_bool_fields = (
-            bool_fields if bool_fields is not None else _form_bool_fields(annotation)
-        )
-        data = {
-            key: (
-                values
-                if key in resolved_list_fields
-                else (
-                    _coerce_form_bool(values[-1])
-                    if key in resolved_bool_fields
-                    else values[-1]
-                )
-            )
-            for key, values in parsed.items()
-        }
-        if adapter is not None:
-            return validate_python(adapter, data, ["body"], strict=False, errors=errors)
-        try:
-            return msgspec.convert(data, annotation, strict=False)
-        except msgspec.MsgspecError as exc:
-            errors.append(_error(["body"], exc))
-            return None
+            raise RequestValidationError([{"loc": ["body"], "msg": str(exc)}]) from None
+        return parse_qs(text, keep_blank_values=True)
 
-    raise UnsupportedMediaType(f"Unsupported media type: {media_type}")
+    async def decode(self, request: Request, annotation: Any) -> Any:
+        parsed = await self._parse_form(request)
+        data = _coerce_form_data(parsed, list(_iter_model_fields(annotation)))
+        adapter = pydantic_adapter(annotation)
+        if adapter is not None:
+            errors: list[dict[str, Any]] = []
+            value = validate_python(
+                adapter, data, ["body"], strict=False, errors=errors
+            )
+            if errors:
+                raise RequestValidationError(errors)
+            return value
+        return msgspec.convert(data, annotation, strict=False)
+
+    async def decode_fields(
+        self, request: Request, fields: Sequence[Field]
+    ) -> dict[str, Any]:
+        parsed = await self._parse_form(request)
+        return _coerce_form_data(
+            parsed, [(field.alias, field.annotation) for field in fields]
+        )
+
+
+def default_body_decoders() -> tuple[BodyDecoder, ...]:
+    """The built-in body decoders: JSON and URL-encoded forms."""
+    return (JSONBodyDecoder(), FormBodyDecoder())
+
+
+def build_body_decoders(
+    extra: Sequence[BodyDecoder] = (),
+) -> dict[str, BodyDecoder]:
+    """Build a media-type -> decoder registry with core defaults plus ``extra``."""
+    registry: dict[str, BodyDecoder] = {}
+    for decoder in (*default_body_decoders(), *extra):
+        media_type = _parse_media_type(decoder.media_type)
+        if media_type is None:
+            raise ValueError(f"body decoder has empty media_type: {decoder!r}")
+        registry[media_type] = decoder
+    return registry
+
+
+_DEFAULT_BODY_DECODERS: dict[str, BodyDecoder] = build_body_decoders()
+
+
+async def _select_body_decoder(
+    request: Request,
+    decoders: Mapping[str, BodyDecoder],
+    allowed_media_types: tuple[str, ...] | None,
+) -> BodyDecoder | None:
+    """Resolve the decoder for ``request``, or ``None`` for a missing empty body."""
+    media_type = _parse_media_type(request.headers.get("content-type"))
+    if media_type is None:
+        if await request.body():
+            raise UnsupportedMediaType("Missing Content-Type header")
+        return None
+    if allowed_media_types is not None and media_type not in allowed_media_types:
+        raise UnsupportedMediaType(f"Unsupported media type: {media_type}")
+    decoder = decoders.get(media_type)
+    if decoder is None:
+        raise UnsupportedMediaType(f"Unsupported media type: {media_type}")
+    return decoder
+
+
+async def _run_decoder(
+    coro: Awaitable[Any],
+    errors: list[dict[str, Any]],
+) -> Any:
+    try:
+        return await coro
+    except RequestValidationError as exc:
+        errors.extend(exc.content.detail)
+        return None
+    except msgspec.MsgspecError as exc:
+        errors.append(_error(["body"], exc))
+        return None
 
 
 def _or_default(

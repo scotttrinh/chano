@@ -33,6 +33,7 @@ from typing import Any
 from chano._primitives import load_module
 from chano.app import AfterBackend, Boundary, Chano
 from chano.config import normalize_base_path, project_base_path, project_config
+from chano.params import BodyDecoder
 from chano.queues import (
     QueueNotFoundError,
     dispatch_loaded_queues,
@@ -272,6 +273,7 @@ def create_app(
     public_dir: str | Path | None = None,
     title: str = "Chano",
     base_path: str | None = None,
+    body_decoders: Sequence[BodyDecoder] = (),
 ) -> Chano:
     """Build one app serving every route. Used for local development and for
     generating the OpenAPI schema at build time.
@@ -287,7 +289,12 @@ def create_app(
     config = project_config(app_dir)
     if base_path is None:
         base_path = config.base_path
-    app = Chano(title=title, public_dir=public_dir, base_path=base_path)
+    app = Chano(
+        title=title,
+        public_dir=public_dir,
+        base_path=base_path,
+        body_decoders=body_decoders,
+    )
     for route in discover_routes(app_dir, app.base_path):
         _add_route(app, route)
 
@@ -311,6 +318,7 @@ def create_route_app(
     *,
     base_path: str | None = None,
     after_backend: AfterBackend = "local",
+    body_decoders: Sequence[BodyDecoder] = (),
 ) -> Chano:
     """Build the single-route app that runs inside one deployed function.
 
@@ -319,7 +327,12 @@ def create_route_app(
     """
     if base_path is None:
         base_path = project_base_path(app_dir)
-    app = Chano(docs=False, base_path=base_path, after_backend=after_backend)
+    app = Chano(
+        docs=False,
+        base_path=base_path,
+        after_backend=after_backend,
+        body_decoders=body_decoders,
+    )
     for route in discover_routes(app_dir, app.base_path):
         if route.function == function:
             _add_route(app, route)

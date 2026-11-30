@@ -542,23 +542,24 @@ def _operation_parameters(
 _DEFAULT_BODY_MEDIA_TYPES = ("application/json", "application/x-www-form-urlencoded")
 
 
-def _body_media_types(body: Sequence[RequestInput]) -> tuple[str, ...]:
-    allowed: list[str] | None = None
+def _body_media_types(
+    body: Sequence[RequestInput],
+    registered: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
+) -> tuple[str, ...]:
+    allowed = list(dict.fromkeys(registered))
     for request_input in body:
         for field in request_input.fields:
             if field.media_types is None:
                 continue
-            if allowed is None:
-                allowed = list(dict.fromkeys(field.media_types))
-            else:
-                accepted = set(field.media_types)
-                allowed = [mt for mt in allowed if mt in accepted]
-    return tuple(allowed) if allowed is not None else _DEFAULT_BODY_MEDIA_TYPES
+            accepted = set(field.media_types)
+            allowed = [mt for mt in allowed if mt in accepted]
+    return tuple(allowed)
 
 
 def _operation_request_body(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
+    registered_media_types: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
 ) -> dict[str, Any] | None:
     body = [field for field in fields if field.source == "body"]
     if not body:
@@ -580,7 +581,7 @@ def _operation_request_body(
             }
         )
     body_schema = parts[0] if len(parts) == 1 else {"allOf": parts}
-    media_types = _body_media_types(body)
+    media_types = _body_media_types(body, registered_media_types)
     return {
         "required": any(field.required for field in body),
         "content": {mt: {"schema": copy.deepcopy(body_schema)} for mt in media_types},
@@ -691,6 +692,7 @@ def _operation(
     components: dict[str, Any],
     security_schemes: dict[str, Any],
     boundaries: Sequence[Boundary] = (),
+    body_media_types: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
 ) -> dict[str, Any]:
     info = openapi_info(endpoint.func)
     doc = inspect.getdoc(endpoint.func) or ""
@@ -699,7 +701,9 @@ def _operation(
     fields = endpoint.request_inputs()
     if parameters := _operation_parameters(fields, components):
         operation["parameters"] = parameters
-    if (request_body := _operation_request_body(fields, components)) is not None:
+    if (
+        request_body := _operation_request_body(fields, components, body_media_types)
+    ) is not None:
         operation["requestBody"] = request_body
 
     operation["responses"] = _operation_responses(
@@ -722,13 +726,20 @@ def openapi_schema(app: Chano) -> dict[str, Any]:
     components: dict[str, Any] = {}
     security_schemes: dict[str, Any] = {}
     paths: dict[str, Any] = {}
+    body_media_types = tuple(app.body_decoders)
     for path, _, endpoints in app.routes:
         # Components are collected only from documented operations, so a
         # schema or scheme used solely by hidden ones is left out too.
         boundaries = app.boundaries.get(path, ())
         operations = {
             method.lower(): _operation(
-                method, path, endpoint, components, security_schemes, boundaries
+                method,
+                path,
+                endpoint,
+                components,
+                security_schemes,
+                boundaries,
+                body_media_types,
             )
             for method, endpoint in endpoints.items()
             if (path, method) not in app.hidden_operations

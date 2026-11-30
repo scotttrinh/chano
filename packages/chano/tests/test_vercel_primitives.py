@@ -246,7 +246,15 @@ def test_queue_multi_consumer_dev_trigger_and_asgi_app(
         "billed": "o4"
     }
     assert q_client("GET", "/_queues/billing").status_code == 405
-    assert q_client("POST", "/_queues/billing", content=b"{bad").status_code == 422
+    assert (
+        q_client(
+            "POST",
+            "/_queues/billing",
+            content=b"{bad",
+            headers={"content-type": "application/json"},
+        ).status_code
+        == 422
+    )
     boom = q_client("POST", "/_queues/billing", json={"boom": True})
     assert boom.status_code == 500
     ce_without_sdk = q_client(

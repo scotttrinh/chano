@@ -19,7 +19,7 @@ from typing import Any, Literal, Union, get_args, get_origin
 from chano._primitives import handle_noop_lifespan
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.openapi import openapi_info, openapi_schema, swagger_html
-from chano.params import Endpoint, _is_async
+from chano.params import BodyDecoder, Endpoint, _is_async, build_body_decoders
 from chano.representations import (
     BoundRepresentation,
     declared_representations,
@@ -306,8 +306,10 @@ class Chano:
         public_dir: str | Path | None = None,
         base_path: str = "",
         after_backend: AfterBackend = "local",
+        body_decoders: Sequence[BodyDecoder] = (),
     ) -> None:
         self.after_backend: AfterBackend = _validate_after_backend(after_backend)
+        self.body_decoders: dict[str, BodyDecoder] = build_body_decoders(body_decoders)
         self.title = title
         self.base_path = normalize_base_path(base_path)
         self.version = version
@@ -488,6 +490,7 @@ class Chano:
                 call = self._endpoint_call(
                     endpoints,
                     _recover_candidates(boundaries),
+                    self.body_decoders,
                 )
                 for wrapper in reversed([w for b in boundaries for w in b.wrap]):
                     call = _wrap(wrapper, call)
@@ -508,6 +511,7 @@ class Chano:
     def _endpoint_call(
         endpoints: dict[str, Endpoint],
         recover: Sequence[Recover],
+        body_decoders: Mapping[str, BodyDecoder],
     ) -> CallNext:
         async def call(request: Request) -> Response:
             method = "GET" if request.method == "HEAD" else request.method
@@ -532,7 +536,9 @@ class Chano:
                     request.representation = selected.selected
                 # 4-6. Guards, decoding, and handler (shared Depends cache)
                 cache: dict[Any, Any] = {}
-                result = await endpoint.call(request, cache=cache)
+                result = await endpoint.call(
+                    request, cache=cache, body_decoders=body_decoders
+                )
                 if isinstance(result, Failure):
                     raise result
                 # 7. View for the selected representation
@@ -545,7 +551,10 @@ class Chano:
                         response: Response = result
                     else:
                         view_out = await selected.view_endpoint.call_with(
-                            result.content, request=request, cache=cache
+                            result.content,
+                            request=request,
+                            cache=cache,
+                            body_decoders=body_decoders,
                         )
                         if isinstance(view_out, Failure):
                             raise view_out
@@ -572,7 +581,10 @@ class Chano:
                     response = result
                 elif selected is not None and selected.view_endpoint is not None:
                     view_out = await selected.view_endpoint.call_with(
-                        result, request=request, cache=cache
+                        result,
+                        request=request,
+                        cache=cache,
+                        body_decoders=body_decoders,
                     )
                     if isinstance(view_out, Failure):
                         raise view_out

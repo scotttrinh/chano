@@ -2,7 +2,7 @@ from chano.app import Boundary, CallNext, Chano, Guard, Recover, Wrap, after
 from chano.config import AssetConfig, ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
 from chano.openapi import openapi
-from chano.params import Body, Cookie, Depends, Header, Query, lazy
+from chano.params import Body, BodyDecoder, Cookie, Depends, Header, Query, lazy
 from chano.queues import create_queue_app, invoke_queue
 from chano.representations import (
     Rendered,
@@ -42,6 +42,7 @@ from chano.workflows import create_workflow_app
 __all__ = [
     "AssetConfig",
     "Body",
+    "BodyDecoder",
     "Boundary",
     "CallNext",
     "Chano",

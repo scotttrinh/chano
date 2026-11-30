@@ -1,6 +1,8 @@
-from typing import Annotated, Any
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal
 
 import msgspec
+import pytest
 
 from chano import Body, Chano
 from tests.helpers import make_client
@@ -151,18 +153,176 @@ def test_form_validation_error_returns_422():
     assert res.status_code == 422
 
 
-# @lat: [[tests#Form body and media types#Absent content-type defaults to JSON]]
-def test_absent_content_type_defaults_to_json():
+# @lat: [[tests#Form body and media types#Form bool coercion and absent checkbox]]
+@pytest.mark.parametrize("raw_val", ["on", "true", "1", "ON", "True"])
+def test_form_bool_truthy_values(raw_val: str):
+    class Flags(msgspec.Struct):
+        enabled: bool
+
     app = Chano()
 
-    async def create(body: Annotated[TodoIn, Body()]) -> TodoIn:
+    async def update(body: Flags) -> Flags:
         return body
 
-    app.add_route("/todos", create, ["POST"])
+    app.add_route("/flags", update, ["POST"])
     client = make_client(app)
-    res = client("POST", "/todos", content=b'{"title": "From JSON"}')
+    res = client(
+        "POST",
+        "/flags",
+        content=f"enabled={raw_val}".encode(),
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
     assert res.status_code == 200
-    assert res.json()["title"] == "From JSON"
+    assert res.json() == {"enabled": True}
+
+
+def test_form_absent_bool_is_false():
+    class Settings(msgspec.Struct):
+        title: str
+        active: bool
+        notify: bool = True
+        optional_flag: bool | None = None
+
+    app = Chano()
+
+    async def update(body: Settings) -> Settings:
+        return body
+
+    app.add_route("/settings", update, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/settings",
+        content=b"title=Alerts",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "title": "Alerts",
+        "active": False,
+        "notify": False,
+        "optional_flag": None,
+    }
+
+
+# @lat: [[tests#Form body and media types#Empty string coercion in forms]]
+def test_form_empty_string_optional_non_string_becomes_none_and_strings_stay_empty():
+    class Profile(msgspec.Struct):
+        name: str
+        bio: str | None = None
+        age: int | None = None
+        rating: float | None = None
+        verified: bool | None = None
+        role: Literal["admin", "member"] | None = None
+
+    app = Chano()
+
+    async def update(body: Profile) -> Profile:
+        return body
+
+    app.add_route("/profile", update, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/profile",
+        content=b"name=&bio=&age=&rating=&verified=&role=",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "name": "",
+        "bio": "",
+        "age": None,
+        "rating": None,
+        "verified": None,
+        "role": None,
+    }
+
+
+def test_form_empty_string_for_required_int_returns_422():
+    class Counter(msgspec.Struct):
+        count: int
+
+    app = Chano()
+
+    async def update(body: Counter) -> Counter:
+        return body
+
+    app.add_route("/counter", update, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/counter",
+        content=b"count=",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 422
+
+
+# @lat: [[tests#Form body and media types#Repeated scalars and sequences]]
+def test_form_repeated_scalar_takes_last_and_sequence_coerces_all():
+    class FilterForm(msgspec.Struct):
+        title: str
+        ids: list[int]
+
+    app = Chano()
+
+    async def search(body: FilterForm) -> FilterForm:
+        return body
+
+    app.add_route("/search", search, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/search",
+        content=b"title=first&title=second&ids=10&ids=20&ids=30",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {"title": "second", "ids": [10, 20, 30]}
+
+
+# @lat: [[tests#Form body and media types#Flat forms reject nested structs]]
+def test_form_does_not_decode_nested_structs():
+    class Address(msgspec.Struct):
+        city: str
+
+    class RequiredNested(msgspec.Struct):
+        name: str
+        address: Address
+
+    class OptionalNested(msgspec.Struct):
+        name: str
+        address: Address | None = None
+
+    app = Chano()
+
+    async def req(body: RequiredNested) -> RequiredNested:
+        return body
+
+    async def opt(body: OptionalNested) -> OptionalNested:
+        return body
+
+    app.add_route("/req", req, ["POST"])
+    app.add_route("/opt", opt, ["POST"])
+    client = make_client(app)
+
+    res_req = client(
+        "POST",
+        "/req",
+        content=b"name=Alice&address.city=NYC",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_req.status_code == 422
+
+    res_opt = client(
+        "POST",
+        "/opt",
+        content=b"name=Alice&address.city=NYC&address[city]=LA",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_opt.status_code == 200
+    assert res_opt.json() == {"name": "Alice", "address": None}
 
 
 # @lat: [[tests#Form body and media types#Status 406 and 415 exports]]
@@ -285,3 +445,78 @@ def test_optional_union_body_form_list_and_checkbox_coercion():
         "done": True,
         "tags": ["a", "b"],
     }
+
+
+def test_form_empty_string_optional_sequence():
+    class OptionalSeqForm(msgspec.Struct):
+        ids: list[int] | None = None
+        tags: list[str] | None = None
+        pair: tuple[int, str] | None = None
+        note: str | None = None
+
+    class RequiredSeqForm(msgspec.Struct):
+        ids: list[int]
+
+    app = Chano()
+
+    async def opt(body: OptionalSeqForm) -> OptionalSeqForm:
+        return body
+
+    async def req(body: RequiredSeqForm) -> RequiredSeqForm:
+        return body
+
+    app.add_route("/opt", opt, ["POST"])
+    app.add_route("/req", req, ["POST"])
+    client = make_client(app)
+
+    res_opt = client(
+        "POST",
+        "/opt",
+        content=b"ids=&tags=&pair=&note=",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_opt.status_code == 200
+    assert res_opt.json() == {"ids": None, "tags": None, "pair": None, "note": ""}
+
+    res_req = client(
+        "POST",
+        "/req",
+        content=b"ids=",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_req.status_code == 422
+
+
+@dataclass
+class _PostponedForm:
+    ids: "list[int]"
+    enabled: "bool"
+    age: "int | None" = None
+
+
+def test_form_dataclass_postponed_annotations():
+    app = Chano()
+
+    async def submit(body: _PostponedForm) -> dict[str, Any]:
+        return {"ids": body.ids, "enabled": body.enabled, "age": body.age}
+
+    app.add_route("/postponed", submit, ["POST"])
+    client = make_client(app)
+
+    res = client(
+        "POST",
+        "/postponed",
+        content=b"ids=1&ids=2&enabled=on&age=",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {"ids": [1, 2], "enabled": True, "age": None}
+
+    res_unchecked = client(
+        "POST",
+        "/postponed",
+        content=b"ids=5",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_unchecked.status_code == 200
+    assert res_unchecked.json() == {"ids": [5], "enabled": False, "age": None}

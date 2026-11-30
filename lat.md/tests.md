@@ -1010,7 +1010,7 @@ Verify missing or unknown subcommands exit with code `2` and print `usage: chano
 
 ## Form body and media types
 
-Tests for [[packages/chano/src/chano/params.py#_decode_body]] form-urlencoded parsing, `Body(media_types=...)` filtering, and `406`/`415` exports.
+Tests for [[packages/chano/src/chano/params.py#FormBodyDecoder]] form coercion contract, `Body(media_types=...)` filtering, and `406`/`415` exports.
 
 ### Form urlencoded decoding and coercion
 
@@ -1024,13 +1024,45 @@ Verify unsupported request `content-type` headers and `Body(media_types=...)` re
 
 Verify empty form bodies, missing required form fields, and invalid field values return `422` `RequestValidationError`.
 
-### Absent content-type defaults to JSON
+### Form bool coercion and absent checkbox
 
-Verify requests omitting `content-type` default to JSON body decoding.
+Verify `"on"`, `"true"`, and `"1"` coerce to `True`, absent plain `bool` fields coerce to `False`, and absent optional `bool | None` fields stay `None`.
+
+### Empty string coercion in forms
+
+Verify empty strings coerce to `None` for optional non-string fields, remain `""` for string fields (`str` and `str | None`), and fail with `422` for required non-string fields.
+
+### Repeated scalars and sequences
+
+Verify repeated form keys pass the last value to scalar fields and all coerced values to sequence fields.
+
+### Flat forms reject nested structs
+
+Verify dotted or bracketed form keys are not decoded into nested structs.
 
 ### Status 406 and 415 exports
 
 Verify [[packages/chano/src/chano/status.py#NotAcceptable]] (`406`) and [[packages/chano/src/chano/status.py#UnsupportedMediaType]] (`415`) are re-exported from `chano`.
+
+## Body decoders
+
+Tests for the [[packages/chano/src/chano/params.py#BodyDecoder]] protocol, `Chano(body_decoders=...)` registry, streaming access, missing `Content-Type` handling, and OpenAPI `requestBody.content`.
+
+### Custom decoder decodes and appears in OpenAPI
+
+Verify a custom [[packages/chano/src/chano/params.py#BodyDecoder]] registered via `Chano(body_decoders=[...])` decodes its media type alongside core defaults and appears in OpenAPI `requestBody.content`.
+
+### Body media_types restricts allowed decoders
+
+Verify `Body(media_types=...)` intersects with registered decoders at runtime (`415` when disallowed or unregistered) and in OpenAPI `requestBody.content`.
+
+### Decoder streams request without pre-read
+
+Verify decoders receive the [[packages/chano/src/chano/requests.py#Request]] without pre-reading bytes so `request.stream()` yields individual chunks.
+
+### Missing Content-Type handling
+
+Verify non-empty bodies without `Content-Type` return `415`, while empty bodies without `Content-Type` behave as a missing body (`422` when required, `None` when optional).
 
 ## Representations
 

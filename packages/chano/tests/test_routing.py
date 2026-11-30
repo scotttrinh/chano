@@ -67,7 +67,12 @@ def test_validation_errors(client):
         {"loc": ["body", "price"], "msg": "Expected `float` > 0.0"}
     ]
 
-    response = client("PUT", "/api/items/7", content=b"{nope", headers=AUTH)
+    response = client(
+        "PUT",
+        "/api/items/7",
+        content=b"{nope",
+        headers={**AUTH, "content-type": "application/json"},
+    )
     assert response.status_code == 422
     assert "malformed" in response.json()["detail"][0]["msg"]
 
