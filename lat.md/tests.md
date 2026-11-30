@@ -1208,25 +1208,21 @@ Tests for the [[packages/chano-htmx]] workspace package (`chano_htmx`).
 
 Verify [[packages/chano-htmx/src/chano_htmx/request.py#get_htmx]] parses `HX-*` headers into [[packages/chano-htmx/src/chano_htmx/request.py#Htmx]] and prefixes `url()` with `base_path` inside `Depends`.
 
-### HTML outcomes, fragments, OOB, and HX headers
+### Fragments, partials, OOB, and HX headers
 
-Verify `HTMLOutcome`, `Ok`, `Created`, `Accepted`, `Fragment`, `OOB` single/multi-root wrapping, and `HxHeaders` builders.
+Verify [[packages/chano-htmx/src/chano_htmx/responses.py#Fragment]], [[packages/chano-htmx/src/chano_htmx/responses.py#Partial]], [[packages/chano-htmx/src/chano_htmx/responses.py#OOB]] single/multi-root wrapping, and [[packages/chano-htmx/src/chano_htmx/responses.py#HxHeaders]] builders.
 
-### SSE fragment with sync and async renderers
+### SSE fragment helpers
 
-Verify [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment]] and [[packages/chano-htmx/src/chano_htmx/responses.py#sync_sse_fragment]] format rendered HTML events and reject async renderers in sync mode.
-
-### Type-based HtmxRenderer registry and escaping
-
-Verify [[packages/chano-htmx/src/chano_htmx/renderer.py#HtmxRenderer]] dispatches exact, generic origin, and `__orig_class__` renderers, handles `Fragment`/`OOB`, and escapes fallback values.
+Verify [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment]] and [[packages/chano-htmx/src/chano_htmx/responses.py#sync_sse_fragment]] format already-rendered `str` and `SupportsHtml` markup into `ServerSentEvent`.
 
 ### HTML error recovery and JSON passthrough
 
-Verify [[packages/chano-htmx/src/chano_htmx/negotiate.py#html_error_recover]] renders HTML errors for HTMX/HTML requests and re-raises failures for JSON callers.
+Verify [[packages/chano-htmx/src/chano_htmx/errors.py#html_error_recover]] renders HTML errors with an explicit view when `request.representation` is `text/html`, preserves headers and `validation_status`, participates in load-time layout metadata checks, and re-raises failures for JSON callers.
 
-### Nested HTMX-aware layout wrapping
+### HTMX-aware core layout rules
 
-Verify [[packages/chano-htmx/src/chano_htmx/layout.py#layout]] wraps direct/boosted responses, stops at matching `HX-Target` boundaries, and skips non-HTML or redirect responses.
+Verify [[packages/chano-htmx/src/chano_htmx/layout.py#layout]] returns a core `Layout` whose matcher emits `FULL`, `SLOT`, and `PARTIAL` for HTMX 4 headers, runs `on_slot`, and merges `Vary`.
 
 ## Cross-origin protection
 

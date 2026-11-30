@@ -1,19 +1,17 @@
-"""HTML outcomes, fragments, OOB helpers, HTMX response headers, and SSE fragments."""
+"""Fragments, OOB helpers, HTMX response headers, and SSE fragments."""
 
 from __future__ import annotations
 
 import html
-import inspect
 import re
-from collections.abc import Awaitable
 from html.parser import HTMLParser
-from typing import Any, Protocol, Self, TypedDict, cast, overload
+from typing import Any, Self, TypedDict, cast
 
 import msgspec
 
-from chano.responses import HTMLResponse, Outcome, ServerSentEvent
+from chano import SupportsHtml
+from chano.responses import ServerSentEvent
 
-_UNSET: Any = object()
 _OPENING_TAG_RE = re.compile(
     r"""^<([A-Za-z][A-Za-z0-9:-]*)((?:\s+[^\s<>'"=/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`/]+))?)*\s*)(/?)>"""
 )
@@ -68,12 +66,6 @@ def _is_single_root_element(markup: str) -> bool:
     return parser.root_count == 1 and parser.depth == 0
 
 
-class RendererProtocol(Protocol):
-    """Structural protocol satisfied by sync or async template renderers."""
-
-    def render(self, value: Any) -> str | Awaitable[str]: ...
-
-
 HxResponseHeaders = TypedDict(
     "HxResponseHeaders",
     {
@@ -104,6 +96,15 @@ def _render_html(value: Any) -> str:
     if isinstance(value, str):
         return html.escape(value, quote=True)
     return html.escape(str(value), quote=True)
+
+
+def _format_markup(data: str | SupportsHtml) -> str:
+    if isinstance(data, str):
+        return data
+    html_method = getattr(data, "__html__", None)
+    if callable(html_method):
+        return str(html_method())
+    raise TypeError(f"expected str or SupportsHtml, got {type(data).__name__}")
 
 
 def _format_bool_or_url(value: str | bool) -> str:
@@ -290,108 +291,28 @@ class OOB:
         return _wrap_oob(_render_html(self.content), self.swap, self.target)
 
 
-class HTMLOutcome[T](Outcome[T]):
-    """An ``Outcome`` whose media type is ``text/html`` and whose body is HTML."""
-
-    media_type: str | None = "text/html"
-
-    @overload
-    def render(self) -> HTMLResponse: ...
-    @overload
-    def render(self, content: Any) -> bytes: ...
-    def render(self, content: Any = _UNSET) -> HTMLResponse | bytes:
-        if content is _UNSET:
-            response = HTMLResponse(
-                content=self.body,
-                status_code=self.status_code,
-                headers=dict(self.headers),
-            )
-            response._appended_headers = list(self._appended_headers)
-            return response
-        return _render_html(content).encode("utf-8")
-
-
-class Ok[T](HTMLOutcome[T]):
-    """200 OK HTML outcome."""
-
-    status = 200
-
-
-class Created[T](HTMLOutcome[T]):
-    """201 Created HTML outcome."""
-
-    status = 201
-
-
-class Accepted[T = None](HTMLOutcome[T]):
-    """202 Accepted HTML outcome."""
-
-    status = 202
-
-    @overload
-    def __init__(
-        self: Accepted[None],
-        content: None = None,
-        *,
-        headers: dict[str, str] | None = None,
-    ) -> None: ...
-    @overload
-    def __init__(
-        self, content: T, *, headers: dict[str, str] | None = None
-    ) -> None: ...
-    def __init__(
-        self, content: Any = None, *, headers: dict[str, str] | None = None
-    ) -> None:
-        super().__init__(content, headers=headers)
-
-
 async def sse_fragment(
-    data: Any,
+    data: str | SupportsHtml,
     *,
     event: str | None = None,
-    renderer: RendererProtocol | None = None,
     id: str | None = None,
     retry: int | None = None,
 ) -> ServerSentEvent:
-    """Format HTML data as a ``ServerSentEvent``, awaiting ``renderer`` if async.
+    """Format already-rendered HTML markup as a ``ServerSentEvent``.
 
     Defaults to an unnamed event (``event=None``), which HTMX 4's ``hx-sse``
     swaps directly into the target element. Pass ``event`` to dispatch a named
     DOM event instead.
     """
-    if renderer is None:
-        rendered = _render_html(data)
-    else:
-        result = renderer.render(data)
-        if inspect.isawaitable(result):
-            result = await result
-        rendered = result if isinstance(result, str) else _render_html(result)
-    return ServerSentEvent(data=rendered, event=event, id=id, retry=retry)
+    return ServerSentEvent(data=_format_markup(data), event=event, id=id, retry=retry)
 
 
 def sync_sse_fragment(
-    data: Any,
+    data: str | SupportsHtml,
     *,
     event: str | None = None,
-    renderer: RendererProtocol | None = None,
     id: str | None = None,
     retry: int | None = None,
 ) -> ServerSentEvent:
-    """Format HTML data as a ``ServerSentEvent`` synchronously.
-
-    If ``renderer`` is provided and returns an awaitable, use
-    :func:`sse_fragment` instead.
-    """
-    if renderer is None:
-        rendered = _render_html(data)
-    else:
-        result = renderer.render(data)
-        if inspect.isawaitable(result):
-            if inspect.iscoroutine(result):
-                result.close()
-            raise TypeError(
-                "sync_sse_fragment requires a synchronous renderer; "
-                "use sse_fragment for async renderers"
-            )
-        rendered = result if isinstance(result, str) else _render_html(result)
-    return ServerSentEvent(data=rendered, event=event, id=id, retry=retry)
+    """Format already-rendered HTML markup as a ``ServerSentEvent`` synchronously."""
+    return ServerSentEvent(data=_format_markup(data), event=event, id=id, retry=retry)

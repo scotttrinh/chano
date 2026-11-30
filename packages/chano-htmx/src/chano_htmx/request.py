@@ -33,9 +33,7 @@ class Htmx(msgspec.Struct, frozen=True):
         """Return ``True`` when the request targets a partial swap rather than full."""
         if not self.request:
             return False
-        if self.request_type is not None:
-            return self.request_type == "partial"
-        return not self.boosted and not self.history_restore
+        return not (self.request_type == "full" or self.boosted or self.history_restore)
 
     def targets(self, selector: str) -> bool:
         """Return ``True`` when ``HX-Target`` matches ``selector``.

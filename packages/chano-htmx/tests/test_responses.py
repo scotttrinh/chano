@@ -1,16 +1,14 @@
+import asyncio
+
 import msgspec
 import pytest
 
 import chano_htmx
-from chano import SupportsHtml
 from chano_htmx.responses import (
     OOB,
-    Accepted,
-    Created,
     Fragment,
     HxHeaders,
     HxResponseHeaders,
-    Ok,
     Partial,
     hx_push_url,
     hx_redirect,
@@ -80,29 +78,26 @@ def test_hx_headers_all_methods_and_helpers():
     assert hx_push_url(False) == {"HX-Push-Url": "false"}
 
 
-# @lat: [[tests#Chano HTMX#HTML outcomes, fragments, OOB, and HX headers]]
-def test_fragment_oob_and_html_outcome():
+# @lat: [[tests#Chano HTMX#Fragments, partials, OOB, and HX headers]]
+def test_fragment_partial_and_oob():
     frag = Fragment(
         SafeHtml("<li>1</li>"),
         Partial(SafeHtml("<span>2</span>"), target="#count", swap="innerHTML"),
         OOB(SafeHtml("<span>3</span>"), target="#badge"),
     )
-    res = Ok(frag).render()
-    assert res.status_code == 200
-    assert res.media_type == "text/html"
-    assert b"<li>1</li>" in res.body
+    rendered = frag.__html__()
+    assert "<li>1</li>" in rendered
     assert (
-        b'<hx-partial hx-target="#count" hx-swap="innerHTML">'
-        b"<span>2</span></hx-partial>" in res.body
+        '<hx-partial hx-target="#count" hx-swap="innerHTML">'
+        "<span>2</span></hx-partial>" in rendered
     )
-    assert b'hx-swap-oob="outerHTML:#badge"' in res.body
+    assert 'hx-swap-oob="outerHTML:#badge"' in rendered
 
-    created = Created("<script>alert(1)</script>").render()
-    assert created.status_code == 201
-    assert b"&lt;script&gt;" in created.body
+    escaped = Fragment("<script>alert(1)</script>").__html__()
+    assert escaped == "&lt;script&gt;alert(1)&lt;/script&gt;"
 
 
-def test_oob_variants_and_accepted_outcome():
+def test_oob_variants():
     wrapped = OOB("<plain>", swap="innerHTML", target="#msg").__html__()
     assert wrapped == '<div hx-swap-oob="innerHTML:#msg">&lt;plain&gt;</div>'
 
@@ -131,76 +126,43 @@ def test_oob_variants_and_accepted_outcome():
     malformed = OOB(SafeHtml("<div " + "a " * 200)).__html__()
     assert malformed.startswith('<div hx-swap-oob="outerHTML">')
 
-    empty_acc = Accepted().render()
-    assert empty_acc.status_code == 202
-    assert empty_acc.body == b""
 
-    with_body = Accepted(
-        SafeHtml("<p>queued</p>"), headers=HxHeaders().trigger("queued")
-    ).render()
-    assert with_body.status_code == 202
-    assert with_body.body == b"<p>queued</p>"
-    assert with_body.headers["hx-trigger"] == "queued"
-
-
-def test_sse_fragment_formats_unnamed_and_named_events():
-    import asyncio
-
+# @lat: [[tests#Chano HTMX#SSE fragment helpers]]
+def test_sse_fragment_and_sync_sse_fragment_accept_str_and_supports_html():
     unnamed = asyncio.run(sse_fragment(SafeHtml("<li>new</li>"), id="42"))
     assert unnamed.event is None
     assert unnamed.id == "42"
     assert unnamed.data == "<li>new</li>"
     assert b"event:" not in unnamed.encode()
 
-    named = asyncio.run(sse_fragment(SafeHtml("<li>new</li>"), event="todo", id="42"))
-    assert named.event == "todo"
-    assert named.id == "42"
-    assert named.data == "<li>new</li>"
-
-
-# @lat: [[tests#Chano HTMX#SSE fragment with sync and async renderers]]
-def test_sse_fragment_with_sync_and_async_renderer():
-    import asyncio
-
-    class SyncRenderer:
-        def render(self, value: object) -> str:
-            return f"<b>{value}</b>"
-
-    class AsyncRenderer:
-        async def render(self, value: object) -> str:
-            return f"<i>{value}</i>"
-
-    ev = sync_sse_fragment("hello", event="item", renderer=SyncRenderer(), retry=3000)
-    assert ev.event == "item"
-    assert ev.data == "<b>hello</b>"
-    assert ev.retry == 3000
-
-    with pytest.raises(TypeError, match="sse_fragment"):
-        sync_sse_fragment("hello", event="item", renderer=AsyncRenderer())
-
-    async_ev = asyncio.run(
-        sse_fragment("hello", event="item", renderer=AsyncRenderer(), id="9")
+    named_str = asyncio.run(
+        sse_fragment("<li>raw</li>", event="todo", id="43", retry=3000)
     )
-    assert async_ev.event == "item"
-    assert async_ev.id == "9"
-    assert async_ev.data == "<i>hello</i>"
+    assert named_str.event == "todo"
+    assert named_str.id == "43"
+    assert named_str.retry == 3000
+    assert named_str.data == "<li>raw</li>"
 
-    async_from_sync = asyncio.run(sse_fragment("hello", renderer=SyncRenderer()))
-    assert async_from_sync.event is None
-    assert async_from_sync.data == "<b>hello</b>"
+    sync_str = sync_sse_fragment("<b>hi</b>", event="item", id="7", retry=1500)
+    assert sync_str.event == "item"
+    assert sync_str.id == "7"
+    assert sync_str.retry == 1500
+    assert sync_str.data == "<b>hi</b>"
+
+    sync_html = sync_sse_fragment(
+        Fragment(SafeHtml("<li>1</li>"), OOB(SafeHtml("<span>2</span>"), target="#n"))
+    )
+    assert sync_html.event is None
+    assert sync_html.data == '<li>1</li><span hx-swap-oob="outerHTML:#n">2</span>'
+
+    with pytest.raises(TypeError):
+        sync_sse_fragment("<b>hi</b>", renderer=object())  # ty: ignore[unknown-argument]
 
 
-def test_public_exports():
-    ok_html: Ok[SupportsHtml] = Ok(SafeHtml("<p>hi</p>"))
-    assert ok_html.body == b"<p>hi</p>"
-
+def test_public_exports_and_removed_surface():
     for name in (
         "Htmx",
         "get_htmx",
-        "HTMLOutcome",
-        "Ok",
-        "Created",
-        "Accepted",
         "Fragment",
         "Partial",
         "OOB",
@@ -214,5 +176,18 @@ def test_public_exports():
         "hx_push_url",
         "sse_fragment",
         "sync_sse_fragment",
+        "layout",
+        "html_error_recover",
     ):
         assert hasattr(chano_htmx, name)
+
+    for removed in (
+        "HtmxRenderer",
+        "RendererProtocol",
+        "negotiate",
+        "HTMLOutcome",
+        "Ok",
+        "Created",
+        "Accepted",
+    ):
+        assert not hasattr(chano_htmx, removed)

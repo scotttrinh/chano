@@ -29,7 +29,6 @@ def test_get_htmx_parses_headers_and_builds_base_path_urls():
         {
             "HX-Request": "true",
             "HX-Request-Type": "partial",
-            "HX-Boosted": "true",
             "HX-Target": "ul#todo-list",
             "HX-Source": "button#add-btn",
         },
@@ -40,7 +39,7 @@ def test_get_htmx_parses_headers_and_builds_base_path_urls():
     assert hx.request is True
     assert hx.request_type == "partial"
     assert hx.is_partial is True
-    assert hx.boosted is True
+    assert hx.boosted is False
     assert hx.history_restore is False
     assert hx.target == "ul#todo-list"
     assert hx.source == "button#add-btn"
@@ -71,8 +70,8 @@ def test_get_htmx_non_htmx_defaults_and_url_without_base_path():
     assert hx.url("/") == "/"
 
 
-def test_get_htmx_all_headers_and_trailing_slash_base_path():
-    req = _make_request(
+def test_get_htmx_full_boosted_and_history_restore_headers():
+    req_full = _make_request(
         {
             "HX-Request": "true",
             "HX-Request-Type": "full",
@@ -83,7 +82,7 @@ def test_get_htmx_all_headers_and_trailing_slash_base_path():
         },
         root_path="/web/",
     )
-    hx = get_htmx(req)
+    hx = get_htmx(req_full)
     assert hx.request is True
     assert hx.request_type == "full"
     assert hx.is_partial is False
@@ -93,6 +92,27 @@ def test_get_htmx_all_headers_and_trailing_slash_base_path():
     assert hx.current_url == "https://example.com/todos"
     assert hx.url("/todos/1") == "/web/todos/1"
     assert hx.url("/") == "/web/"
+
+    req_boosted = _make_request(
+        {
+            "HX-Request": "true",
+            "HX-Request-Type": "partial",
+            "HX-Boosted": "true",
+        }
+    )
+    hx_boosted = get_htmx(req_boosted)
+    assert hx_boosted.boosted is True
+    assert hx_boosted.is_partial is False
+
+    req_history = _make_request(
+        {
+            "HX-Request": "true",
+            "HX-History-Restore-Request": "true",
+        }
+    )
+    hx_history = get_htmx(req_history)
+    assert hx_history.history_restore is True
+    assert hx_history.is_partial is False
 
 
 def test_htmx_struct_is_frozen():
