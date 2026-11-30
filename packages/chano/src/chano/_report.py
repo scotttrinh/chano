@@ -96,10 +96,11 @@ def _report_functions(
     reports: list[FunctionReport],
     store: StoreIndex,
     *,
+    route_map: Sequence[tuple[str, str]] = (),
     explanation: FunctionExplanation | None = None,
 ) -> None:
-    """Print per-function sizes, optional explanation, warn above
-    ``SIZE_WARN_BYTES``, and fail above ``SIZE_LIMIT_BYTES``."""
+    """Print per-function sizes, route-to-function map, optional explanation,
+    warn above ``SIZE_WARN_BYTES``, and fail above ``SIZE_LIMIT_BYTES``."""
     if reports:
         width = max(len(report.name) for report in reports)
         for report in reports:
@@ -107,6 +108,12 @@ def _report_functions(
             unit = "distribution" if count == 1 else "distributions"
             size = _format_size(report.size)
             print(f"  {report.name:<{width}}  {size} ({count} {unit})")
+
+    if route_map:
+        print("\nRoutes:")
+        route_width = max(len(path) for path, _ in route_map)
+        for path, target in route_map:
+            print(f"  {path:<{route_width}}  -> {target}")
 
     if explanation is not None:
         _print_explanation(explanation, store)

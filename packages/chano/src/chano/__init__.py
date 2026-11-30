@@ -1,4 +1,4 @@
-from chano.app import Boundary, CallNext, Chano, Guard, Recover, Wrap, after
+from chano.app import Boundary, Bundle, CallNext, Chano, Guard, Recover, Wrap, after
 from chano.config import AssetConfig, ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
 from chano.layouts import Layout, LayoutMatch
@@ -34,7 +34,7 @@ from chano.responses import (
     StreamingResponse,
     static_url,
 )
-from chano.routing import create_app, create_route_app
+from chano.routing import create_app, create_bundle_app, create_route_app
 from chano.schedules import create_schedule_app, invoke_schedule
 from chano.security import CrossOrigin, HTTPBearer
 from chano.status import NotAcceptable, UnsupportedMediaType
@@ -45,6 +45,7 @@ __all__ = [
     "Body",
     "BodyDecoder",
     "Boundary",
+    "Bundle",
     "CallNext",
     "Chano",
     "ChanoConfig",
@@ -86,6 +87,7 @@ __all__ = [
     "Wrap",
     "after",
     "create_app",
+    "create_bundle_app",
     "create_queue_app",
     "create_route_app",
     "create_schedule_app",

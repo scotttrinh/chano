@@ -345,20 +345,30 @@ def create_app(
     return app
 
 
-def create_route_app(
+def create_bundle_app(
     app_dir: str | Path,
-    function: str,
+    functions: Sequence[str],
     *,
     base_path: str | None = None,
     after_backend: AfterBackend = "local",
     body_decoders: Sequence[BodyDecoder] = (),
     cross_origin: CrossOrigin | None = None,
 ) -> Chano:
-    """Build the single-route app that runs inside one deployed function.
+    """Build the multi-route app that runs inside one deployed bundle function.
 
-    The docs endpoints are off: the build emits them as static files instead.
-    ``base_path=None`` reads it from ``[tool.chano]`` as in ``create_app``.
+    Member routes are registered in specificity order (matching ``discover_routes``),
+    and paths outside ``functions`` return ``404``. The docs endpoints are off:
+    the build emits them as static files instead. ``base_path=None`` reads it
+    from ``[tool.chano]`` as in ``create_app``.
     """
+    if isinstance(functions, (str, bytes, bytearray)):
+        raise TypeError(
+            "create_bundle_app expects a sequence of function names, not a string"
+        )
+    wanted = tuple(dict.fromkeys(functions))
+    if not wanted:
+        raise ValueError("create_bundle_app requires at least one route function")
+
     if base_path is None:
         base_path = project_base_path(app_dir)
     app = Chano(
@@ -376,9 +386,41 @@ def create_route_app(
         if app._asset_manifest is not None
         else contextlib.nullcontext()
     )
-    for route in discover_routes(app_dir, app.base_path):
-        if route.function == function:
-            with manifest_ctx:
+    wanted_set = set(wanted)
+    found: set[str] = set()
+    with manifest_ctx:
+        for route in discover_routes(app_dir, app.base_path):
+            if route.function in wanted_set:
                 _add_route(app, route, production=True)
-            return app
-    raise LookupError(f"no route for function {function!r} in {app_dir}")
+                found.add(route.function)
+    missing = [name for name in wanted if name not in found]
+    if missing:
+        if len(missing) == 1:
+            raise LookupError(f"no route for function {missing[0]!r} in {app_dir}")
+        joined = ", ".join(repr(name) for name in missing)
+        raise LookupError(f"no routes for functions {joined} in {app_dir}")
+    return app
+
+
+def create_route_app(
+    app_dir: str | Path,
+    function: str,
+    *,
+    base_path: str | None = None,
+    after_backend: AfterBackend = "local",
+    body_decoders: Sequence[BodyDecoder] = (),
+    cross_origin: CrossOrigin | None = None,
+) -> Chano:
+    """Build the single-route app that runs inside one deployed function.
+
+    The docs endpoints are off: the build emits them as static files instead.
+    ``base_path=None`` reads it from ``[tool.chano]`` as in ``create_app``.
+    """
+    return create_bundle_app(
+        app_dir,
+        (function,),
+        base_path=base_path,
+        after_backend=after_backend,
+        body_decoders=body_decoders,
+        cross_origin=cross_origin,
+    )

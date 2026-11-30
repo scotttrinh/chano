@@ -68,20 +68,44 @@ _AFTER_BACKENDS = ("local", "wait_until")
 
 
 @dataclass(frozen=True)
+class Bundle:
+    """Shared Vercel function configuration for routes bundled under a Boundary."""
+
+    max_duration: int | None = None
+    memory: int | None = None
+    regions: Sequence[str] | None = None
+
+    def __post_init__(self) -> None:
+        if self.regions is not None:
+            if isinstance(self.regions, (str, bytes, bytearray)):
+                raise TypeError(
+                    "invalid `regions` in Bundle: expected a sequence of strings, "
+                    f"got {self.regions!r}"
+                )
+            object.__setattr__(self, "regions", tuple(self.regions))
+
+
+@dataclass(frozen=True)
 class Boundary:
-    """Folder-scoped guards, recover hooks, wrappers, layouts, and cross-origin."""
+    """Folder-scoped guards, recover, wrap, layouts, cross-origin, and bundling."""
 
     guards: Sequence[Guard] = ()
     recover: Sequence[Recover] = ()
     wrap: Sequence[Wrap] = ()
     layouts: Sequence[Layout] = ()
     cross_origin: CrossOrigin | None = None
+    bundle: bool | Bundle | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "guards", tuple(self.guards))
         object.__setattr__(self, "recover", tuple(self.recover))
         object.__setattr__(self, "wrap", tuple(self.wrap))
         object.__setattr__(self, "layouts", tuple(self.layouts))
+        if self.bundle is not None and not isinstance(self.bundle, (bool, Bundle)):
+            raise TypeError(
+                "invalid `bundle` in Boundary: expected bool, Bundle, or None, "
+                f"got {self.bundle!r}"
+            )
 
 
 class _AfterState:

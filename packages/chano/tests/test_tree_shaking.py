@@ -1014,3 +1014,98 @@ def test_build_explain(tmp_path, isolated_project_imports, monkeypatch, capsys):
     assert "alpha" in msg
     assert "beta" in msg
     assert sentinel.read_text() == "untouched"
+
+
+# @lat: [[tests#Opt-in bundling#Bundled tree-shaking union]]
+def test_bundle_tree_shaking_unions_member_traces(
+    tmp_path: Path,
+    isolated_project_imports: None,
+    stub_build_install,
+    capsys,
+):
+    project = tmp_path / "shaken_bundle"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "shaken-bundle"\nversion = "0"\n',
+            "app/outside/route.py": (
+                "def GET():\n    import pkg_d\n    return {'d': pkg_d.NAME}\n"
+            ),
+            "app/(console)/boundary.py": (
+                "from chano import Boundary\n"
+                "def _guard():\n    import pkg_bound\n    return pkg_bound.NAME\n"
+                "boundary = Boundary(bundle=True)\n"
+            ),
+            "app/(console)/one/route.py": (
+                "include = ['Pkg_C']\n"
+                "def GET():\n    import pkg_a\n    return {'a': pkg_a.NAME}\n"
+            ),
+            "app/(console)/two/route.py": (
+                "def GET():\n    import pkg_b\n    return {'b': pkg_b.NAME}\n"
+            ),
+            "app/(console)/solo/route.py": (
+                "isolate = True\n"
+                "def GET():\n    import pkg_e\n    return {'e': pkg_e.NAME}\n"
+            ),
+            "app/(console)/sub/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/(console)/sub/page/route.py": (
+                "def GET():\n    import pkg_f\n    return {'f': pkg_f.NAME}\n"
+            ),
+        },
+    )
+
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("pkg-bound", "pkg_bound"),
+            **make_dist("pkg-a", "pkg_a"),
+            **make_dist("pkg-b", "pkg_b"),
+            **make_dist("pkg-c", "pkg_c"),
+            **make_dist("pkg-d", "pkg_d"),
+            **make_dist("pkg-e", "pkg_e"),
+            **make_dist("pkg-f", "pkg_f"),
+        }
+    )
+
+    plan = plan_build(project, platform=None, output=tmp_path / "out")
+    console_bundle = next(
+        spec
+        for spec in plan.functions
+        if any(r.url_path == "/one" for r in spec.routes)
+    )
+    sub_bundle = next(
+        spec
+        for spec in plan.functions
+        if any(r.url_path == "/sub/page" for r in spec.routes)
+    )
+
+    out = build(
+        project,
+        platform=None,
+        output=tmp_path / "out",
+        explain=console_bundle.name,
+    )
+    explain_out = capsys.readouterr().out
+
+    def dists_for(func_name: str) -> set[str]:
+        vendor = out / "functions" / f"{func_name}.func" / "_vendor"
+        return set(build_module.index_store(vendor).distributions)
+
+    base = {"chano", "vercel-runtime"}
+    assert dists_for(console_bundle.name) == base | {
+        "pkg-bound",
+        "pkg-a",
+        "pkg-b",
+        "pkg-c",
+    }
+    assert dists_for(sub_bundle.name) == base | {"pkg-bound", "pkg-f"}
+    assert dists_for("solo") == base | {"pkg-bound", "pkg-e"}
+    assert dists_for("outside") == base | {"pkg-d"}
+
+    assert f"Explain {console_bundle.name}:" in explain_out
+    assert "pkg-a" in explain_out
+    assert "pkg-b" in explain_out
+    assert "pkg-c" in explain_out

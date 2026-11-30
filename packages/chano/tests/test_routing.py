@@ -1036,3 +1036,124 @@ def test_load_time_view_check_tuple_against_sequence(
     with pytest.raises(TypeError) as hetero_exc:
         create_app(bad_hetero_dir / "app")
     assert "tuple[str, int]" in str(hetero_exc.value)
+
+
+# @lat: [[tests#Opt-in bundling#Bundle and Boundary validation]]
+def test_bundle_and_boundary_validation():
+    from chano import Boundary, Bundle
+
+    default = Bundle()
+    assert default.max_duration is None
+    assert default.memory is None
+    assert default.regions is None
+
+    configured = Bundle(max_duration=30, memory=1024, regions=["iad1", "sfo1"])
+    assert configured.max_duration == 30
+    assert configured.memory == 1024
+    assert configured.regions == ("iad1", "sfo1")
+
+    with pytest.raises(TypeError, match="regions"):
+        Bundle(regions="iad1")
+
+    assert Boundary().bundle is None
+    assert Boundary(bundle=True).bundle is True
+    assert Boundary(bundle=False).bundle is False
+    assert Boundary(bundle=configured).bundle == configured
+
+    with pytest.raises(TypeError, match="bundle"):
+        Boundary(bundle="yes")  # ty: ignore[invalid-argument-type]
+
+
+# @lat: [[tests#Opt-in bundling#Bundle app factory]]
+def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
+    from chano import CrossOrigin, create_bundle_app
+    from chano.responses import ASSET_MANIFEST_FILE
+
+    class TextBodyDecoder:
+        media_type = "text/plain"
+
+        async def decode(self, request: Request, annotation: Any) -> Any:
+            return (await request.body()).decode("utf-8")
+
+    project = tmp_path / "bundled_app"
+    write_project(
+        project,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "bundled-app"\nversion = "0"\n\n'
+                '[tool.chano]\nbase_path = "/v1"\n'
+            ),
+            ASSET_MANIFEST_FILE: json.dumps({"app.css": "abc12345"}),
+            "app/(console)/boundary.py": (
+                "from chano import Boundary, Bundle, CrossOrigin\n"
+                "async def add_header(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                "    resp.headers['x-console'] = '1'\n"
+                "    return resp\n"
+                "boundary = Boundary(\n"
+                "    wrap=[add_header],\n"
+                "    cross_origin=CrossOrigin.allow_all(),\n"
+                "    bundle=Bundle(memory=1024),\n"
+                ")\n"
+            ),
+            "app/(console)/items/new/route.py": (
+                "from chano import static_url\n"
+                "def GET():\n"
+                "    return {'route': 'new', 'css': static_url('app.css')}\n"
+            ),
+            "app/(console)/items/[item_id]/route.py": (
+                "from typing import Annotated\n"
+                "from chano import Body\n"
+                "def GET(item_id: str):\n"
+                "    return {'item_id': item_id}\n"
+                "def POST(\n"
+                "    item_id: str,\n"
+                "    note: Annotated[str, Body(media_types=['text/plain'])],\n"
+                "):\n"
+                "    return {'item_id': item_id, 'note': note}\n"
+            ),
+            "app/outside/route.py": "def GET():\n    return {'outside': True}\n",
+        },
+    )
+
+    app_dir = project / "app"
+    app = create_bundle_app(
+        app_dir,
+        ("v1/items/[item_id]", "v1/items/new"),
+        body_decoders=[TextBodyDecoder()],
+        cross_origin=CrossOrigin(),
+    )
+    client = make_client(app)
+
+    # Static route wins over dynamic route regardless of argument order.
+    r_new = client("GET", "/v1/items/new")
+    assert r_new.status_code == 200
+    assert r_new.headers["x-console"] == "1"
+    assert r_new.json() == {"route": "new", "css": "/app.css?v=abc12345"}
+
+    r_item = client("GET", "/v1/items/42")
+    assert r_item.status_code == 200
+    assert r_item.headers["x-console"] == "1"
+    assert r_item.json() == {"item_id": "42"}
+
+    # Preserves body_decoders and boundary cross_origin.
+    r_post = client(
+        "POST",
+        "/v1/items/42",
+        content=b"hello",
+        headers={"content-type": "text/plain", "sec-fetch-site": "cross-site"},
+    )
+    assert r_post.status_code == 200
+    assert r_post.json() == {"item_id": "42", "note": "hello"}
+
+    # Paths outside the bundle return 404.
+    assert client("GET", "/v1/outside").status_code == 404
+    assert client("GET", "/v1/docs").status_code == 404
+    assert client("GET", "/items/new").status_code == 404
+
+    with pytest.raises(LookupError, match="v1/missing"):
+        create_bundle_app(app_dir, ("v1/items/new", "v1/missing"))
+    with pytest.raises(ValueError, match="at least one"):
+        create_bundle_app(app_dir, ())
+    with pytest.raises(TypeError):
+        create_bundle_app(app_dir, "v1/items/new")

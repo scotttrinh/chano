@@ -1339,3 +1339,35 @@ Verify string-backed HTML responses from `Boundary.recover` (`render_view_result
 ### Filesystem boundaries collect layouts root to leaf
 
 Verify `create_app` and `create_route_app` collect `Boundary(layouts=...)` root to leaf across nested folders and `(group)` directories without leaking to siblings.
+
+## Opt-in bundling
+
+Tests for [[packages/chano/src/chano/app.py#Bundle]], `Boundary(bundle=...)`, `isolate = True`, [[packages/chano/src/chano/routing.py#create_bundle_app]], bundle build planning, collision checks, tree-shaking unions, and route-to-function reporting ([[build#Opt-In Function Bundling]]).
+
+### Bundle and Boundary validation
+
+Verify [[packages/chano/src/chano/app.py#Bundle]] defaults, sequence-to-tuple `regions` normalization, invalid `regions` rejection, and [[packages/chano/src/chano/app.py#Boundary]] `bundle` validation.
+
+### Bundle app factory
+
+Verify [[packages/chano/src/chano/routing.py#create_bundle_app]] serves member routes in specificity order, preserves `base_path`, `cross_origin`, `body_decoders`, `Boundary` hooks, and `_chano_asset_manifest.json`, returns `404` outside the bundle, and rejects missing or invalid function lists.
+
+### Bundle plan, nesting, isolation, and rewrites
+
+Verify route-group bundling, nested bundle splitting, `bundle=False` opt-outs, `bundle=None` inheritance, `isolate = True`, `revalidate`, `prerender = True`, unbundled queues/schedules/workflows, `Bundle` `.vc-config.json`, and rank-ordered rewrites.
+
+### Bundle config conflicts and output collisions
+
+Verify a bundled route setting `max_duration`, `memory`, or `regions` at module level fails [[packages/chano/src/chano/build.py#plan_build]] with an error naming the setting, `Bundle(...)`, and `isolate = True`.
+
+### Bundle collision detection
+
+Verify [[packages/chano/src/chano/build.py#_check_output_collisions]] rejects bundled routes colliding with prerendered files or duplicate route paths, invalid `isolate` values raise `ValueError`, root vs `index/` bundles and `app/_bundles/...` routes never collide, and empty bundles are omitted.
+
+### Route-to-function map and deployed bundle app
+
+Verify `chano build` prints the `Routes:` map and the emitted bundle function serves member routes while returning `404` for paths outside the bundle.
+
+### Bundled tree-shaking union
+
+Verify a bundled function vendors the union of its member routes' traced imports, `include` lists, and ancestor boundaries without leaking across nested bundles, isolated routes, or unbundled routes, and supports `--explain`.
