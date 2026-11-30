@@ -51,6 +51,7 @@ from chano.schedules import (
     resolve_schedule,
     run_loaded_schedule,
 )
+from chano.security import CrossOrigin
 from chano.status import NotFound
 from chano.workflows import mount_workflows
 
@@ -274,6 +275,7 @@ def create_app(
     title: str = "Chano",
     base_path: str | None = None,
     body_decoders: Sequence[BodyDecoder] = (),
+    cross_origin: CrossOrigin | None = None,
 ) -> Chano:
     """Build one app serving every route. Used for local development and for
     generating the OpenAPI schema at build time.
@@ -294,6 +296,7 @@ def create_app(
         public_dir=public_dir,
         base_path=base_path,
         body_decoders=body_decoders,
+        cross_origin=cross_origin,
     )
     for route in discover_routes(app_dir, app.base_path):
         _add_route(app, route)
@@ -319,6 +322,7 @@ def create_route_app(
     base_path: str | None = None,
     after_backend: AfterBackend = "local",
     body_decoders: Sequence[BodyDecoder] = (),
+    cross_origin: CrossOrigin | None = None,
 ) -> Chano:
     """Build the single-route app that runs inside one deployed function.
 
@@ -332,6 +336,7 @@ def create_route_app(
         base_path=base_path,
         after_backend=after_backend,
         body_decoders=body_decoders,
+        cross_origin=cross_origin,
     )
     for route in discover_routes(app_dir, app.base_path):
         if route.function == function:

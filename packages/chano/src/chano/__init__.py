@@ -35,7 +35,7 @@ from chano.responses import (
 )
 from chano.routing import create_app, create_route_app
 from chano.schedules import create_schedule_app, invoke_schedule
-from chano.security import HTTPBearer
+from chano.security import CrossOrigin, HTTPBearer
 from chano.status import NotAcceptable, UnsupportedMediaType
 from chano.workflows import create_workflow_app
 
@@ -49,6 +49,7 @@ __all__ = [
     "ChanoConfig",
     "ClientDisconnect",
     "Cookie",
+    "CrossOrigin",
     "Depends",
     "ErrorDetail",
     "Failure",

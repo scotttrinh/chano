@@ -1227,3 +1227,39 @@ Verify [[packages/chano-htmx/src/chano_htmx/negotiate.py#html_error_recover]] re
 ### Nested HTMX-aware layout wrapping
 
 Verify [[packages/chano-htmx/src/chano_htmx/layout.py#layout]] wraps direct/boosted responses, stops at matching `HX-Target` boundaries, and skips non-HTML or redirect responses.
+
+## Cross-origin protection
+
+Tests for [[packages/chano/src/chano/security.py#CrossOrigin]] enforcement across `Chano`, `Boundary`, `create_app`, and `create_route_app`.
+
+### Sec-Fetch-Site rules
+
+Verify `POST`, `PUT`, `PATCH`, and `DELETE` allow `Sec-Fetch-Site: same-origin` and `none` (case-insensitive) and reject `cross-site`, `same-site`, and unknown values with `403`.
+
+### Origin fallback without Sec-Fetch-Site
+
+Verify that without `Sec-Fetch-Site`, `POST`, `PUT`, `PATCH`, and `DELETE` allow an `Origin` whose host matches `Host` (case-insensitive) and reject mismatched, `null`, port-mismatched, or malformed IPv6 origins with `403`.
+
+### Requests without origin headers pass
+
+Verify `POST`, `PUT`, `PATCH`, and `DELETE` pass when neither `Sec-Fetch-Site` nor `Origin` is present.
+
+### GET and HEAD are never checked
+
+Verify `GET` and `HEAD` pass even with `Sec-Fetch-Site: cross-site` and a cross-origin `Origin` header.
+
+### Trusted origins and app factories
+
+Verify `CrossOrigin(trusted_origins=...)` allows listed origins with or without `Sec-Fetch-Site`, rejects unlisted origins, and forwards cleanly through `create_app` and `create_route_app`.
+
+### Boundary overrides and nearest wins
+
+Verify `Boundary(cross_origin=CrossOrigin.allow_all())` allows cross-site requests in its folder and nested `cross_origin=None` boundaries, while a nearer `Boundary(cross_origin=CrossOrigin())` and sibling folders reject them.
+
+### Pipeline order
+
+Verify method check (`405`) runs before cross-origin (`403`), and cross-origin (`403`) runs before representation selection (`406`), guards, body decoding (`415`), and the handler.
+
+### Pre-selection 403 bypasses recover
+
+Verify a cross-origin `403` is returned directly without invoking `Boundary.recover` hooks that handle `Forbidden`.

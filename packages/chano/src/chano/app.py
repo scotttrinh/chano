@@ -38,6 +38,7 @@ from chano.responses import (
     _is_bodyless_status,
     _unwrap_type,
 )
+from chano.security import CrossOrigin
 from chano.status import MethodNotAllowed, NotAcceptable, NotFound
 
 _PATH_PARAM = re.compile(r"\{(\w+)(:path)?\}")
@@ -54,11 +55,12 @@ _AFTER_BACKENDS = ("local", "wait_until")
 
 @dataclass(frozen=True)
 class Boundary:
-    """Folder-scoped guards, error recovery, and HTTP wrappers."""
+    """Folder-scoped guards, error recovery, HTTP wrappers, and cross-origin policy."""
 
     guards: Sequence[Guard] = ()
     recover: Sequence[Recover] = ()
     wrap: Sequence[Wrap] = ()
+    cross_origin: CrossOrigin | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "guards", tuple(self.guards))
@@ -232,6 +234,15 @@ def _recover_candidates(boundaries: Sequence[Boundary]) -> tuple[Recover, ...]:
     return tuple(fn for b in reversed(boundaries) for fn in b.recover)
 
 
+def _effective_cross_origin(
+    boundaries: Sequence[Boundary], default: CrossOrigin
+) -> CrossOrigin:
+    for boundary in reversed(boundaries):
+        if boundary.cross_origin is not None:
+            return boundary.cross_origin
+    return default
+
+
 async def _run_recover(
     candidates: Sequence[Recover], request: Request, exc: Exception
 ) -> Response:
@@ -307,9 +318,13 @@ class Chano:
         base_path: str = "",
         after_backend: AfterBackend = "local",
         body_decoders: Sequence[BodyDecoder] = (),
+        cross_origin: CrossOrigin | None = None,
     ) -> None:
         self.after_backend: AfterBackend = _validate_after_backend(after_backend)
         self.body_decoders: dict[str, BodyDecoder] = build_body_decoders(body_decoders)
+        self.cross_origin: CrossOrigin = (
+            CrossOrigin() if cross_origin is None else cross_origin
+        )
         self.title = title
         self.base_path = normalize_base_path(base_path)
         self.version = version
@@ -491,6 +506,7 @@ class Chano:
                     endpoints,
                     _recover_candidates(boundaries),
                     self.body_decoders,
+                    _effective_cross_origin(boundaries, self.cross_origin),
                 )
                 for wrapper in reversed([w for b in boundaries for w in b.wrap]):
                     call = _wrap(wrapper, call)
@@ -512,16 +528,26 @@ class Chano:
         endpoints: dict[str, Endpoint],
         recover: Sequence[Recover],
         body_decoders: Mapping[str, BodyDecoder],
+        cross_origin: CrossOrigin,
     ) -> CallNext:
         async def call(request: Request) -> Response:
             method = "GET" if request.method == "HEAD" else request.method
             endpoint = endpoints.get(request.method) or endpoints.get(method)
+            # 1. Method check (405)
+            if endpoint is None:
+                headers = {"allow": ", ".join(sorted(endpoints))}
+                return await _run_recover(
+                    recover,
+                    request,
+                    MethodNotAllowed("Method Not Allowed", headers=headers),
+                )
+            # 2. Cross-origin check (403)
+            if (failure := cross_origin.check(request)) is not None:
+                if len(endpoint.representations) > 1:
+                    merge_vary(failure, "Accept")
+                return failure
             selected: BoundRepresentation | None = None
             try:
-                # 1. Method check (405)
-                if endpoint is None:
-                    headers = {"allow": ", ".join(sorted(endpoints))}
-                    raise MethodNotAllowed("Method Not Allowed", headers=headers)
                 # 3. Representation selection before guards, decoding, and handler (406)
                 if endpoint.representations:
                     accept = request.headers.get("accept")
