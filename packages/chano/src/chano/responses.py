@@ -202,8 +202,21 @@ def _type_param_mapping(obj: Any, args: tuple[Any, ...]) -> dict[Any, Any]:
     return mapping
 
 
+def _type_key(annotation: Any) -> Any:
+    try:
+        hash(annotation)
+    except TypeError:
+        return id(annotation)
+    return annotation
+
+
 def _unwrap_type(annotation: Any) -> Any:
+    seen: set[Any] = set()
     while True:
+        key = _type_key(annotation)
+        if key in seen:
+            return annotation
+        seen.add(key)
         origin = get_origin(annotation)
         if origin is Annotated:
             annotation = get_args(annotation)[0]
@@ -219,29 +232,32 @@ def _unwrap_type(annotation: Any) -> Any:
             return annotation
 
 
-def _substitute_typevars(annotation: Any, mapping: dict[Any, Any]) -> Any:
+def _substitute_typevars(
+    annotation: Any,
+    mapping: dict[Any, Any],
+    _seen: frozenset[Any] = frozenset(),
+) -> Any:
     if not mapping:
         return annotation
     if isinstance(annotation, TypeVar):
         return mapping.get(annotation, annotation)
     if isinstance(annotation, TypeAliasType):
-        return _substitute_typevars(annotation.__value__, mapping)
+        key = _type_key(annotation)
+        if key in _seen:
+            return annotation
+        return _substitute_typevars(annotation.__value__, mapping, _seen | {key})
     origin = get_origin(annotation)
     args = get_args(annotation) if origin is not None else ()
     if not args:
         return annotation
     if origin is Annotated:
         base, *meta = args
-        return Annotated[_substitute_typevars(base, mapping), *meta]
-    new_args = tuple(_substitute_typevars(arg, mapping) for arg in args)
+        return Annotated[_substitute_typevars(base, mapping, _seen), *meta]
+    new_args = tuple(_substitute_typevars(arg, mapping, _seen) for arg in args)
     if new_args == args:
         return annotation
     if origin in (types.UnionType, Union):
         return functools.reduce(operator.or_, new_args)
-    if isinstance(origin, TypeAliasType):
-        return _substitute_typevars(
-            origin.__value__, _type_param_mapping(origin, new_args)
-        )
     return origin[new_args] if len(new_args) > 1 else origin[new_args[0]]
 
 

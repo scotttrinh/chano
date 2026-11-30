@@ -42,6 +42,7 @@ from chano.responses import (
 
 if TYPE_CHECKING:
     from chano.app import Boundary, Chano
+    from chano.representations import BoundRepresentation
 
 _REF = "#/components/schemas/{name}"
 _PYDANTIC_REF = "#/components/schemas/{model}"
@@ -281,6 +282,7 @@ def _add_outcome(
     responses: dict[int, dict[str, Any]],
     annotation: Any,
     components: dict[str, Any],
+    representations: Sequence[BoundRepresentation] = (),
 ) -> None:
     cls = _outcome_class(annotation)
     status = getattr(cls, "status", None) if cls is not None else None
@@ -294,7 +296,23 @@ def _add_outcome(
         or content_type in (None, type(None))
     ):
         return
-    media_type = cls.media_type or "application/json"
+    fixed_media_type = cls.media_type
+    if (
+        representations
+        and not issubclass(cls, Failure)
+        and (fixed_media_type is None or fixed_media_type == "application/json")
+    ):
+        for rep in representations:
+            if rep.view_endpoint is None:
+                _add_schema(
+                    entry,
+                    rep.media_type,
+                    _schema(content_type, components, mode="serialization"),
+                )
+            else:
+                _add_schema(entry, rep.media_type, {"type": "string"})
+        return
+    media_type = fixed_media_type or "application/json"
     schema = (
         _schema(content_type, components, mode="serialization")
         if _is_json_media_type(media_type)
@@ -575,6 +593,7 @@ def _add_handler_returns(
     default_200_desc: str,
     rules: Sequence[tuple[Any, Any | None]],
     components: dict[str, Any],
+    representations: Sequence[BoundRepresentation] = (),
 ) -> None:
     if returns in (inspect.Signature.empty, None):
         responses[200] = {"description": default_200_desc}
@@ -582,8 +601,15 @@ def _add_handler_returns(
     plain: list[Any] = []
     has_other_response = False
     for member in _iter_union_members(returns):
-        if _outcome_class(member) is not None:
-            _add_outcome(responses, _apply_recover_rules(member, rules), components)
+        if (member_cls := _outcome_class(member)) is not None:
+            _add_outcome(
+                responses,
+                _apply_recover_rules(member, rules),
+                components,
+                representations=()
+                if issubclass(member_cls, Failure)
+                else representations,
+            )
         elif _is_response_type(member):
             has_other_response = True
         else:
@@ -591,12 +617,24 @@ def _add_handler_returns(
     if plain:
         entry = responses.setdefault(200, {"description": default_200_desc})
         if not (len(plain) == 1 and plain[0] is type(None)):
-            for member in plain:
-                _add_schema(
-                    entry,
-                    "application/json",
-                    _schema(member, components, mode="serialization"),
-                )
+            if representations:
+                for rep in representations:
+                    if rep.view_endpoint is None:
+                        for member in plain:
+                            _add_schema(
+                                entry,
+                                rep.media_type,
+                                _schema(member, components, mode="serialization"),
+                            )
+                    else:
+                        _add_schema(entry, rep.media_type, {"type": "string"})
+            else:
+                for member in plain:
+                    _add_schema(
+                        entry,
+                        "application/json",
+                        _schema(member, components, mode="serialization"),
+                    )
     elif has_other_response and 200 not in responses:
         responses[200] = {"description": default_200_desc}
 
@@ -616,7 +654,14 @@ def _operation_responses(
         else "Successful Response"
     )
     returns = inspect.signature(endpoint.func, eval_str=True).return_annotation
-    _add_handler_returns(responses, returns, default_200_desc, rules, components)
+    _add_handler_returns(
+        responses,
+        returns,
+        default_200_desc,
+        rules,
+        components,
+        representations=endpoint.representations,
+    )
     if not responses:
         responses[200] = {"description": default_200_desc}
 

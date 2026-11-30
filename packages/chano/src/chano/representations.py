@@ -5,11 +5,40 @@ from __future__ import annotations
 import inspect
 import math
 import types
-from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, Union, get_args, get_origin, overload
+from pathlib import Path
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    Literal,
+    Protocol,
+    TypeAliasType,
+    TypeVar,
+    Union,
+    get_args,
+    get_origin,
+    overload,
+)
 
-from chano.responses import Failure, Outcome, Response, _unwrap_type
+from chano.responses import (
+    Failure,
+    Outcome,
+    Response,
+    _is_bodyless_status,
+    _type_key,
+    _unwrap_type,
+    resolve_outcome_content,
+)
 from chano.status import Accepted, NoContent, NotModified, SeeOther
 
 if TYPE_CHECKING:
@@ -263,12 +292,19 @@ def represent_json(fn: Any) -> Any:
     return _attach(fn, (_JSON_REPRESENTATION,))
 
 
-def _union_members(annotation: Any) -> tuple[Any, ...]:
+def _union_members(
+    annotation: Any,
+    _seen: frozenset[Any] = frozenset(),
+) -> tuple[Any, ...]:
+    key = _type_key(annotation)
+    if key in _seen:
+        return (annotation,)
+    next_seen = _seen | {key}
     unwrapped = _unwrap_type(annotation)
     if get_origin(unwrapped) in (Union, types.UnionType):
         members: list[Any] = []
         for arg in get_args(unwrapped):
-            members.extend(_union_members(arg))
+            members.extend(_union_members(arg, next_seen))
         return tuple(members)
     return (unwrapped,)
 
@@ -454,3 +490,272 @@ def render_view_result(
     )
     response._appended_headers = appended_headers
     return response
+
+
+def _strip_annotated(tp: Any) -> Any:
+    while get_origin(tp) is Annotated:
+        tp = get_args(tp)[0]
+    return tp
+
+
+def _format_type(tp: Any, _seen: frozenset[Any] = frozenset()) -> str:
+    tp = _strip_annotated(tp)
+    if tp is Any:
+        return "Any"
+    if tp is type(None):
+        return "None"
+    if isinstance(tp, TypeAliasType):
+        return tp.__name__
+    key = _type_key(tp)
+    if key in _seen:
+        return "..."
+    next_seen = _seen | {key}
+    origin = get_origin(tp)
+    if isinstance(origin, TypeAliasType):
+        args = get_args(tp)
+        if not args:
+            return origin.__name__
+        formatted_args = ", ".join(
+            "..." if arg is Ellipsis else _format_type(arg, next_seen) for arg in args
+        )
+        return f"{origin.__name__}[{formatted_args}]"
+    if origin in (Union, types.UnionType):
+        return " | ".join(_format_type(arg, next_seen) for arg in get_args(tp))
+    if origin is not None:
+        args = get_args(tp)
+        origin_name = _format_type(origin, next_seen)
+        if not args:
+            return origin_name
+        formatted_args = ", ".join(
+            "..." if arg is Ellipsis else _format_type(arg, next_seen) for arg in args
+        )
+        return f"{origin_name}[{formatted_args}]"
+    if isinstance(tp, type):
+        return tp.__qualname__
+    return str(tp)
+
+
+def _is_assignable(
+    actual: Any,
+    expected: Any,
+    _seen: frozenset[tuple[Any, Any]] = frozenset(),
+) -> bool:
+    """Return whether values of type ``actual`` are accepted by ``expected``."""
+    actual = _strip_annotated(actual)
+    expected = _strip_annotated(expected)
+    if actual is Any or expected is Any or expected is object:
+        return True
+    if actual == expected:
+        return True
+
+    pair = (_type_key(actual), _type_key(expected))
+    if pair in _seen:
+        return True
+    next_seen = _seen | {pair}
+
+    actual = _unwrap_type(actual)
+    expected = _unwrap_type(expected)
+    if actual is Any or expected is Any or expected is object:
+        return True
+    if actual == expected:
+        return True
+
+    actual_origin = get_origin(actual)
+    if actual_origin in (Union, types.UnionType):
+        return all(_is_assignable(arg, expected, next_seen) for arg in get_args(actual))
+
+    expected_origin = get_origin(expected)
+    if expected_origin in (Union, types.UnionType):
+        return any(_is_assignable(actual, arg, next_seen) for arg in get_args(expected))
+
+    if isinstance(expected, TypeVar):
+        if expected.__constraints__:
+            return any(
+                _is_assignable(actual, c, next_seen) for c in expected.__constraints__
+            )
+        if expected.__bound__ is not None:
+            return _is_assignable(actual, expected.__bound__, next_seen)
+        return True
+
+    if isinstance(actual, TypeVar):
+        if actual.__constraints__:
+            return all(
+                _is_assignable(c, expected, next_seen) for c in actual.__constraints__
+            )
+        if actual.__bound__ is not None:
+            return _is_assignable(actual.__bound__, expected, next_seen)
+        return True
+
+    if actual_origin is Literal:
+        if expected_origin is Literal:
+            expected_vals = get_args(expected)
+            return all(val in expected_vals for val in get_args(actual))
+        return all(
+            _is_assignable(type(val), expected, next_seen) for val in get_args(actual)
+        )
+    if expected_origin is Literal:
+        return False
+
+    actual_cls = actual_origin or actual
+    expected_cls = expected_origin or expected
+
+    if isinstance(expected_cls, type) and getattr(expected_cls, "_is_protocol", False):
+        if getattr(expected_cls, "_is_runtime_protocol", False) and isinstance(
+            actual_cls, type
+        ):
+            try:
+                return issubclass(actual_cls, expected_cls)
+            except TypeError:
+                return True
+        return True
+
+    if isinstance(actual_cls, type) and isinstance(expected_cls, type):
+        numeric_ok = (expected_cls is float and issubclass(actual_cls, int)) or (
+            expected_cls is complex and issubclass(actual_cls, (int, float))
+        )
+        if not numeric_ok and not issubclass(actual_cls, expected_cls):
+            return False
+
+        expected_args = get_args(expected)
+        if not expected_args:
+            return True
+        actual_args = get_args(actual)
+        if not actual_args:
+            return True
+
+        if expected_cls is tuple:
+            if len(expected_args) == 2 and expected_args[1] is Ellipsis:
+                elem = expected_args[0]
+                if len(actual_args) == 2 and actual_args[1] is Ellipsis:
+                    return _is_assignable(actual_args[0], elem, next_seen)
+                return all(_is_assignable(arg, elem, next_seen) for arg in actual_args)
+            if len(actual_args) == 2 and actual_args[1] is Ellipsis:
+                return False
+            if len(actual_args) != len(expected_args):
+                return False
+            return all(
+                _is_assignable(a, e, next_seen)
+                for a, e in zip(actual_args, expected_args, strict=True)
+            )
+
+        if (
+            actual_cls is tuple
+            and expected_cls in (Sequence, Collection, Iterable)
+            and len(expected_args) == 1
+        ):
+            elem = expected_args[0]
+            if len(actual_args) == 2 and actual_args[1] is Ellipsis:
+                return _is_assignable(actual_args[0], elem, next_seen)
+            return all(_is_assignable(arg, elem, next_seen) for arg in actual_args)
+
+        if len(actual_args) == len(expected_args):
+            return all(
+                _is_assignable(a, e, next_seen)
+                for a, e in zip(actual_args, expected_args, strict=True)
+            )
+        return True
+
+    return True
+
+
+def _handler_payload_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
+    """Return the handler's annotated success payload types, excluding failures,
+    bodyless outcomes, and raw ``Response`` subclasses."""
+    try:
+        ann = inspect.signature(fn, eval_str=True).return_annotation
+    except (NameError, TypeError, ValueError):
+        return ()
+    if ann is inspect.Parameter.empty or ann is None:
+        return ()
+    payloads: list[Any] = []
+    for member in _union_members(ann):
+        origin = get_origin(member) or member
+        if isinstance(origin, type):
+            if issubclass(origin, Failure):
+                continue
+            if issubclass(origin, Outcome):
+                status = getattr(origin, "status", None)
+                if (
+                    isinstance(status, int)
+                    and not isinstance(status, bool)
+                    and _is_bodyless_status(status)
+                ):
+                    continue
+                raw_content = _strip_annotated(resolve_outcome_content(member))
+                if raw_content is None or raw_content is type(None):
+                    continue
+                if isinstance(raw_content, TypeAliasType) or isinstance(
+                    get_origin(raw_content), TypeAliasType
+                ):
+                    expanded_members = _union_members(raw_content)
+                    if type(None) not in expanded_members:
+                        if raw_content not in payloads:
+                            payloads.append(raw_content)
+                        continue
+                for sub in _union_members(raw_content):
+                    if (
+                        sub is not None
+                        and sub is not type(None)
+                        and sub not in payloads
+                    ):
+                        payloads.append(sub)
+                continue
+            if issubclass(origin, Response):
+                continue
+            if member is type(None):
+                continue
+            if member not in payloads:
+                payloads.append(member)
+        elif member is not None and member is not type(None) and member not in payloads:
+            payloads.append(member)
+    return tuple(payloads)
+
+
+def check_route_representations(
+    fn: Callable[..., Any],
+    *,
+    route_file: Path | str,
+    method: str,
+) -> None:
+    """Verify each representation view's first parameter accepts the handler's
+    annotated success payload type(s)."""
+    reps = declared_representations(fn)
+    if not any(rep.view is not None for rep in reps):
+        return
+    payload_types = _handler_payload_types(fn)
+    if not payload_types:
+        return
+    payload_desc = " | ".join(_format_type(tp) for tp in payload_types)
+    for rep in reps:
+        if rep.view is None:
+            continue
+        try:
+            sig = inspect.signature(rep.view, eval_str=True)
+        except (NameError, TypeError, ValueError):
+            continue
+        params = list(sig.parameters.values())
+        if not params:
+            continue
+        first = params[0]
+        if first.kind not in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        ):
+            continue
+        if first.annotation is inspect.Parameter.empty:
+            continue
+        expected = _strip_annotated(first.annotation)
+        if any(not _is_assignable(actual, expected) for actual in payload_types):
+            view_module = getattr(rep.view, "__module__", type(rep.view).__module__)
+            view_qualname = getattr(
+                rep.view,
+                "__qualname__",
+                getattr(rep.view, "__name__", repr(rep.view)),
+            )
+            view_name = f"{view_module}.{view_qualname}"
+            raise TypeError(
+                f"route {route_file} ({method}): representation {rep.media_type!r} "
+                f"view {view_name!r} expects {_format_type(expected)}, "
+                f"but handler returns {payload_desc}"
+            )

@@ -1112,6 +1112,42 @@ Verify `Body(media_types=...)` narrows `requestBody.content` and intersects medi
 
 Verify union return annotations with distinct `Outcome.media_type` values emit separate media-type entries per status code.
 
+### Lists declared representations per success status
+
+Verify stacked representations populate `responses[status].content` for each success status with the payload schema for JSON and `{"type": "string"}` for views, leaving failure responses on JSON.
+
+### Omits JSON when represent_json is absent
+
+Verify a representation stack without `represent_json` omits `application/json` for success outcomes and plain returns while leaving bodyless outcomes without content and failures on JSON.
+
+### Keeps recovered outcomes on JSON
+
+Verify an HTML-only route whose `Boundary.recover` hook maps a `Failure` to a non-failure `Outcome` documents the recovered status as `application/json` rather than `text/html`.
+
+## Load-time view type check
+
+Tests for [[packages/chano/src/chano/representations.py#check_route_representations]] running during route loading in [[packages/chano/src/chano/routing.py#create_app]] and [[packages/chano/src/chano/routing.py#create_route_app]].
+
+### Rejects mismatched view parameter type
+
+Verify loading a route whose view expects a different payload type raises `TypeError` naming the route file, view, parameter type, and handler payload type.
+
+### Checks union and generic payloads
+
+Verify mismatched branches in union outcomes, `Annotated` wrappers, and parameterized generics (such as `list[Other]` vs `list[Item]`) are rejected at load time.
+
+### Allows compatible and Any types
+
+Verify subclasses, covering unions, covariant generic sequences, `Any`, bodyless/failure branches, and unannotated handlers or views load without false positives.
+
+### Handles recursive type aliases
+
+Verify recursive PEP 695 type aliases (such as `type Node = list[Node] | int`) load without `RecursionError` when matched and report a clean `TypeError` when mismatched.
+
+### Checks tuple against Sequence
+
+Verify homogeneous `tuple[T, ...]` and heterogeneous `tuple[T1, T2]` payloads are checked elementwise against `Sequence[U]` (and `Collection`/`Iterable`) at load time.
+
 ## Static assets and ISR
 
 Tests for `[[tool.chano.assets]]`, [[packages/chano/src/chano/responses.py#static_url]], static `prerender`, and `revalidate`/`bypass_token` ISR outputs.

@@ -2,7 +2,18 @@ from typing import Annotated
 
 import msgspec
 
-from chano import Body, Chano, Outcome
+from chano import (
+    Body,
+    Boundary,
+    Chano,
+    Outcome,
+    Request,
+    represent_html,
+    represent_json,
+    represent_markdown,
+    representation,
+)
+from chano.status import OK, Created, NoContent, NotFound
 
 
 class HtmlOk[T](Outcome[T]):
@@ -148,3 +159,117 @@ def test_openapi_body_empty_media_types_matches_runtime():
         headers={"content-type": "application/json"},
     )
     assert res.status_code == 415
+
+
+# @lat: [[tests#OpenAPI media types#Lists declared representations per success status]]
+def test_openapi_lists_declared_representations_per_status():
+    app = Chano()
+    represent_csv = representation("text/csv")
+
+    def render_html(todo: TodoIn) -> str:
+        return f"<p>{todo.title}</p>"
+
+    def render_md(todo: TodoIn) -> str:
+        return f"# {todo.title}"
+
+    def render_csv(todo: TodoIn) -> str:
+        return todo.title
+
+    @represent_html(render_html)
+    @represent_json
+    @represent_markdown(render_md)
+    @represent_csv(render_csv)
+    async def get_todo() -> OK[TodoIn] | Created[TodoIn] | NotFound:
+        return OK(TodoIn(title="test"))
+
+    app.add_route("/todos", get_todo, ["GET"])
+    spec = app.openapi()
+    responses = spec["paths"]["/todos"]["get"]["responses"]
+
+    for status in ("200", "201"):
+        content = responses[status]["content"]
+        assert list(content) == [
+            "text/html",
+            "application/json",
+            "text/markdown",
+            "text/csv",
+        ]
+        assert content["text/html"] == {"schema": {"type": "string"}}
+        assert content["application/json"] == {
+            "schema": {"$ref": "#/components/schemas/TodoIn"}
+        }
+        assert content["text/markdown"] == {"schema": {"type": "string"}}
+        assert content["text/csv"] == {"schema": {"type": "string"}}
+
+    assert list(responses["404"]["content"]) == ["application/json"]
+
+
+# @lat: [[tests#OpenAPI media types#Omits JSON when represent_json is absent]]
+def test_openapi_omits_json_when_represent_json_absent():
+    app = Chano()
+
+    def render_html(todo: TodoIn) -> str:
+        return f"<p>{todo.title}</p>"
+
+    def render_md(todo: TodoIn) -> str:
+        return f"# {todo.title}"
+
+    @represent_html(render_html)
+    @represent_markdown(render_md)
+    async def html_and_md() -> OK[TodoIn] | NoContent | NotFound:
+        return OK(TodoIn(title="test"))
+
+    @represent_html(render_html)  # ty: ignore[no-matching-overload]
+    async def plain_html() -> TodoIn:
+        return TodoIn(title="test")
+
+    app.add_route("/todos", html_and_md, ["GET"])
+    app.add_route("/plain", plain_html, ["GET"])
+    spec = app.openapi()
+
+    responses = spec["paths"]["/todos"]["get"]["responses"]
+    assert list(responses["200"]["content"]) == ["text/html", "text/markdown"]
+    assert "application/json" not in responses["200"]["content"]
+    assert responses["200"]["content"]["text/html"] == {"schema": {"type": "string"}}
+    assert responses["200"]["content"]["text/markdown"] == {
+        "schema": {"type": "string"}
+    }
+    assert "content" not in responses["204"]
+    assert list(responses["404"]["content"]) == ["application/json"]
+
+    plain_responses = spec["paths"]["/plain"]["get"]["responses"]
+    assert list(plain_responses["200"]["content"]) == ["text/html"]
+    assert plain_responses["200"]["content"]["text/html"] == {
+        "schema": {"type": "string"}
+    }
+
+
+# @lat: [[tests#OpenAPI media types#Keeps recovered outcomes on JSON]]
+def test_openapi_recover_outcome_skips_route_representations():
+    app = Chano()
+
+    def render_html(todo: TodoIn) -> str:
+        return f"<p>{todo.title}</p>"
+
+    def recover_not_found(request: Request, err: NotFound) -> Created[str]:
+        return Created("fallback")
+
+    @represent_html(render_html)
+    async def get_todo() -> OK[TodoIn] | NotFound:
+        return OK(TodoIn(title="test"))
+
+    app.add_route(
+        "/todos",
+        get_todo,
+        ["GET"],
+        boundaries=(Boundary(recover=(recover_not_found,)),),
+    )
+    spec = app.openapi()
+    responses = spec["paths"]["/todos"]["get"]["responses"]
+
+    assert list(responses["200"]["content"]) == ["text/html"]
+    assert responses["200"]["content"]["text/html"] == {"schema": {"type": "string"}}
+    assert list(responses["201"]["content"]) == ["application/json"]
+    assert responses["201"]["content"]["application/json"] == {
+        "schema": {"type": "string"}
+    }

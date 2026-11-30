@@ -40,6 +40,7 @@ from chano.queues import (
     load_all_queues,
     resolve_queues,
 )
+from chano.representations import check_route_representations
 from chano.requests import Request
 from chano.responses import Response
 from chano.schedules import (
@@ -168,6 +169,7 @@ def _add_route(app: Chano, route: Route) -> None:
     for method in HTTP_METHODS:
         handler = getattr(module, method, None)
         if callable(handler):
+            check_route_representations(handler, route_file=route.file, method=method)
             app.add_route(
                 route.url_path,
                 handler,

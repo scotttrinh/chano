@@ -24,7 +24,7 @@ Routes are sorted by `(route.rank, route.url_path)` so static paths (e.g. `/item
 
 Each `route.py` exports top-level functions named after standard HTTP methods.
 
-[[packages/chano/src/chano/routing.py#_add_route]] loads the module via [[packages/chano/src/chano/routing.py#Route#load]] and registers any callable matching [[packages/chano/src/chano/routing.py#HTTP_METHODS]].
+[[packages/chano/src/chano/routing.py#_add_route]] loads the module via [[packages/chano/src/chano/routing.py#Route#load]], validates each handler's representation views against its success payload annotation via [[packages/chano/src/chano/representations.py#check_route_representations]], and registers any callable matching [[packages/chano/src/chano/routing.py#HTTP_METHODS]].
 
 [[packages/chano/src/chano/routing.py#Route#load]] delegates to [[packages/chano/src/chano/_primitives.py#load_module]], which [[packages/chano/src/chano/routing.py#Route#load_segments]] also uses. It caches each module in `sys.modules` as `chano_routes._<hash>`, keyed only by 12 hex digits of the SHA-1 of the resolved file path. Same-named files in different projects never share a module, and one file reached from several routes or two `base_path` values reuses one, so a file runs at most once per process. If the import raises, the entry is removed before re-raising, so no partial module is cached.
 

@@ -680,3 +680,354 @@ def test_embedded_body_empty_reports_missing_fields():
         {"loc": ["body", "name"], "msg": "Field required"},
         {"loc": ["body", "count"], "msg": "Field required"},
     ]
+
+
+# @lat: [[tests#Load-time view type check#Rejects mismatched view parameter type]]
+def test_load_time_view_check_rejects_mismatched_view(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/items/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_other(other: Other) -> str:\n"
+                "    return str(other.code)\n\n"
+                "@represent_html(render_other)\n"
+                "async def GET() -> OK[Item]:\n"
+                "    return OK(Item(name='x'))\n"
+            ),
+        },
+    )
+    route_file = tmp_path / "app" / "items" / "route.py"
+    with pytest.raises(TypeError) as exc_info:
+        create_app(tmp_path / "app")
+    message = str(exc_info.value)
+    assert str(route_file) in message
+    assert "render_other" in message
+    assert "Other" in message
+    assert "Item" in message
+
+    with pytest.raises(TypeError) as route_exc_info:
+        create_route_app(tmp_path / "app", "items")
+    assert str(route_file) in str(route_exc_info.value)
+
+
+# @lat: [[tests#Load-time view type check#Checks union and generic payloads]]
+def test_load_time_view_check_union_annotated_and_generics(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/union_bad/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK, Created\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_item(item: Item) -> str:\n"
+                "    return item.name\n\n"
+                "@represent_html(render_item)\n"
+                "async def GET() -> OK[Item] | Created[Other]:\n"
+                "    return OK(Item(name='x'))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as exc_info:
+        create_app(tmp_path / "app")
+    msg = str(exc_info.value)
+    assert "union_bad/route.py" in msg
+    assert "render_item" in msg
+    assert "Item" in msg
+    assert "Other" in msg
+
+    annotated_dir = tmp_path / "annotated_case"
+    write_project(
+        annotated_dir,
+        {
+            "app/ann/route.py": (
+                "from typing import Annotated\n"
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_other(other: Annotated[Other, 'tag']) -> str:\n"
+                "    return str(other.code)\n\n"
+                "@represent_html(render_other)\n"
+                "async def GET() -> Annotated[OK[Annotated[Item, 'meta']], 'outer']:\n"
+                "    return OK(Item(name='x'))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as ann_exc:
+        create_app(annotated_dir / "app")
+    assert "render_other" in str(ann_exc.value)
+    assert "Other" in str(ann_exc.value)
+    assert "Item" in str(ann_exc.value)
+
+    generic_dir = tmp_path / "generic_case"
+    write_project(
+        generic_dir,
+        {
+            "app/gen/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_items(items: list[Item]) -> str:\n"
+                "    return str(len(items))\n\n"
+                "@represent_html(render_items)\n"
+                "async def GET() -> OK[list[Other]]:\n"
+                "    return OK([Other(code=1)])\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as gen_exc:
+        create_app(generic_dir / "app")
+    assert "render_items" in str(gen_exc.value)
+    assert "list[Item]" in str(gen_exc.value)
+    assert "list[Other]" in str(gen_exc.value)
+
+
+# @lat: [[tests#Load-time view type check#Allows compatible and Any types]]
+def test_load_time_view_check_allows_compatible_any_and_unannotated(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/ok/route.py": (
+                "from collections.abc import Sequence\n"
+                "from typing import Any\n"
+                "import msgspec\n"
+                "from chano import represent_html, represent_json\n"
+                "from chano.status import (\n"
+                "    OK, Created, NoContent, NotFound, SeeOther\n"
+                ")\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class SubItem(Item):\n"
+                "    extra: int = 1\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_item(item: Item) -> str:\n"
+                "    return item.name\n\n"
+                "def render_union(value: Item | Other) -> str:\n"
+                "    return str(value)\n\n"
+                "def render_seq(items: Sequence[Item]) -> str:\n"
+                "    return str(len(items))\n\n"
+                "def render_any(value: Any) -> str:\n"
+                "    return str(value)\n\n"
+                "def render_unannotated(value) -> str:\n"
+                "    return str(value)\n\n"
+                "@represent_html(render_item)\n"
+                "@represent_json\n"
+                "async def GET() -> OK[SubItem] | NoContent | SeeOther | NotFound:\n"
+                "    return OK(SubItem(name='a'))\n\n"
+                "@represent_html(render_union)\n"
+                "async def POST() -> OK[Item] | Created[Other] | NotFound:\n"
+                "    return OK(Item(name='a'))\n\n"
+                "@represent_html(render_seq)\n"
+                "async def PUT() -> OK[list[SubItem]]:\n"
+                "    return OK([SubItem(name='a')])\n\n"
+                "@represent_html(render_item)\n"
+                "async def PATCH() -> OK[Any]:\n"
+                "    return OK(Item(name='a'))\n\n"
+                "@represent_html(render_any)\n"
+                "async def DELETE() -> OK[Item]:\n"
+                "    return OK(Item(name='a'))\n"
+            ),
+            "app/unannotated/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "def render_item(item: Item) -> str:\n"
+                "    return item.name\n\n"
+                "def render_unannotated(value):\n"
+                "    return str(value)\n\n"
+                "@represent_html(render_item)\n"
+                "async def GET():\n"
+                "    return OK(Item(name='a'))\n\n"
+                "@represent_html(render_unannotated)\n"
+                "async def POST() -> OK[Item]:\n"
+                "    return OK(Item(name='a'))\n"
+            ),
+        },
+    )
+    app = create_app(tmp_path / "app")
+    assert len(app.routes) == 2
+
+
+# @lat: [[tests#Load-time view type check#Handles recursive type aliases]]
+def test_load_time_view_check_recursive_type_alias(tmp_path, isolated_project_imports):
+    ok_dir = tmp_path / "ok_case"
+    write_project(
+        ok_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node = list[Node] | int\n\n"
+                "def render_node(node: Node) -> str:\n"
+                "    return str(node)\n\n"
+                "@represent_html(render_node)\n"
+                "async def GET() -> OK[Node]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    app = create_app(ok_dir / "app")
+    assert len(app.routes) == 1
+
+    bad_dir = tmp_path / "bad_case"
+    write_project(
+        bad_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node = list[Node] | int\n\n"
+                "def render_str(value: str) -> str:\n"
+                "    return value\n\n"
+                "@represent_html(render_str)\n"
+                "async def GET() -> OK[Node]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as exc_info:
+        create_app(bad_dir / "app")
+    msg = str(exc_info.value)
+    assert "nodes/route.py" in msg
+    assert "render_str" in msg
+    assert "str" in msg
+    assert "Node" in msg
+
+    param_ok_dir = tmp_path / "param_ok_case"
+    write_project(
+        param_ok_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node[T] = list[Node[T]] | T\n\n"
+                "def render_node(node: Node[int]) -> str:\n"
+                "    return str(node)\n\n"
+                "@represent_html(render_node)\n"
+                "async def GET() -> OK[Node[int]]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    param_app = create_app(param_ok_dir / "app")
+    assert len(param_app.routes) == 1
+
+    param_bad_dir = tmp_path / "param_bad_case"
+    write_project(
+        param_bad_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node[T] = list[Node[T]] | T\n\n"
+                "def render_str_node(node: Node[str]) -> str:\n"
+                "    return str(node)\n\n"
+                "@represent_html(render_str_node)\n"
+                "async def GET() -> OK[Node[int]]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as param_exc:
+        create_app(param_bad_dir / "app")
+    param_msg = str(param_exc.value)
+    assert "render_str_node" in param_msg
+    assert "Node[str]" in param_msg
+    assert "Node[int]" in param_msg
+
+
+# @lat: [[tests#Load-time view type check#Checks tuple against Sequence]]
+def test_load_time_view_check_tuple_against_sequence(
+    tmp_path, isolated_project_imports
+):
+    ok_dir = tmp_path / "ok_tuple"
+    write_project(
+        ok_dir,
+        {
+            "app/items/route.py": (
+                "from collections.abc import Sequence\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "def render_strs(items: Sequence[str]) -> str:\n"
+                "    return ','.join(items)\n\n"
+                "@represent_html(render_strs)\n"
+                "async def GET() -> OK[tuple[str, ...]]:\n"
+                "    return OK(('a', 'b'))\n\n"
+                "@represent_html(render_strs)\n"
+                "async def POST() -> OK[tuple[str, str]]:\n"
+                "    return OK(('a', 'b'))\n"
+            ),
+        },
+    )
+    app = create_app(ok_dir / "app")
+    assert len(app.routes) == 1
+
+    bad_dir = tmp_path / "bad_tuple"
+    write_project(
+        bad_dir,
+        {
+            "app/items/route.py": (
+                "from collections.abc import Sequence\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "def render_strs(items: Sequence[str]) -> str:\n"
+                "    return ','.join(items)\n\n"
+                "@represent_html(render_strs)\n"
+                "async def GET() -> OK[tuple[int, ...]]:\n"
+                "    return OK((1, 2))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as exc_info:
+        create_app(bad_dir / "app")
+    msg = str(exc_info.value)
+    assert "render_strs" in msg
+    assert "Sequence[str]" in msg
+    assert "tuple[int, ...]" in msg
+
+    bad_hetero_dir = tmp_path / "bad_hetero"
+    write_project(
+        bad_hetero_dir,
+        {
+            "app/items/route.py": (
+                "from collections.abc import Sequence\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "def render_strs(items: Sequence[str]) -> str:\n"
+                "    return ','.join(items)\n\n"
+                "@represent_html(render_strs)\n"
+                "async def GET() -> OK[tuple[str, int]]:\n"
+                "    return OK(('a', 1))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as hetero_exc:
+        create_app(bad_hetero_dir / "app")
+    assert "tuple[str, int]" in str(hetero_exc.value)
