@@ -88,8 +88,10 @@ def require_console_auth(request: Request) -> Response | SeeOther | Unauthorized
     if hx.request:
         return Response(b"", status_code=200, headers=HxHeaders().redirect(login_url))
 
-    accept = request.headers.get("accept", "")
-    if "text/html" in accept:
+    if (
+        request.representation is not None
+        and request.representation.media_type == "text/html"
+    ):
         return SeeOther(login_url)
 
     return Unauthorized("Authentication required")

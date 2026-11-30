@@ -4,31 +4,23 @@ from __future__ import annotations
 
 from models import CreateServiceForm, Service, ServiceCatalog
 from store import store
-from ui.components import service_card, toast
+from ui.components import service_card, service_catalog_view, toast
+from ui.meta import PageMeta
 
-import chano_htmx as htmx
-from chano import Depends
+from chano import Rendered, represent_html, represent_json
 from chano.status import OK, Conflict, Created
-from chano_htmx import Fragment, Htmx, Partial, get_htmx
+from chano_htmx import Fragment, Partial
 
 
-async def GET() -> OK[ServiceCatalog]:
-    return OK(await store.list_services())
+def _services_html_view(catalog: ServiceCatalog) -> Rendered[PageMeta]:
+    return Rendered(
+        service_catalog_view(catalog),
+        meta=PageMeta(title="Services", active_nav="services"),
+    )
 
 
-async def POST(
-    form: CreateServiceForm,
-    hx: Htmx = Depends(get_htmx),
-) -> Created[Service] | htmx.Created[Fragment] | Conflict:
-    try:
-        svc = await store.create_service(form)
-    except ValueError as exc:
-        return Conflict(str(exc))
-
-    if not hx.request:
-        return Created(svc)
-
-    return htmx.Created(
+def _created_service_view(svc: Service) -> Rendered[PageMeta]:
+    return Rendered(
         Fragment(
             service_card(svc, 0),
             Partial(
@@ -36,5 +28,22 @@ async def POST(
                 target="#toast-container",
                 swap="beforeend",
             ),
-        )
+        ),
+        meta=PageMeta(title="Services", active_nav="services"),
     )
+
+
+@represent_html(_services_html_view)
+@represent_json
+async def GET() -> OK[ServiceCatalog]:
+    return OK(await store.list_services())
+
+
+@represent_html(_created_service_view)
+@represent_json
+async def POST(form: CreateServiceForm) -> Created[Service] | Conflict:
+    try:
+        svc = await store.create_service(form)
+    except ValueError as exc:
+        return Conflict(str(exc))
+    return Created(svc)

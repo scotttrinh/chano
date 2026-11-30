@@ -5,41 +5,42 @@ Route: ``/incidents/[incident_id]``.
 
 from __future__ import annotations
 
-from models import Incident, IncidentDetail, PatchIncidentForm
+from models import DeletedIncident, Incident, IncidentDetail, PatchIncidentForm
 from store import store
 from ui.components import (
+    incident_detail_view,
     incident_header_card,
     incident_row,
     open_incident_badge,
     stats_strip,
     toast,
 )
+from ui.markdown import incident_detail_markdown
+from ui.meta import PageMeta
 
-import chano_htmx as htmx
-from chano import Depends
-from chano.status import OK, NoContent, NotFound
+from chano import (
+    Depends,
+    Rendered,
+    represent_html,
+    represent_json,
+    represent_markdown,
+)
+from chano.status import OK, NotFound
 from chano_htmx import Fragment, Htmx, HxHeaders, Partial, get_htmx
 
 
-async def GET(incident_id: str) -> OK[IncidentDetail] | NotFound:
-    detail = await store.get_incident(incident_id)
-    if detail is None:
-        return NotFound(f"Incident '{incident_id}' not found")
-    return OK(detail)
+def _incident_detail_html_view(detail: IncidentDetail) -> Rendered[PageMeta]:
+    inc = detail.incident
+    return Rendered(
+        incident_detail_view(detail),
+        meta=PageMeta(title=f"{inc.key}: {inc.title}", active_nav="incidents"),
+    )
 
 
-async def PATCH(
-    incident_id: str,
-    form: PatchIncidentForm,
+async def _patched_incident_view(
+    updated: Incident,
     hx: Htmx = Depends(get_htmx),
-) -> OK[Incident] | htmx.Ok[Fragment] | NotFound:
-    updated = await store.patch_incident(incident_id, form)
-    if updated is None:
-        return NotFound(f"Incident '{incident_id}' not found")
-
-    if not hx.request:
-        return OK(updated)
-
+) -> Rendered[PageMeta]:
     stats = await store.stats()
     partials = [
         Partial(
@@ -58,7 +59,7 @@ async def PATCH(
 
     # Called from the war room header vs the incidents table row:
     if hx.targets("#incident-header"):
-        detail = await store.get_incident(incident_id)
+        detail = await store.get_incident(updated.id)
         assert detail is not None
         primary = incident_header_card(detail.incident, detail.service)
     else:
@@ -67,27 +68,18 @@ async def PATCH(
             Partial(stats_strip(stats), target="#incident-stats", swap="outerHTML")
         )
 
-    return htmx.Ok(
+    return Rendered(
         Fragment(primary, *partials),
+        meta=PageMeta(title=f"{updated.key}: {updated.title}", active_nav="incidents"),
         headers=HxHeaders().trigger("incident-updated", {"id": updated.id}),
     )
 
 
-async def DELETE(
-    incident_id: str,
-    hx: Htmx = Depends(get_htmx),
-) -> NoContent | htmx.Ok[Fragment] | NotFound:
-    deleted = await store.delete_incident(incident_id)
-    if not deleted:
-        return NotFound(f"Incident '{incident_id}' not found")
-
-    if not hx.request:
-        return NoContent()
-
+async def _deleted_incident_view(deleted: DeletedIncident) -> Rendered[PageMeta]:
     # In HTMX 4, the delete button sets `hx-swap="outerHTML swapEmpty:true"`
     # so the empty primary body removes the row while <hx-partial> updates apply.
     stats = await store.stats()
-    return htmx.Ok(
+    return Rendered(
         Fragment(
             "",
             Partial(
@@ -97,9 +89,41 @@ async def DELETE(
             ),
             Partial(stats_strip(stats), target="#incident-stats", swap="outerHTML"),
             Partial(
-                toast(f"Deleted incident {incident_id}", kind="info"),
+                toast(f"Deleted incident {deleted.key}", kind="info"),
                 target="#toast-container",
                 swap="beforeend",
             ),
-        )
+        ),
+        meta=PageMeta(title="Incidents", active_nav="incidents"),
     )
+
+
+@represent_html(_incident_detail_html_view)
+@represent_json
+@represent_markdown(incident_detail_markdown)
+async def GET(incident_id: str) -> OK[IncidentDetail] | NotFound:
+    detail = await store.get_incident(incident_id)
+    if detail is None:
+        return NotFound(f"Incident '{incident_id}' not found")
+    return OK(detail)
+
+
+@represent_html(_patched_incident_view)
+@represent_json
+async def PATCH(
+    incident_id: str,
+    form: PatchIncidentForm,
+) -> OK[Incident] | NotFound:
+    updated = await store.patch_incident(incident_id, form)
+    if updated is None:
+        return NotFound(f"Incident '{incident_id}' not found")
+    return OK(updated)
+
+
+@represent_html(_deleted_incident_view)
+@represent_json
+async def DELETE(incident_id: str) -> OK[DeletedIncident] | NotFound:
+    deleted = await store.delete_incident(incident_id)
+    if deleted is None:
+        return NotFound(f"Incident '{incident_id}' not found")
+    return OK(deleted)

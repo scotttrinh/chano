@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 from auth import session_cookie_header
+from models import LogoutResult
+from ui.components import logout_success_view
 
-from chano import Depends, Response
-from chano.status import SeeOther
-from chano_htmx import Htmx, HxHeaders, get_htmx
+from chano import represent_html, represent_json
+from chano.status import OK
 
 
-async def POST(hx: Htmx = Depends(get_htmx)) -> Response | SeeOther:
+@represent_html(logout_success_view)
+@represent_json
+async def POST() -> OK[LogoutResult]:
     cookie = session_cookie_header("", clear=True)
-    login_url = hx.url("/login")
-    if hx.request:
-        headers = HxHeaders().redirect(login_url)
-        headers["set-cookie"] = cookie
-        return Response(b"", status_code=200, headers=headers)
-    return SeeOther(login_url, headers={"set-cookie": cookie})
+    return OK(
+        LogoutResult(redirect_to="/login"),
+        headers={"set-cookie": cookie},
+    )

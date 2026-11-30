@@ -19,6 +19,7 @@ from models import (
     CreateIncidentForm,
     CreateServiceForm,
     CreateUpdateForm,
+    DeletedIncident,
     Incident,
     IncidentDetail,
     IncidentListPage,
@@ -449,14 +450,15 @@ class IncidentStore:
             session.commit()
             return inc
 
-    async def delete_incident(self, incident_id: str) -> bool:
+    async def delete_incident(self, incident_id: str) -> DeletedIncident | None:
         with self._session() as session:
             inc = session.get(Incident, incident_id)
             if inc is None:
-                return False
+                return None
+            deleted = DeletedIncident(id=inc.id, key=inc.key)
             session.delete(inc)
             session.commit()
-            return True
+            return deleted
 
     async def add_update(
         self, incident_id: str, form: CreateUpdateForm, *, author: str

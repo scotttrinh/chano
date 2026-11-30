@@ -1,13 +1,14 @@
 # ruff: noqa: E501
-"""Reusable htpy + DaisyUI v5 + HTMX + Hyperscript UI components.
+"""Reusable htpy + DaisyUI v5 + HTMX + Hyperscript UI components and views.
 
-Every function returns an ``htpy.Element`` (which implements ``__html__()``),
-so components compose naturally inside ``HtmxRenderer``, ``Fragment``, ``OOB``,
+Every component returns an ``htpy.Element`` (which implements ``__html__()``),
+so components compose naturally inside ``Rendered``, ``Fragment``, ``Partial``,
 and ``sse_fragment`` with automatic HTML escaping for all interpolated text.
 """
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import urlencode
 
 import htpy as h
@@ -17,7 +18,10 @@ from models import (
     IncidentListPage,
     IncidentStats,
     IncidentStatus,
+    LandingPage,
     LoginPage,
+    LoginResult,
+    LogoutResult,
     Service,
     ServiceCatalog,
     ServiceHealth,
@@ -25,6 +29,10 @@ from models import (
     StatusPage,
     TimelineUpdate,
 )
+
+from chano import Depends, Failure, Rendered, RequestValidationError
+from chano_htmx import Htmx, HxHeaders, get_htmx
+from ui.meta import PageMeta
 
 SEVERITY_LABELS: dict[Severity, tuple[str, str]] = {
     Severity.SEV1: ("SEV1", "badge-error"),
@@ -109,6 +117,25 @@ def error_alert(title: str, details: list[str] | None = None) -> h.Element:
             ),
         ]
     ]
+
+
+def render_error(failure: Failure[Any]) -> Rendered[PageMeta]:
+    """Explicit HTML error view passed to ``html_error_recover(render_error)``."""
+    if isinstance(failure, RequestValidationError):
+        details = [
+            f"{'.'.join(str(p) for p in item.get('loc', ()))}: "
+            f"{item.get('msg', 'Invalid value')}"
+            for item in failure.errors
+        ]
+        return Rendered(
+            error_alert("Please fix the following errors:", details),
+            meta=PageMeta(title="Validation Error"),
+        )
+    detail = getattr(failure.content, "detail", str(failure.content))
+    return Rendered(
+        error_alert(f"{failure.status} — {detail}"),
+        meta=PageMeta(title=f"Error {failure.status}"),
+    )
 
 
 def stats_strip(stats: IncidentStats) -> h.Element:
@@ -408,8 +435,8 @@ def incidents_page(page: IncidentListPage) -> h.Element:
             h.div[
                 h.h1(class_="text-2xl font-bold tracking-tight")["Incidents"],
                 h.p(class_="text-sm opacity-70")[
-                    "Live command queue. Dual-format endpoint — try "
-                    "Accept: application/json for raw Struct output."
+                    "Live command queue. Multi-representation endpoint — try "
+                    "Accept: application/json or Accept: text/markdown."
                 ],
             ],
             h.button(
@@ -779,9 +806,9 @@ def service_catalog_view(catalog: ServiceCatalog) -> h.Element:
     ]
 
 
-def status_page_view(status: StatusPage) -> h.Element:
+def status_page_view(status: StatusPage) -> Rendered[PageMeta]:
     label, _, alert_cls = HEALTH_LABELS[status.overall_health]
-    return h.div(class_="max-w-4xl mx-auto px-4 py-10 space-y-8")[
+    content = h.div(class_="max-w-4xl mx-auto px-4 py-10 space-y-8")[
         h.div(class_="flex flex-wrap items-center justify-between gap-4")[
             h.div[
                 h.a(href="/", class_="text-xl font-bold tracking-tight")[
@@ -797,10 +824,10 @@ def status_page_view(status: StatusPage) -> h.Element:
                     class_="btn btn-xs btn-ghost font-mono",
                     _=(
                         "on click call navigator.clipboard.writeText("
-                        "'curl -H \"Accept: application/json\" ' + window.location.href) "
-                        "then put 'Copied curl!' into me wait 1.5s then put 'Copy JSON curl' into me"
+                        "'curl ' + window.location.origin + '/status.json') "
+                        "then put 'Copied curl!' into me wait 1.5s then put 'Copy /status.json curl' into me"
                     ),
-                )["Copy JSON curl"],
+                )["Copy /status.json curl"],
                 h.a(href="/incidents", class_="btn btn-xs btn-primary")[
                     "Responder Console →"
                 ],
@@ -855,6 +882,61 @@ def status_page_view(status: StatusPage) -> h.Element:
             ],
         ],
     ]
+    return Rendered(content, meta=PageMeta(title="System Status"))
+
+
+def login_page_view(page: LoginPage) -> Rendered[PageMeta]:
+    return Rendered(login_view(page), meta=PageMeta(title="Sign in"))
+
+
+def login_success_view(
+    result: LoginResult,
+    hx: Htmx = Depends(get_htmx),
+) -> Rendered[PageMeta]:
+    target = hx.url(result.next_url)
+    if hx.request:
+        return Rendered(
+            "",
+            meta=PageMeta(title="Signed in"),
+            headers=HxHeaders().redirect(target),
+        )
+    content = h.div(class_="min-h-[80vh] flex items-center justify-center px-4")[
+        h.div(
+            class_="card bg-base-100 border border-base-300 shadow-md w-full max-w-md"
+        )[
+            h.div(class_="card-body space-y-3 text-center")[
+                h.h1(class_="text-xl font-bold")[f"Signed in as {result.user.name}"],
+                h.a(href=target, class_="btn btn-primary btn-sm")[
+                    "Continue to Console →"
+                ],
+            ]
+        ]
+    ]
+    return Rendered(content, meta=PageMeta(title="Signed in"))
+
+
+def logout_success_view(
+    result: LogoutResult,
+    hx: Htmx = Depends(get_htmx),
+) -> Rendered[PageMeta]:
+    login_url = hx.url(result.redirect_to)
+    if hx.request:
+        return Rendered(
+            "",
+            meta=PageMeta(title="Signed out"),
+            headers=HxHeaders().redirect(login_url),
+        )
+    content = h.div(class_="min-h-[80vh] flex items-center justify-center px-4")[
+        h.div(
+            class_="card bg-base-100 border border-base-300 shadow-md w-full max-w-md"
+        )[
+            h.div(class_="card-body space-y-3 text-center")[
+                h.h1(class_="text-xl font-bold")["Signed out"],
+                h.a(href=login_url, class_="btn btn-primary btn-sm")["Sign in again"],
+            ]
+        ]
+    ]
+    return Rendered(content, meta=PageMeta(title="Signed out"))
 
 
 def login_view(page: LoginPage) -> h.Element:
@@ -940,22 +1022,22 @@ def login_view(page: LoginPage) -> h.Element:
     ]
 
 
-def landing_view() -> h.Element:
+def landing_view(page: LandingPage) -> Rendered[PageMeta]:
     """Prerendered static landing page (``prerender = True`` in ``app/route.py``)."""
-    return h.div(class_="hero min-h-[80vh]")[
+    content = h.div(class_="hero min-h-[80vh]")[
         h.div(class_="hero-content text-center max-w-2xl")[
             h.div(class_="space-y-6")[
                 h.span(class_="badge badge-primary badge-outline font-mono")[
                     "Chano + chano-htmx + htpy + HTMX + Hyperscript + DaisyUI"
                 ],
-                h.h1(class_="text-5xl font-extrabold tracking-tight")[
-                    "Pulse Incident Command"
-                ],
+                h.h1(class_="text-5xl font-extrabold tracking-tight")[page.title],
                 h.p(class_="text-base opacity-80 leading-relaxed")[
-                    "A full-stack serverless hypermedia application stress-testing "
-                    "Chano's file-based routing, nested Boundary layouts, dual-format "
-                    "HTML/JSON negotiation, form-urlencoded Body decoding, OOB swaps, "
-                    "live SSE fragments, ISR, prerendering, Queues, and Schedules."
+                    "A full-stack serverless hypermedia application exercising "
+                    "Chano's file-based routing, declared HTML/JSON/Markdown "
+                    "representations, nested Boundary layouts with typed PageMeta, "
+                    "form-urlencoded Body decoding, HTMX 4 partials, live SSE "
+                    "fragments, ISR sibling routes, function bundling, Queues, "
+                    "and Schedules."
                 ],
                 h.div(class_="flex flex-wrap justify-center gap-3")[
                     h.a(href="/incidents", class_="btn btn-primary")[
@@ -969,3 +1051,4 @@ def landing_view() -> h.Element:
             ]
         ]
     ]
+    return Rendered(content, meta=PageMeta(title=page.title))

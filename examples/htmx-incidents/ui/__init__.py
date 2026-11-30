@@ -1,1 +1,1 @@
-"""UI package: htpy + DaisyUI components, nested layouts, and HtmxRenderer."""
+"""UI package: htpy + DaisyUI components, layouts, page metadata, and Markdown views."""

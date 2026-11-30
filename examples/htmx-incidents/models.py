@@ -5,7 +5,7 @@ tables backed by SQLite. Because ``SQLStruct`` subclasses ``msgspec.Struct``,
 the exact same model classes serve:
 - SQLite persistence via SQLAlchemy / ``sqlstruct.Session``
 - JSON serialization for ``Accept: application/json`` clients & OpenAPI
-- HTML fragment rendering via ``HtmxRenderer`` in ``ui/renderer.py``
+- HTML and Markdown views via ``@represent_html`` / ``@represent_markdown``
 """
 
 from __future__ import annotations
@@ -136,6 +136,24 @@ class ServiceCatalog(Struct, frozen=True):
 class LoginPage(Struct, frozen=True):
     next_url: str = "/incidents"
     error: str | None = None
+
+
+class LoginResult(Struct, frozen=True):
+    user: User
+    next_url: str = "/incidents"
+
+
+class LogoutResult(Struct, frozen=True):
+    redirect_to: str = "/login"
+
+
+class DeletedIncident(Struct, frozen=True):
+    id: str
+    key: str
+
+
+class LandingPage(Struct, frozen=True):
+    title: str = "Pulse Incident Command"
 
 
 # --- Form & JSON request payloads (decoded via Chano's content-type-aware Body) ---

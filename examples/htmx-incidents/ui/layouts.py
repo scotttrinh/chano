@@ -1,12 +1,15 @@
 # ruff: noqa: E501
 """Nested Boundary layouts for Pulse (HTMX 4 + Hyperscript + DaisyUI v5).
 
-- ``root_shell`` lives in ``app/boundary.py`` (outermost ``<html>`` document).
+- ``root_shell`` lives in ``app/boundary.py`` (outermost ``<html>`` document)
+  and reads optional ``PageMeta`` for ``<title>``.
 - ``console_shell`` lives in ``app/(console)/boundary.py`` with
-  ``target="#console-shell"`` so partial swaps targeting ``#console-main`` pass
-  through unwrapped, swaps targeting ``#console-shell`` wrap only in
-  ``console_shell``, and direct navigation / ``HX-Boosted`` requests wrap all
-  the way out to ``root_shell``.
+  ``slot="#console-main"`` and ``on_slot=console_updates``:
+  - Direct navigations and ``HX-Boosted`` requests wrap in ``console_shell``
+    and ``root_shell``.
+  - Partial HTMX swaps targeting ``#console-main`` skip both layouts and append
+    ``console_updates`` (``<title>`` + ``#console-nav`` ``Partial`` update).
+  - Other partial HTMX swaps pass through bare without layouts or ``on_slot``.
 """
 
 from __future__ import annotations
@@ -19,12 +22,22 @@ from markupsafe import Markup
 from store import store
 
 from chano import Request, static_url
+from chano_htmx import Fragment, Partial
 from ui.components import open_incident_badge
+from ui.meta import PageMeta
 
 _PUBLIC_DIR = Path(__file__).resolve().parent.parent / "public"
 
 
-def root_shell(body: str, request: Request) -> str:
+def _document_title(meta: PageMeta | None) -> str:
+    if meta is None or not meta.title:
+        return "Pulse — Serverless Incident Command"
+    if "Pulse" in meta.title:
+        return meta.title
+    return f"{meta.title} — Pulse"
+
+
+def root_shell(body: str, request: Request, meta: PageMeta | None = None) -> str:
     """Outermost HTML5 document layout."""
     css_href = static_url(
         "/app.css", base_path=request.base_path, public_dir=_PUBLIC_DIR
@@ -40,7 +53,7 @@ def root_shell(body: str, request: Request) -> str:
         h.head[
             h.meta(charset="utf-8"),
             h.meta(name="viewport", content="width=device-width, initial-scale=1"),
-            h.title["Pulse — Serverless Incident Command"],
+            h.title[_document_title(meta)],
             h.link(rel="stylesheet", href=css_href),
             # HTMX 4.0.2 core + hx-sse extension + Hyperscript
             h.script(
@@ -58,7 +71,7 @@ def root_shell(body: str, request: Request) -> str:
         ],
         h.body(class_="min-h-screen bg-base-200 text-base-content antialiased")[
             Markup(body),
-            # Global OOB toast target (populated via Fragment(..., OOB(toast(...), target="#toast-container")))
+            # Global toast target (populated via Fragment(..., Partial(toast(...), target="#toast-container", swap="beforeend")))
             h.div(
                 id="toast-container",
                 class_="toast toast-end toast-bottom z-50",
@@ -66,7 +79,7 @@ def root_shell(body: str, request: Request) -> str:
             ),
         ],
     ]
-    return f"<!doctype html>\n{doc}"
+    return str(doc)
 
 
 def _command_palette_modal() -> h.Element:
@@ -131,14 +144,13 @@ def _command_palette_modal() -> h.Element:
     ]
 
 
-async def console_shell(body: str, request: Request) -> str:
-    """Inner authenticated console layout (DaisyUI drawer + navbar + Cmd+K)."""
-    stats = await store.stats()
-    user = verify_session(request.cookies.get(SESSION_COOKIE))
-    current_path = request.path
+def _console_nav(active_nav: str, open_count: int) -> h.Element:
+    """Sidebar navigation menu rendered in ``console_shell`` and ``on_slot``."""
 
-    def _nav_link(href: str, label: str, extra: h.Element | None = None) -> h.Element:
-        active = current_path.startswith(href)
+    def _nav_link(
+        key: str, href: str, label: str, extra: h.Element | None = None
+    ) -> h.Element:
+        active = active_nav == key
         cls = "active font-semibold" if active else ""
         return h.li[
             h.a(
@@ -150,6 +162,40 @@ async def console_shell(body: str, request: Request) -> str:
                 _="on click set #console-drawer.checked to false",
             )[h.span[label], extra]
         ]
+
+    return h.ul(id="console-nav", class_="menu menu-sm gap-1 p-0")[
+        h.li(class_="menu-title")["Operations"],
+        _nav_link(
+            "incidents",
+            "/incidents",
+            "Incidents",
+            open_incident_badge(open_count),
+        ),
+        _nav_link("services", "/services", "Services"),
+        h.li(class_="menu-title mt-4")["External"],
+        h.li[h.a(href="/status")["Public Status (ISR) ↗"]],
+        h.li[h.a(href="/status.json")["Status JSON (ISR) ↗"]],
+        h.li[h.a(href="/docs")["OpenAPI Spec ↗"]],
+    ]
+
+
+async def console_updates(meta: PageMeta) -> Fragment:
+    """Out-of-band updates emitted when ``#console-main`` is swapped via HTMX."""
+    stats = await store.stats()
+    return Fragment(
+        h.title[_document_title(meta)],
+        Partial(
+            _console_nav(meta.active_nav, stats.open_count),
+            target="#console-nav",
+            swap="outerHTML",
+        ),
+    )
+
+
+async def console_shell(body: str, meta: PageMeta, request: Request) -> str:
+    """Inner authenticated console layout (DaisyUI drawer + navbar + Cmd+K)."""
+    stats = await store.stats()
+    user = verify_session(request.cookies.get(SESSION_COOKIE))
 
     shell = h.div(id="console-shell", class_="drawer lg:drawer-open min-h-screen")[
         h.input(id="console-drawer", type="checkbox", class_="drawer-toggle"),
@@ -203,7 +249,7 @@ async def console_shell(body: str, request: Request) -> str:
                     )["Sign out"],
                 ],
             ],
-            # Inner swap pane (partial swaps targeting #console-main pass through console_shell)
+            # Inner slot pane (partial swaps targeting #console-main trigger on_slot=console_updates)
             h.main(id="console-main", class_="p-6 max-w-6xl mx-auto w-full flex-1")[
                 Markup(body)
             ],
@@ -227,18 +273,7 @@ async def console_shell(body: str, request: Request) -> str:
                         "Pulse",
                         h.span(class_="badge badge-xs badge-ghost font-mono")["htmx 4"],
                     ],
-                    h.ul(class_="menu menu-sm gap-1 p-0")[
-                        h.li(class_="menu-title")["Operations"],
-                        _nav_link(
-                            "/incidents",
-                            "Incidents",
-                            open_incident_badge(stats.open_count),
-                        ),
-                        _nav_link("/services", "Services"),
-                        h.li(class_="menu-title mt-4")["External"],
-                        h.li[h.a(href="/status")["Public Status (ISR) ↗"]],
-                        h.li[h.a(href="/docs")["OpenAPI Spec ↗"]],
-                    ],
+                    _console_nav(meta.active_nav, stats.open_count),
                 ],
                 h.div(class_="text-xs opacity-50 px-2 font-mono")["Chano · chano-htmx"],
             ],

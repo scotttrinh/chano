@@ -1,8 +1,9 @@
 """Update service health status (``PATCH /services/[service_id]``).
 
-Schedules on-demand ISR revalidation for ``/status`` in ``chano.after()`` using
-the shared ``x-prerender-revalidate`` bypass token so public status readers see
-the new health immediately rather than waiting for the 60s TTL.
+Schedules on-demand ISR revalidation for ``/status`` and ``/status.json`` in
+``chano.after()`` using the shared ``x-prerender-revalidate`` bypass token so
+public status readers see the new health immediately rather than waiting for
+the 60s TTL.
 """
 
 from __future__ import annotations
@@ -13,48 +14,35 @@ import os
 from models import PatchServiceForm, Service
 from store import store
 from ui.components import service_card, toast
+from ui.meta import PageMeta
 
-import chano_htmx as htmx
-from chano import Depends, after
+from chano import Rendered, after, represent_html, represent_json
 from chano.status import OK, NotFound
-from chano_htmx import Fragment, Htmx, HxHeaders, Partial, get_htmx
+from chano_htmx import Fragment, HxHeaders, Partial
 
 log = logging.getLogger("pulse.services")
 
 
 async def _revalidate_status_page() -> None:
-    """Trigger Vercel on-demand ISR revalidation for ``/status``."""
+    """Trigger Vercel on-demand ISR revalidation for ``/status`` and JSON sibling."""
     base_url = os.environ.get("VERCEL_URL")
     token = os.environ.get("PULSE_ISR_BYPASS_TOKEN", "dev-pulse-bypass-token")
     if not base_url:
         log.info("Skipping ISR revalidation in local dev (VERCEL_URL unset)")
         return
-    # In production, issue HEAD/GET https://{base_url}/status with
-    # {"x-prerender-revalidate": token}.
+    # In production, issue HEAD/GET https://{base_url}/status and /status.json
+    # with {"x-prerender-revalidate": token}.
     log.info(
-        "Triggered ISR revalidation for https://%s/status (token=%s...)",
+        "Triggered ISR revalidation for https://%s/status & /status.json (token=%s...)",
         base_url,
         token[:4],
     )
 
 
-async def PATCH(
-    service_id: str,
-    form: PatchServiceForm,
-    hx: Htmx = Depends(get_htmx),
-) -> OK[Service] | htmx.Ok[Fragment] | NotFound:
-    updated = await store.set_service_health(service_id, form.health)
-    if updated is None:
-        return NotFound(f"Service '{service_id}' not found")
-
-    after(_revalidate_status_page)
-
-    if not hx.request:
-        return OK(updated)
-
+async def _patched_service_view(updated: Service) -> Rendered[PageMeta]:
     catalog = await store.list_services()
-    open_count = catalog.open_incidents_by_service.get(service_id, 0)
-    return htmx.Ok(
+    open_count = catalog.open_incidents_by_service.get(updated.id, 0)
+    return Rendered(
         Fragment(
             service_card(updated, open_count),
             Partial(
@@ -66,8 +54,23 @@ async def PATCH(
                 swap="beforeend",
             ),
         ),
+        meta=PageMeta(title="Services", active_nav="services"),
         headers=HxHeaders().trigger(
             "service-health-changed",
             {"service_id": updated.id, "health": updated.health},
         ),
     )
+
+
+@represent_html(_patched_service_view)
+@represent_json
+async def PATCH(
+    service_id: str,
+    form: PatchServiceForm,
+) -> OK[Service] | NotFound:
+    updated = await store.set_service_health(service_id, form.health)
+    if updated is None:
+        return NotFound(f"Service '{service_id}' not found")
+
+    after(_revalidate_status_page)
+    return OK(updated)
