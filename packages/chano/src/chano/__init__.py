@@ -1,6 +1,7 @@
 from chano.app import Boundary, CallNext, Chano, Guard, Recover, Wrap, after
 from chano.config import AssetConfig, ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
+from chano.layouts import Layout, LayoutMatch
 from chano.openapi import openapi
 from chano.params import Body, BodyDecoder, Cookie, Depends, Header, Query, lazy
 from chano.queues import create_queue_app, invoke_queue
@@ -59,6 +60,8 @@ __all__ = [
     "HTTPBearer",
     "Header",
     "JSONResponse",
+    "Layout",
+    "LayoutMatch",
     "NotAcceptable",
     "Outcome",
     "PlainTextResponse",

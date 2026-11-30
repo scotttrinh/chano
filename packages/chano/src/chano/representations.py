@@ -428,23 +428,22 @@ def merge_vary(response: Response, *header_names: str) -> None:
         response.headers["vary"] = ", ".join(tokens)
 
 
-def render_view_result(
+def extract_view_result(
     result: Any,
     *,
-    status_code: int,
     headers: dict[str, str],
-    appended_headers: list[tuple[str, str]],
-    media_type: str,
     view_name: str,
-) -> Response:
-    """Convert a view result (``str | SupportsHtml | Rendered``) to ``Response``."""
+) -> tuple[str, Any, dict[str, str]]:
+    """Extract ``(body_text, meta, merged_headers)`` from a view result."""
     merged = {
         key.lower(): value
         for key, value in headers.items()
         if key.lower() not in ("content-type", "content-length")
     }
+    meta: Any = None
     if isinstance(result, Rendered):
         content = result.content
+        meta = result.meta
         for key, value in result.headers.items():
             lower_key = key.lower()
             if lower_key in ("content-type", "content-length"):
@@ -482,6 +481,22 @@ def render_view_result(
                 "SupportsHtml, or Rendered"
             )
 
+    return body, meta, merged
+
+
+def render_view_result(
+    result: Any,
+    *,
+    status_code: int,
+    headers: dict[str, str],
+    appended_headers: list[tuple[str, str]],
+    media_type: str,
+    view_name: str,
+) -> Response:
+    """Convert a view result (``str | SupportsHtml | Rendered``) to ``Response``."""
+    body, meta, merged = extract_view_result(
+        result, headers=headers, view_name=view_name
+    )
     response = Response(
         body,
         status_code=status_code,
@@ -489,6 +504,8 @@ def render_view_result(
         media_type=media_type,
     )
     response._appended_headers = appended_headers
+    response._rendered_body = body
+    response._rendered_meta = meta
     return response
 
 

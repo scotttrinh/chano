@@ -18,13 +18,26 @@ from typing import Any, Literal, Union, get_args, get_origin
 
 from chano._primitives import handle_noop_lifespan
 from chano.config import WorkflowConfig, normalize_base_path
+from chano.layouts import (
+    BoundLayout,
+    Layout,
+    apply_layouts,
+    apply_layouts_to_response,
+    bind_layout,
+)
 from chano.openapi import openapi_info, openapi_schema, swagger_html
-from chano.params import BodyDecoder, Endpoint, _is_async, build_body_decoders
+from chano.params import (
+    BodyDecoder,
+    Endpoint,
+    _is_async,
+    _ShortCircuit,
+    build_body_decoders,
+)
 from chano.representations import (
     BoundRepresentation,
     declared_representations,
+    extract_view_result,
     merge_vary,
-    render_view_result,
     select_representation,
 )
 from chano.requests import Receive, Request, Scope, Send
@@ -55,17 +68,19 @@ _AFTER_BACKENDS = ("local", "wait_until")
 
 @dataclass(frozen=True)
 class Boundary:
-    """Folder-scoped guards, error recovery, HTTP wrappers, and cross-origin policy."""
+    """Folder-scoped guards, recover hooks, wrappers, layouts, and cross-origin."""
 
     guards: Sequence[Guard] = ()
     recover: Sequence[Recover] = ()
     wrap: Sequence[Wrap] = ()
+    layouts: Sequence[Layout] = ()
     cross_origin: CrossOrigin | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "guards", tuple(self.guards))
         object.__setattr__(self, "recover", tuple(self.recover))
         object.__setattr__(self, "wrap", tuple(self.wrap))
+        object.__setattr__(self, "layouts", tuple(self.layouts))
 
 
 class _AfterState:
@@ -245,8 +260,13 @@ def _effective_cross_origin(
 
 async def _run_recover(
     candidates: Sequence[Recover], request: Request, exc: Exception
-) -> Response:
-    """Run matching recover functions (nearest folder first, list order)."""
+) -> tuple[Response, bool]:
+    """Run matching recover functions (nearest folder first, list order).
+
+    Returns ``(response, from_recover)`` where ``from_recover`` is ``True``
+    when a recover hook produced the response and ``False`` when it fell back
+    to ``error_response``.
+    """
     for fn in candidates:
         if not _matches_recover(exc, _recover_annotation(fn)):
             continue
@@ -270,10 +290,10 @@ async def _run_recover(
                         f"recover {fn.__module__}.{name} "
                         f"returned {response!r}, not a Response"
                     ) from None
-                return response
+                return response, True
         except Exception as raised:
             exc = raised
-    return error_response(exc)
+    return error_response(exc), False
 
 
 def _wrap(wrapper: Wrap, call_next: CallNext) -> CallNext:
@@ -335,6 +355,8 @@ class Chano:
         """``(path, method)`` pairs served but left out of the OpenAPI schema."""
         self.boundaries: dict[str, tuple[Boundary, ...]] = {}
         """Each path's ancestor boundaries, root to leaf."""
+        self._layouts: dict[str, tuple[BoundLayout, ...]] = {}
+        """Each path's compiled layouts, root to leaf."""
         self._mounted_apps: dict[str, ASGIApp] = {}
         """Internal ASGI sub-apps mounted by exact path (excluded from OpenAPI)."""
         self.queues: tuple[Any, ...] = ()
@@ -427,6 +449,9 @@ class Chano:
             endpoints = {}
             self.routes.append((path, _compile_path(path), endpoints))
             self.boundaries[path] = chain
+            self._layouts[path] = tuple(
+                bind_layout(layout, path_params) for b in chain for layout in b.layouts
+            )
         elif self.boundaries[path] != chain:
             raise ValueError(f"conflicting boundaries for route {path!r}")
         for method in map(str.upper, methods):
@@ -502,9 +527,11 @@ class Chano:
             if match := pattern.fullmatch(request.path):
                 request.path_params = match.groupdict()
                 boundaries = self.boundaries.get(path, ())
+                layouts = self._layouts.get(path, ())
                 call = self._endpoint_call(
                     endpoints,
                     _recover_candidates(boundaries),
+                    layouts,
                     self.body_decoders,
                     _effective_cross_origin(boundaries, self.cross_origin),
                 )
@@ -524,9 +551,69 @@ class Chano:
         return None
 
     @staticmethod
+    async def _render_view_and_layouts(
+        payload: Any,
+        *,
+        selected: BoundRepresentation,
+        layouts: Sequence[BoundLayout],
+        status_code: int,
+        headers: dict[str, str],
+        appended_headers: list[tuple[str, str]],
+        request: Request,
+        cache: dict[Any, Any],
+        body_decoders: Mapping[str, BodyDecoder],
+    ) -> Response:
+        assert selected.view_endpoint is not None
+        view_out = await selected.view_endpoint.call_with(
+            payload,
+            request=request,
+            cache=cache,
+            body_decoders=body_decoders,
+        )
+        if isinstance(view_out, Failure):
+            raise view_out
+        if isinstance(view_out, Response):
+            return view_out
+        view_fn = selected.view_endpoint.func
+        view_name = (
+            f"{view_fn.__module__}.{getattr(view_fn, '__qualname__', repr(view_fn))}"
+        )
+        body_text, meta, merged_headers = extract_view_result(
+            view_out, headers=headers, view_name=view_name
+        )
+        # 8. Layouts for that media type
+        vary_headers: tuple[str, ...] = ()
+        if layouts:
+            try:
+                body_text, vary_headers = await apply_layouts(
+                    body_text,
+                    meta=meta,
+                    media_type=selected.media_type,
+                    layouts=layouts,
+                    request=request,
+                    cache=cache,
+                    body_decoders=body_decoders,
+                )
+            except _ShortCircuit as stop:
+                if isinstance(stop.response, Failure):
+                    raise stop.response from None
+                return stop.response
+        response = Response(
+            body_text,
+            status_code=status_code,
+            headers=merged_headers,
+            media_type=selected.media_type,
+        )
+        response._appended_headers = appended_headers
+        if vary_headers:
+            merge_vary(response, *vary_headers)
+        return response
+
+    @staticmethod
     def _endpoint_call(
         endpoints: dict[str, Endpoint],
         recover: Sequence[Recover],
+        layouts: Sequence[BoundLayout],
         body_decoders: Mapping[str, BodyDecoder],
         cross_origin: CrossOrigin,
     ) -> CallNext:
@@ -536,17 +623,27 @@ class Chano:
             # 1. Method check (405)
             if endpoint is None:
                 headers = {"allow": ", ".join(sorted(endpoints))}
-                return await _run_recover(
+                response, from_recover = await _run_recover(
                     recover,
                     request,
                     MethodNotAllowed("Method Not Allowed", headers=headers),
                 )
+                if from_recover and layouts:
+                    response = await apply_layouts_to_response(
+                        response,
+                        layouts,
+                        request=request,
+                        cache={},
+                        body_decoders=body_decoders,
+                    )
+                return response
             # 2. Cross-origin check (403)
             if (failure := cross_origin.check(request)) is not None:
                 if len(endpoint.representations) > 1:
                     merge_vary(failure, "Accept")
                 return failure
             selected: BoundRepresentation | None = None
+            cache: dict[Any, Any] = {}
             try:
                 # 3. Representation selection before guards, decoding, and handler (406)
                 if endpoint.representations:
@@ -561,13 +658,12 @@ class Chano:
                         return response
                     request.representation = selected.selected
                 # 4-6. Guards, decoding, and handler (shared Depends cache)
-                cache: dict[Any, Any] = {}
                 result = await endpoint.call(
                     request, cache=cache, body_decoders=body_decoders
                 )
                 if isinstance(result, Failure):
                     raise result
-                # 7. View for the selected representation
+                # 7-8. View for the selected representation + layouts
                 if isinstance(result, Outcome):
                     bodyless = (
                         _is_bodyless_status(result.status_code)
@@ -576,64 +672,46 @@ class Chano:
                     if bodyless or selected is None or selected.view_endpoint is None:
                         response: Response = result
                     else:
-                        view_out = await selected.view_endpoint.call_with(
+                        headers = dict(result.headers)
+                        headers.pop("content-type", None)
+                        headers.pop("content-length", None)
+                        response = await Chano._render_view_and_layouts(
                             result.content,
+                            selected=selected,
+                            layouts=layouts,
+                            status_code=result.status_code,
+                            headers=headers,
+                            appended_headers=list(result._appended_headers),
                             request=request,
                             cache=cache,
                             body_decoders=body_decoders,
                         )
-                        if isinstance(view_out, Failure):
-                            raise view_out
-                        if isinstance(view_out, Response):
-                            response = view_out
-                        else:
-                            headers = dict(result.headers)
-                            headers.pop("content-type", None)
-                            headers.pop("content-length", None)
-                            view_fn = selected.view_endpoint.func
-                            view_name = (
-                                f"{view_fn.__module__}."
-                                f"{getattr(view_fn, '__qualname__', repr(view_fn))}"
-                            )
-                            response = render_view_result(
-                                view_out,
-                                status_code=result.status_code,
-                                headers=headers,
-                                appended_headers=list(result._appended_headers),
-                                media_type=selected.media_type,
-                                view_name=view_name,
-                            )
                 elif isinstance(result, Response):
                     response = result
                 elif selected is not None and selected.view_endpoint is not None:
-                    view_out = await selected.view_endpoint.call_with(
+                    response = await Chano._render_view_and_layouts(
                         result,
+                        selected=selected,
+                        layouts=layouts,
+                        status_code=200,
+                        headers={},
+                        appended_headers=[],
                         request=request,
                         cache=cache,
                         body_decoders=body_decoders,
                     )
-                    if isinstance(view_out, Failure):
-                        raise view_out
-                    if isinstance(view_out, Response):
-                        response = view_out
-                    else:
-                        view_fn = selected.view_endpoint.func
-                        view_name = (
-                            f"{view_fn.__module__}."
-                            f"{getattr(view_fn, '__qualname__', repr(view_fn))}"
-                        )
-                        response = render_view_result(
-                            view_out,
-                            status_code=200,
-                            headers={},
-                            appended_headers=[],
-                            media_type=selected.media_type,
-                            view_name=view_name,
-                        )
                 else:
                     response = JSONResponse(result)
             except Exception as exc:
-                response = await _run_recover(recover, request, exc)
+                response, from_recover = await _run_recover(recover, request, exc)
+                if from_recover and layouts:
+                    response = await apply_layouts_to_response(
+                        response,
+                        layouts,
+                        request=request,
+                        cache=cache,
+                        body_decoders=body_decoders,
+                    )
             if endpoint is not None and len(endpoint.representations) > 1:
                 merge_vary(response, "Accept")
             return response

@@ -7,6 +7,7 @@ High-level architecture, domain rules, design decisions, and test specifications
 - [[routing]] — File-system routing, specificity ordering, and ASGI request handling
 - [[responses]] — Buffered, streaming and server-sent event responses
 - [[representations]] — Declared route representations, typed views, and pre-handler Accept selection
+- [[layouts]] — Nested layouts, slot updates, `Vary` merging, and view-to-layout metadata checks
 - [[params]] — Signature-driven parameter resolution, validation, and dependencies
 - [[vercel-primitives]] — Vercel Queues, Schedules, and Workflows integration
 - [[build]] — Vercel Build Output API v3 bundling and static OpenAPI generation

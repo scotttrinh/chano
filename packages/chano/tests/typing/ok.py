@@ -11,6 +11,8 @@ from chano import (
     Depends,
     ErrorDetail,
     HTTPBearer,
+    Layout,
+    LayoutMatch,
     Rendered,
     Representation,
     Request,
@@ -426,3 +428,33 @@ def inspect_request_representation(request: Request) -> tuple[str, str] | None:
     if request.representation is None:
         return None
     return (request.representation.media_type, request.representation.name)
+
+
+# Layouts
+def shell_layout(content: str, meta: PageMeta, request: Request) -> HtmlNode:
+    return HtmlNode(f"<title>{meta.title}</title><main>{content}</main>")
+
+
+async def shell_on_slot(
+    meta: PageMeta, req_meta: RequestMeta = Depends(get_meta)
+) -> str:
+    return f"<title>{meta.title} ({req_meta.host})</title>"
+
+
+def shell_matcher(request: Request) -> LayoutMatch:
+    if request.headers.get("x-mode") == "slot":
+        return LayoutMatch.SLOT
+    return LayoutMatch.FULL
+
+
+valid_layout_boundary = Boundary(
+    layouts=(
+        Layout(
+            shell_layout,
+            media_type="text/html",
+            match=shell_matcher,
+            on_slot=shell_on_slot,
+            vary=("X-Mode",),
+        ),
+    )
+)

@@ -70,6 +70,8 @@ class Response:
     """
 
     media_type: str | None = None
+    _rendered_body: str | None = None
+    _rendered_meta: Any = None
 
     def __init__(
         self,
@@ -81,6 +83,8 @@ class Response:
         self.status_code = status_code
         self.body = self.render(content)
         self._init_headers(headers, media_type)
+        if isinstance(content, str) and type(self).render is Response.render:
+            self._rendered_body = content
         self.headers["content-length"] = str(len(self.body))
 
     def _init_headers(
@@ -88,6 +92,8 @@ class Response:
     ) -> None:
         self.headers = _header_dict(headers, media_type or self.media_type)
         self._appended_headers: list[tuple[str, str]] = []
+        self._rendered_body: str | None = None
+        self._rendered_meta: Any = None
 
     def _append_header(self, key: str, value: str) -> None:
         """Send another ``key`` header, keeping any already set."""

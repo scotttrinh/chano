@@ -33,6 +33,7 @@ from typing import Any
 from chano._primitives import load_module
 from chano.app import AfterBackend, Boundary, Chano
 from chano.config import normalize_base_path, project_base_path, project_config
+from chano.layouts import check_boundary_error_views, check_route_layouts
 from chano.params import BodyDecoder
 from chano.queues import (
     QueueNotFoundError,
@@ -167,11 +168,23 @@ def load_segment_boundaries(modules: Sequence[ModuleType]) -> tuple[Boundary, ..
 
 def _add_route(app: Chano, route: Route) -> None:
     boundaries = load_segment_boundaries(route.load_segments(BOUNDARY_FILE))
+    check_boundary_error_views(
+        boundaries=boundaries,
+        route_path=route.url_path,
+        route_file=route.file,
+    )
     module = route.load()
     for method in HTTP_METHODS:
         handler = getattr(module, method, None)
         if callable(handler):
             check_route_representations(handler, route_file=route.file, method=method)
+            check_route_layouts(
+                handler,
+                boundaries=boundaries,
+                route_path=route.url_path,
+                route_file=route.file,
+                method=method,
+            )
             app.add_route(
                 route.url_path,
                 handler,

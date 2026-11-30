@@ -1263,3 +1263,55 @@ Verify method check (`405`) runs before cross-origin (`403`), and cross-origin (
 ### Pre-selection 403 bypasses recover
 
 Verify a cross-origin `403` is returned directly without invoking `Boundary.recover` hooks that handle `Forbidden`.
+
+## Layouts
+
+Tests for [[packages/chano/src/chano/layouts.py#Layout]], [[packages/chano/src/chano/layouts.py#LayoutMatch]], `Boundary(layouts=...)`, `on_slot`, `Rendered[M]` metadata, and load-time validation ([[layouts]]).
+
+### Match matrix across three nested layouts
+
+Verify three nested layouts apply innermost-first when all return `FULL`, apply only inner layouts on `SLOT` (root, middle, leaf), and apply none when all return `PARTIAL`.
+
+### Mixed FULL/PARTIAL and multiple SLOTs
+
+Verify a mix of `FULL` and `PARTIAL` with no `SLOT` applies no layouts, and multiple `SLOT` matches select only the innermost `SLOT` layout and its `on_slot`.
+
+### Media type filtering
+
+Verify layouts only apply to responses matching their `media_type` (`text/html` vs `text/markdown`) and leave JSON untouched.
+
+### Sync/async, SupportsHtml, Request, and shared Depends
+
+Verify sync and async layouts returning `str` or `SupportsHtml` resolve `Request` and `Depends` sharing the per-request dependency cache with handlers and views.
+
+### Vary headers for custom match
+
+Verify default `match` leaves `Vary` untouched while non-default `match` merges `Layout.vary` across `FULL`, `SLOT`, and `PARTIAL` without leaking to JSON responses.
+
+### Preserves status, headers, cookies and skips non-views
+
+Verify layout wrapping preserves outcome status, headers, `Rendered.headers`, and cookies while never wrapping JSON, bodyless outcomes, or raw `Response` returns.
+
+### on_slot runs for innermost SLOT with metadata and Depends
+
+Verify `on_slot` runs only for the innermost `SLOT` layout, appends its output after inner-wrapped content, and resolves `Request`, `Depends`, and `Rendered.meta`.
+
+### Required and optional Rendered metadata
+
+Verify required metadata parameters receive `Rendered.meta` and optional parameters receive compatible metadata or fall back to their default for bare, empty, or mismatched views.
+
+### Load-time metadata check for views
+
+Verify [[packages/chano/src/chano/layouts.py#check_route_layouts]] accepts `Rendered[PageMeta]` views (and unrelated media types) and rejects bare, unannotated, `Rendered[None]`, union, and mismatched views naming route, view, and layout.
+
+### Load-time metadata check covers on_slot and error views
+
+Verify load-time validation enforces metadata required by `on_slot` and checks error views attached to `Boundary.recover` hooks via `__chano_error_view__`.
+
+### Recover responses follow layout rules
+
+Verify string-backed HTML responses from `Boundary.recover` (`render_view_result` and `HTMLResponse`) apply layouts, `on_slot`, and `Vary`, while bytes-backed `Response` and JSON recover responses are never re-decoded or wrapped.
+
+### Filesystem boundaries collect layouts root to leaf
+
+Verify `create_app` and `create_route_app` collect `Boundary(layouts=...)` root to leaf across nested folders and `(group)` directories without leaking to siblings.
