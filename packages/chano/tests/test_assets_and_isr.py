@@ -407,30 +407,6 @@ def test_asset_builds_run_once_before_prerendering(
     assert count_file.read_text() == "1"
 
 
-def test_revalidate_with_boundary_negotiate_emits_warning(
-    tmp_path: Path, isolated_project_imports: None
-):
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "isr-warn"\nversion = "0.1.0"\n'
-    )
-    app_dir = tmp_path / "app"
-    app_dir.mkdir()
-    (app_dir / "boundary.py").write_text(
-        "from chano import Boundary\n"
-        "def _neg(request, result):\n"
-        "    return None\n"
-        "boundary = Boundary(negotiate=(_neg,))\n"
-    )
-    (app_dir / "route.py").write_text(
-        "revalidate = 60\n"
-        "async def GET() -> dict[str, str]:\n"
-        "    return {'ok': 'yes'}\n"
-    )
-
-    with pytest.warns(UserWarning, match="revalidate.*negotiate"):
-        plan_build(tmp_path, platform=None)
-
-
 def test_dev_terminates_watcher_process_group(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

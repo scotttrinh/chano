@@ -1,25 +1,14 @@
-"""Content negotiation and HTML error recovery for Chano HTMX."""
+"""HTML error recovery for Chano HTMX."""
 
 from __future__ import annotations
 
-import inspect
-from collections.abc import Awaitable, Callable
 from typing import Any
 
-from chano.app import Negotiate, Recover
+from chano.app import Recover
 from chano.exceptions import RequestValidationError
 from chano.requests import Request
-from chano.responses import (
-    ErrorDetail,
-    Failure,
-    HTMLResponse,
-    JSONResponse,
-    Outcome,
-    Response,
-)
-from chano.status import NotAcceptable
+from chano.responses import ErrorDetail, Failure, Response
 from chano_htmx.renderer import HtmxRenderer
-from chano_htmx.responses import HTMLOutcome
 
 
 def _accept_score(accept: str, media_type: str) -> tuple[int, float]:
@@ -60,13 +49,6 @@ def _accept_score(accept: str, media_type: str) -> tuple[int, float]:
 
 
 _BASE_VARY_HEADERS = ("HX-Request", "Accept")
-_LAYOUT_NEGOTIATE_VARY_HEADERS = (
-    "HX-Request",
-    "HX-Request-Type",
-    "HX-Boosted",
-    "HX-History-Restore-Request",
-    "Accept",
-)
 
 
 def _prefers_html(accept: str | None) -> bool:
@@ -95,119 +77,6 @@ def _merge_vary(
             lower_tokens.add(header.lower())
     headers["vary"] = ", ".join(tokens)
     return headers
-
-
-def _is_bodyless_outcome(outcome: Outcome[Any]) -> bool:
-    status = outcome.status_code
-    return 100 <= status < 200 or status in (204, 303, 304)
-
-
-def negotiate(
-    renderer: HtmxRenderer,
-    *,
-    layout: Callable[[str, Request], str | Awaitable[str]] | None = None,
-) -> Negotiate:
-    """Create a Chano ``Negotiate`` hook for HTMX, HTML, and JSON responses.
-
-    Adds ``Vary`` headers for the request headers inspected during negotiation.
-    Note: avoid combining ``Boundary.negotiate`` with URL-keyed Vercel ISR
-    (``revalidate``) unless ``allowHeader`` is configured, as ISR caches by URL
-    by default.
-    """
-    vary_headers = (
-        _LAYOUT_NEGOTIATE_VARY_HEADERS if layout is not None else _BASE_VARY_HEADERS
-    )
-
-    async def _negotiate(request: Request, result: Any) -> Response | None:
-        if isinstance(result, HTMLOutcome):
-            return None
-        if isinstance(result, Outcome):
-            if _is_bodyless_outcome(result) or result.content is None:
-                return None
-            value = result.content
-            status_code = result.status_code
-            headers = dict(result.headers)
-            headers.pop("content-type", None)
-            headers.pop("content-length", None)
-            appended_headers = list(result._appended_headers)
-        elif isinstance(result, Response):
-            return None
-        else:
-            value = result
-            status_code = 200
-            headers = {}
-            appended_headers = []
-
-        _merge_vary(headers, vary_headers)
-        req_headers = request.headers
-        hx_request = req_headers.get("hx-request") == "true"
-        hx_request_type = req_headers.get("hx-request-type")
-        hx_boosted = req_headers.get("hx-boosted") == "true"
-        hx_history_restore = req_headers.get("hx-history-restore-request") == "true"
-
-        if hx_request:
-            use_layout = hx_request_type == "full" or (
-                hx_request_type is None and (hx_boosted or hx_history_restore)
-            )
-            return await _render_html_response(
-                renderer,
-                value,
-                request,
-                status_code=status_code,
-                headers=headers,
-                appended_headers=appended_headers,
-                layout=layout if use_layout else None,
-            )
-
-        accept = req_headers.get("accept")
-        if not accept or not accept.strip():
-            response = JSONResponse(value, status_code=status_code, headers=headers)
-            response._appended_headers = appended_headers
-            return response
-
-        html_spec, html_q = _accept_score(accept, "text/html")
-        _json_spec, json_q = _accept_score(accept, "application/json")
-
-        if html_spec >= 2 and html_q > 0.0 and html_q >= json_q:
-            return await _render_html_response(
-                renderer,
-                value,
-                request,
-                status_code=status_code,
-                headers=headers,
-                appended_headers=appended_headers,
-                layout=layout,
-            )
-
-        if json_q > 0.0:
-            response = JSONResponse(value, status_code=status_code, headers=headers)
-            response._appended_headers = appended_headers
-            return response
-
-        raise NotAcceptable(f"Cannot satisfy Accept header {accept!r}")
-
-    return _negotiate
-
-
-async def _render_html_response(
-    renderer: HtmxRenderer,
-    value: Any,
-    request: Request,
-    *,
-    status_code: int,
-    headers: dict[str, str],
-    appended_headers: list[tuple[str, str]],
-    layout: Callable[[str, Request], str | Awaitable[str]] | None,
-) -> HTMLResponse:
-    body = await renderer.render(value)
-    if layout is not None:
-        wrapped = layout(body, request)
-        if inspect.isawaitable(wrapped):
-            wrapped = await wrapped
-        body = wrapped
-    response = HTMLResponse(body, status_code=status_code, headers=headers)
-    response._appended_headers = appended_headers
-    return response
 
 
 def html_error_recover(

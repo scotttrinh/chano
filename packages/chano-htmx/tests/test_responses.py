@@ -2,6 +2,7 @@ import msgspec
 import pytest
 
 import chano_htmx
+from chano import SupportsHtml
 from chano_htmx.responses import (
     OOB,
     Accepted,
@@ -11,7 +12,6 @@ from chano_htmx.responses import (
     HxResponseHeaders,
     Ok,
     Partial,
-    SupportsHtml,
     hx_push_url,
     hx_redirect,
     hx_refresh,
@@ -206,7 +206,6 @@ def test_public_exports():
         "OOB",
         "HxHeaders",
         "HxResponseHeaders",
-        "SupportsHtml",
         "hx_trigger",
         "hx_redirect",
         "hx_refresh",

@@ -3,97 +3,18 @@ import asyncio
 import httpx
 import msgspec
 
-from chano import Boundary, Chano
+from chano import Boundary, Chano, represent_html, represent_json
 from chano.exceptions import RequestValidationError
-from chano.status import OK, Accepted, NotFound
-from chano_htmx import HtmxRenderer, html_error_recover, negotiate
+from chano.status import OK, NotFound
+from chano_htmx import HtmxRenderer, html_error_recover
 
 
 class Todo(msgspec.Struct):
     title: str
 
 
-# @lat: [[tests#Chano HTMX#HTMX negotiation matrix and Vary header]]
-def test_negotiate_matrix_and_vary_header():
-    async def run() -> None:
-        renderer = HtmxRenderer()
-
-        @renderer.register(Todo)
-        def render_todo(todo: Todo) -> str:
-            return f"<li>{todo.title}</li>"
-
-        app = Chano(
-            negotiate=(
-                negotiate(
-                    renderer,
-                    layout=lambda body, _req: f"<main>{body}</main>",
-                ),
-            ),
-        )
-
-        async def get_todo() -> OK[Todo]:
-            return OK(Todo(title="Test"), headers={"X-Custom": "1"})
-
-        async def accept_job() -> Accepted[None]:
-            return Accepted()
-
-        app.add_route("/todo", get_todo, ["GET"])
-        app.add_route("/accept", accept_job, ["POST"])
-
-        expected_vary = (
-            "HX-Request, HX-Request-Type, HX-Boosted, "
-            "HX-History-Restore-Request, Accept"
-        )
-
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            # 1. HX-Request: true -> fragment + full Vary
-            res_hx = await client.get("/todo", headers={"hx-request": "true"})
-            assert res_hx.status_code == 200
-            assert res_hx.text == "<li>Test</li>"
-            assert res_hx.headers["vary"] == expected_vary
-            assert res_hx.headers["x-custom"] == "1"
-
-            # 2. Accept: text/html -> layout-wrapped + full Vary
-            res_html = await client.get("/todo", headers={"accept": "text/html"})
-            assert res_html.status_code == 200
-            assert res_html.text == "<main><li>Test</li></main>"
-            assert res_html.headers["vary"] == expected_vary
-
-            # 3. Accept: application/json -> JSON + full Vary
-            res_json = await client.get("/todo", headers={"accept": "application/json"})
-            assert res_json.status_code == 200
-            assert res_json.json() == {"title": "Test"}
-            assert res_json.headers["vary"] == expected_vary
-
-            # 4. Accept: text/html;q=0.1, */*;q=1 -> JSON wins on quality
-            res_q = await client.get(
-                "/todo", headers={"accept": "text/html;q=0.1, */*;q=1"}
-            )
-            assert res_q.status_code == 200
-            assert res_q.headers["content-type"].startswith("application/json")
-            assert res_q.json() == {"title": "Test"}
-
-            # 5. Accept: application/xml -> 406
-            res_406 = await client.get("/todo", headers={"accept": "application/xml"})
-            assert res_406.status_code == 406
-
-            # 6. Accepted() (content=None) preserves empty body for JSON and HTML
-            res_acc_json = await client.post(
-                "/accept", headers={"accept": "application/json"}
-            )
-            assert res_acc_json.status_code == 202
-            assert res_acc_json.content == b""
-            assert "content-type" not in res_acc_json.headers
-
-            res_acc_html = await client.post("/accept", headers={"accept": "text/html"})
-            assert res_acc_html.status_code == 202
-            assert res_acc_html.content == b""
-            assert "content-type" not in res_acc_html.headers
-
-    asyncio.run(run())
+def _todo_html(todo: Todo) -> str:
+    return f"<li>{todo.title}</li>"
 
 
 # @lat: [[tests#Chano HTMX#HTML error recovery and JSON passthrough]]
@@ -106,11 +27,15 @@ def test_html_error_recover_htmx_html_and_json_passthrough():
             return f"<div class='errors'>{len(exc.errors)} error(s)</div>"
 
         boundary = Boundary(recover=(html_error_recover(renderer),))
-        app = Chano(negotiate=(negotiate(renderer),))
+        app = Chano()
 
+        @represent_html(_todo_html)
+        @represent_json
         async def create_todo(item: Todo) -> OK[Todo]:
             return OK(item)
 
+        @represent_html(_todo_html)
+        @represent_json
         async def missing_todo() -> OK[Todo]:
             raise NotFound("Todo not found")
 

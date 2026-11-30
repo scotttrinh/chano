@@ -25,7 +25,7 @@ import threading
 import types
 from collections.abc import Awaitable, Callable, Coroutine, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Union, get_args, get_origin, overload
+from typing import TYPE_CHECKING, Annotated, Any, Union, get_args, get_origin, overload
 from urllib.parse import parse_qs
 
 import msgspec
@@ -41,6 +41,9 @@ from chano.requests import Request
 from chano.responses import Response, _unwrap_type
 from chano.security import HTTPBearer
 from chano.status import UnsupportedMediaType
+
+if TYPE_CHECKING:
+    from chano.representations import BoundRepresentation
 
 _MISSING: Any = object()
 
@@ -325,11 +328,33 @@ class Endpoint:
         dependencies: Sequence[Sequence[Callable[..., Any]]] = (),
         *,
         default_source: str = "query",
+        leading_params: int = 0,
     ) -> None:
         self.func = func
+        self.representations: tuple[BoundRepresentation, ...] = ()
+        parameters = list(inspect.signature(func, eval_str=True).parameters.values())
+        if leading_params > 0:
+            remaining: list[inspect.Parameter] = []
+            skipped = 0
+            for parameter in parameters:
+                if skipped < leading_params and parameter.kind in (
+                    inspect.Parameter.POSITIONAL_ONLY,
+                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                ):
+                    skipped += 1
+                    continue
+                if parameter.kind in (
+                    inspect.Parameter.VAR_POSITIONAL,
+                    inspect.Parameter.VAR_KEYWORD,
+                ):
+                    if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
+                        skipped = leading_params
+                    continue
+                remaining.append(parameter)
+            parameters = remaining
         fields = [
             _field(parameter, path_params, default_source=default_source)
-            for parameter in inspect.signature(func, eval_str=True).parameters.values()
+            for parameter in parameters
         ]
         if sum(field.source == "body" for field in fields) > 1:
             for field in fields:
@@ -420,12 +445,14 @@ class Endpoint:
                 next_level.extend(f.dependency for f in current.fields if f.dependency)
             level, checks = [*next_level, *checks], []
 
-    async def call(self, request: Request) -> Any:
+    async def call(
+        self, request: Request, *, cache: dict[Any, Any] | None = None
+    ) -> Any:
         errors: list[dict[str, Any]] = []
-        cache: dict[Any, Any] = {}
+        shared_cache: dict[Any, Any] = cache if cache is not None else {}
         try:
             for check in self.checks:  # root to leaf, before any argument
-                result = await _depend(check, request, cache, errors)
+                result = await _depend(check, request, shared_cache, errors)
                 if errors:
                     raise RequestValidationError(errors)
                 if inspect.isgenerator(result) or inspect.isasyncgen(result):
@@ -437,7 +464,24 @@ class Endpoint:
                     )
                 if isinstance(result, Response):
                     return result
-            result = await self._call(request, cache, errors)
+            result = await self._call(request, shared_cache, errors)
+        except _ShortCircuit as stop:
+            return stop.response
+        if errors:
+            raise RequestValidationError(errors)
+        return result
+
+    async def call_with(
+        self,
+        *leading: Any,
+        request: Request,
+        cache: dict[Any, Any] | None = None,
+    ) -> Any:
+        """Call ``func(*leading, **resolved)``, sharing ``cache`` across deps."""
+        errors: list[dict[str, Any]] = []
+        shared_cache: dict[Any, Any] = cache if cache is not None else {}
+        try:
+            result = await self._call(request, shared_cache, errors, leading=leading)
         except _ShortCircuit as stop:
             return stop.response
         if errors:
@@ -445,7 +489,12 @@ class Endpoint:
         return result
 
     async def _call(
-        self, request: Request, cache: dict[Any, Any], errors: list[dict[str, Any]]
+        self,
+        request: Request,
+        cache: dict[Any, Any],
+        errors: list[dict[str, Any]],
+        *,
+        leading: tuple[Any, ...] = (),
     ) -> Any:
         """Call ``func`` with resolved arguments: async callables (including
         instances with ``async def __call__``) on the loop, others in a
@@ -455,9 +504,9 @@ class Endpoint:
         if errors:
             return None
         if _is_async(self.func):
-            result = self.func(**kwargs)
+            result = self.func(*leading, **kwargs)
         else:
-            result = await asyncio.to_thread(self.func, **kwargs)
+            result = await asyncio.to_thread(self.func, *leading, **kwargs)
         if inspect.isawaitable(result):
             result = await result
         return result

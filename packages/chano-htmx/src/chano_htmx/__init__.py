@@ -1,7 +1,7 @@
 """First-class HTMX support for Chano."""
 
 from chano_htmx.layout import layout
-from chano_htmx.negotiate import html_error_recover, negotiate
+from chano_htmx.negotiate import html_error_recover
 from chano_htmx.renderer import HtmxRenderer
 from chano_htmx.request import Htmx, get_htmx
 from chano_htmx.responses import (
@@ -15,7 +15,6 @@ from chano_htmx.responses import (
     Ok,
     Partial,
     RendererProtocol,
-    SupportsHtml,
     hx_push_url,
     hx_redirect,
     hx_refresh,
@@ -41,7 +40,6 @@ __all__ = [
     "Ok",
     "Partial",
     "RendererProtocol",
-    "SupportsHtml",
     "__version__",
     "get_htmx",
     "html_error_recover",
@@ -52,7 +50,6 @@ __all__ = [
     "hx_retarget",
     "hx_trigger",
     "layout",
-    "negotiate",
     "sse_fragment",
     "sync_sse_fragment",
 ]

@@ -33,7 +33,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-import warnings
 from collections.abc import Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,7 +73,6 @@ from chano.routing import (
     Route,
     create_app,
     discover_routes,
-    load_segment_boundaries,
 )
 from chano.schedules import LoadedSchedule, load_all_schedules
 from chano.workflows import (
@@ -286,13 +284,7 @@ def _read_prerender(module: ModuleType, route: Route) -> bool:
 
 
 def _read_prerender_config(module: ModuleType, file: Path) -> dict[str, object] | None:
-    """Read and validate module-level ``revalidate`` (and optional ``bypass_token``).
-
-    Note: Vercel ISR caches responses by URL by default unless ``allowHeader``
-    is configured. Avoid combining ``revalidate`` with ``Boundary.negotiate``
-    (which varies on ``HX-Request`` / ``Accept``) unless single-variant caching
-    is intended.
-    """
+    """Read and validate module-level ``revalidate`` (and optional ``bypass_token``)."""
     has_bypass = hasattr(module, "bypass_token")
     if has_bypass:
         token = module.bypass_token
@@ -694,18 +686,6 @@ def plan_build(
             raise ValueError(
                 f"cannot set both `prerender` and `revalidate` in {route.file}"
             )
-        if prerender_config is not None:
-            boundaries = load_segment_boundaries(route.load_segments(BOUNDARY_FILE))
-            if any(b.negotiate for b in boundaries):
-                warnings.warn(
-                    f"Route {route.url_path} ({route.file}) sets `revalidate` "
-                    "under a Boundary with `negotiate` hooks. Vercel ISR "
-                    "caches by URL by default unless `allowHeader` is "
-                    "configured, so negotiated responses may serve one "
-                    "representation to all callers.",
-                    UserWarning,
-                    stacklevel=2,
-                )
         if is_prerender:
             has_function = not _is_get_only_route(module)
             prerender_routes.append((route, has_function))

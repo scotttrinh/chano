@@ -11,15 +11,25 @@ from chano import (
     Depends,
     ErrorDetail,
     HTTPBearer,
+    Rendered,
+    Representation,
     Request,
     RequestValidationError,
     Response,
     StreamingResponse,
+    SupportsHtml,
+    View,
     lazy,
+    represent,
+    represent_html,
+    represent_json,
+    represent_markdown,
+    representation,
 )
 from chano.status import (
     OK,
     Accepted,
+    BadRequest,
     Created,
     Forbidden,
     NoContent,
@@ -189,3 +199,230 @@ async def stream_upload(request: Request) -> int:
 
 def echo_stream(request: Request) -> StreamingResponse:
     return StreamingResponse(request.stream())
+
+
+# --- Representations, views, stacking, third-party protocols, and Rendered[M] ---
+
+
+class Incident(msgspec.Struct):
+    id: str
+    title: str
+
+
+class IncidentList(msgspec.Struct):
+    items: list[Incident]
+
+
+class RequestMeta(msgspec.Struct):
+    host: str
+
+
+class PageMeta(msgspec.Struct):
+    title: str
+    nav: str = ""
+
+
+class HtmlNode:
+    def __init__(self, html: str) -> None:
+        self._html = html
+
+    def __html__(self) -> str:
+        return self._html
+
+
+_html_node: SupportsHtml = HtmlNode("<p>ok</p>")
+
+
+def get_meta() -> RequestMeta:
+    return RequestMeta(host="example.com")
+
+
+def incidents_page(data: IncidentList) -> HtmlNode:
+    return HtmlNode(f"<h1>{len(data.items)}</h1>")
+
+
+def incidents_md(data: IncidentList) -> str:
+    return f"# {len(data.items)}"
+
+
+def incidents_rendered(data: IncidentList) -> Rendered:
+    return Rendered(
+        f"items={len(data.items)}", headers={"X-Count": str(len(data.items))}
+    )
+
+
+def incidents_page_with_page_meta(data: IncidentList) -> Rendered[PageMeta]:
+    return Rendered(
+        HtmlNode(f"<p>{len(data.items)}</p>"),
+        meta=PageMeta(title="Incidents"),
+    )
+
+
+async def incidents_async_str(data: IncidentList) -> str:
+    return f"async: {len(data.items)}"
+
+
+async def incidents_async_rendered(data: IncidentList) -> Rendered:
+    return Rendered(f"async-rendered={len(data.items)}")
+
+
+async def incidents_async_page_meta(data: IncidentList) -> Rendered[PageMeta]:
+    return Rendered("<p>x</p>", meta=PageMeta(title="Incidents"))
+
+
+def incidents_page_with_meta(
+    data: IncidentList,
+    meta: RequestMeta = Depends(get_meta),
+) -> str:
+    return f"{meta.host}: {len(data.items)}"
+
+
+def incidents_md_with_opts(
+    data: IncidentList,
+    include_ids: bool = False,
+    meta: RequestMeta = Depends(get_meta),
+) -> str:
+    return f"{meta.host}: {len(data.items)} (ids={include_ids})"
+
+
+# Third-party representation patterns
+represent_csv = representation("text/csv")
+
+
+def csv_rep[T](view: View[T]) -> Representation[T]:
+    return Representation("text/csv", view)
+
+
+def incidents_csv(data: IncidentList) -> str:
+    return "\n".join(i.id for i in data.items)
+
+
+# Q1: Stacking (2 and 3 deep, different orders, async & sync, unions, bodyless)
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+async def stack2_async(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_markdown(incidents_md)
+@represent_html(incidents_page)
+def stack2_sync(
+    q: str = "",
+) -> OK[IncidentList] | Created[IncidentList] | BadRequest:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+@represent_csv(incidents_csv)
+async def stack3_async(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_csv(incidents_csv)
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+def stack3_sync(
+    q: str = "",
+) -> OK[IncidentList] | Created[IncidentList] | BadRequest:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+async def stack_bodyless(
+    q: str = "",
+) -> OK[IncidentList] | Accepted[None] | NoContent | NotModified | SeeOther | NotFound:
+    return Accepted()
+
+
+# Q2: View-less bare @represent_json at top, middle, bottom, and standalone
+@represent_json
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+async def json_top(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_json
+@represent_markdown(incidents_md)
+async def json_middle(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+@represent_json
+async def json_bottom(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_json
+def json_only_sync(q: str = "") -> OK[IncidentList] | BadRequest:
+    return OK(IncidentList(items=[]))
+
+
+# Q3: Third-party protocols (factory and Representation object)
+@represent_csv(incidents_csv)
+@represent_html(incidents_page)
+async def third_party_factory(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent(Representation("text/csv", incidents_csv))
+@represent_html(incidents_page)
+async def third_party_object(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent(csv_rep(incidents_csv), Representation("text/markdown", incidents_md))
+async def third_party_multi_object(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Q4: Calling 3-deep stacked handlers with valid arguments
+async def call_stacked_ok() -> None:
+    _ = await stack3_async("outage")
+    _ = stack3_sync(q="outage")
+
+
+# Q5: Views with extra parameters (including defaults) under stacking
+@represent_html(incidents_page_with_meta)
+@represent_markdown(incidents_md_with_opts)
+async def extra_params_stack(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Q6: Async views and Rendered[M] metadata
+@represent_html(incidents_async_str)
+@represent_markdown(incidents_rendered)
+@represent_json
+async def async_and_rendered_stack(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_async_rendered)
+async def async_rendered_only(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page_with_page_meta)
+async def rendered_meta_sync() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_async_page_meta)
+async def rendered_meta_async() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+def inspect_rendered_meta() -> PageMeta:
+    r = incidents_page_with_page_meta(IncidentList(items=[]))
+    return r.meta
+
+
+def inspect_request_representation(request: Request) -> tuple[str, str] | None:
+    if request.representation is None:
+        return None
+    return (request.representation.media_type, request.representation.name)

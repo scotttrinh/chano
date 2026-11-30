@@ -4,8 +4,32 @@ from __future__ import annotations
 
 import msgspec
 
-from chano import Boundary, CallNext, Depends, HTTPBearer, Request, Response
-from chano.status import Created, Forbidden, NotFound, Unauthorized
+from chano import (
+    Boundary,
+    CallNext,
+    Depends,
+    HTTPBearer,
+    Rendered,
+    Representation,
+    Request,
+    Response,
+    View,
+    represent,
+    represent_html,
+    represent_json,
+    represent_markdown,
+    representation,
+)
+from chano.status import (
+    OK,
+    Accepted,
+    BadRequest,
+    Created,
+    Forbidden,
+    NoContent,
+    NotFound,
+    Unauthorized,
+)
 
 
 class Item(msgspec.Struct):
@@ -84,3 +108,234 @@ def bad_sync_wrap(request: Request, call_next: CallNext) -> Response:
 bad_boundary_recover = Boundary(recover=[bad_recover_return])  # type-error
 bad_boundary_wrap = Boundary(wrap=[bad_sync_wrap])  # type-error
 bad_boundary_guard = Boundary(guards=[123])  # type-error
+
+
+# --- Representations, views, stacking, third-party protocols, and Rendered[M] ---
+
+
+class Incident(msgspec.Struct):
+    id: str
+    title: str
+
+
+class IncidentList(msgspec.Struct):
+    items: list[Incident]
+
+
+class OtherModel(msgspec.Struct):
+    name: str
+
+
+class RequestMeta(msgspec.Struct):
+    host: str
+
+
+class PageMeta(msgspec.Struct):
+    title: str
+    nav: str = ""
+
+
+class OtherMeta(msgspec.Struct):
+    crumb: str
+
+
+def get_meta() -> RequestMeta:
+    return RequestMeta(host="example.com")
+
+
+def incidents_page(data: IncidentList) -> str:
+    return f"<h1>{len(data.items)}</h1>"
+
+
+def incidents_md(data: IncidentList) -> str:
+    return f"# {len(data.items)}"
+
+
+def other_page(data: OtherModel) -> str:
+    return data.name
+
+
+def other_md(data: OtherModel) -> str:
+    return data.name
+
+
+def other_page_with_meta(
+    data: OtherModel,
+    meta: RequestMeta = Depends(get_meta),
+) -> str:
+    return f"{meta.host}: {data.name}"
+
+
+def bad_return_sync(data: IncidentList) -> int:
+    return 42
+
+
+async def bad_return_async(data: IncidentList) -> int:
+    return 42
+
+
+represent_csv = representation("text/csv")
+
+
+def csv_rep[T](view: View[T]) -> Representation[T]:
+    return Representation("text/csv", view)
+
+
+def incidents_csv(data: IncidentList) -> str:
+    return "\n".join(i.id for i in data.items)
+
+
+def other_csv(data: OtherModel) -> str:
+    return data.name
+
+
+# Q1: Stacking negative cases (pins against the bounded-type-variable return trap)
+@represent_html(other_page)  # type-error
+@represent_markdown(incidents_md)
+async def neg_stack2_top_wrong(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_markdown(other_md)  # type-error
+def neg_stack2_bottom_wrong_sync(
+    q: str = "",
+) -> OK[IncidentList] | Created[IncidentList] | BadRequest:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(other_page)  # type-error
+@represent_markdown(incidents_md)
+async def neg_stack_bodyless_wrong(
+    q: str = "",
+) -> OK[IncidentList] | Accepted[None] | NoContent | NotFound:
+    return NoContent()
+
+
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)  # type-error
+async def neg_mixed_ok() -> OK[IncidentList] | OK[OtherModel]:
+    return OK(IncidentList(items=[]))
+
+
+# Q2: View-less @represent_json negative cases
+@represent_json  # type-error
+async def neg_json_non_outcome_async() -> str:
+    return "hi"
+
+
+@represent_json  # type-error
+def neg_json_non_outcome_sync() -> int:
+    return 1
+
+
+@represent_json
+@represent_html(other_page)  # type-error
+@represent_markdown(incidents_md)
+async def neg_json_top_masks_nothing(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(other_page)  # type-error
+@represent_json
+@represent_markdown(incidents_md)
+async def neg_json_middle_masks_nothing(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_markdown(other_md)  # type-error
+@represent_json
+async def neg_json_bottom_masks_nothing(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Q3: Third-party negative cases
+@represent_csv(other_csv)  # type-error
+async def neg_third_party_factory_only(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_csv(other_csv)  # type-error
+async def neg_third_party_factory_stacked(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent(Representation("text/csv", other_csv))  # type-error
+async def neg_third_party_object_only(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent(csv_rep(other_csv))  # type-error
+async def neg_third_party_object_stacked(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Q4: Calling 3-deep stacked handler with wrong argument type
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+@represent_csv(incidents_csv)
+async def _stack3_async(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+async def neg_call_wrong_arg() -> None:
+    _ = await _stack3_async(123)  # type-error
+
+
+# Q5: View with extra parameters + wrong payload under stacking
+@represent_html(other_page_with_meta)  # type-error
+@represent_markdown(incidents_md)
+async def neg_extra_params_wrong_payload(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Q6: View returning int (sync and async) rejected
+@represent_html(bad_return_sync)  # type-error
+async def neg_bad_return_sync() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(bad_return_async)  # type-error
+async def neg_bad_return_async() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Q7: Error quality in 3-deep stack (wrong at top, middle, bottom)
+@represent_html(other_page)  # type-error
+@represent_markdown(incidents_md)
+@represent_csv(incidents_csv)
+async def neg_stack3_top_wrong(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_markdown(other_md)  # type-error
+@represent_csv(incidents_csv)
+async def neg_stack3_middle_wrong(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_markdown(incidents_md)
+@represent_csv(other_csv)  # type-error
+async def neg_stack3_bottom_wrong(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Two views that disagree on payload type, one matches handler and one doesn't
+@represent_html(incidents_page)
+@represent_markdown(other_md)  # type-error
+async def neg_conflicting_views_ok_handler(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+# Rendered[M] metadata checks (pins the two-overload __init__ against silent regression)
+def page_wrong_meta(data: IncidentList) -> Rendered[PageMeta]:
+    return Rendered("<p>x</p>", meta=OtherMeta(crumb="a"))  # type-error
+
+
+def page_missing_meta(data: IncidentList) -> Rendered[PageMeta]:
+    return Rendered("<p>x</p>")  # type-error

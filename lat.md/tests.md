@@ -1032,33 +1032,69 @@ Verify requests omitting `content-type` default to JSON body decoding.
 
 Verify [[packages/chano/src/chano/status.py#NotAcceptable]] (`406`) and [[packages/chano/src/chano/status.py#UnsupportedMediaType]] (`415`) are re-exported from `chano`.
 
-## Content negotiation
+## Representations
 
-Tests for `Chano.negotiate`, `Boundary.negotiate`, and strict `Accept` header enforcement via [[packages/chano/src/chano/app.py#_check_accept]].
+Tests for declared representations, views, `Rendered`, and pre-handler RFC 9110 `Accept` selection via [[packages/chano/src/chano/representations.py]].
 
-### Boundary negotiate runs leaf to root
+### Undecorated route produces JSON only
 
-Verify leaf-to-root `Boundary.negotiate` hooks run first and receive raw `Outcome` values with status and content preserved.
+Verify handlers with no representation decorators serve `application/json` for matching `Accept` headers and reject non-matching or `q=0` headers with `406`.
 
-### Falls back to Chano negotiate hooks
+### Stack is the complete list
 
-Verify [[packages/chano/src/chano/app.py#_run_negotiate]] falls back from boundary hooks returning `None` to `Chano.negotiate` hooks, including async hooks.
+Verify `@represent_html(view)` alone serves `text/html` and rejects `application/json` with `406`.
 
-### Strict Accept returns 406
+### Selection by q-value, specificity, and stack order
 
-Verify requests whose `Accept` header excludes the response `content-type` return `406` `NotAcceptable`.
+Verify [[packages/chano/src/chano/representations.py#select_representation]] uses RFC 9110 specificity to resolve each candidate's q-value, picks the highest q-value, respects `q=0` exclusions, and breaks equal-q ties by top-to-bottom decorator order.
 
-### Accept q=0 and wildcards
+### Missing, empty, and wildcard Accept
 
-Verify `q=0` rules out JSON even alongside `*/*` while standard browser `Accept` headers and wildcards match JSON.
+Verify absent, empty, whitespace-only, and `*/*` `Accept` headers all select the top decorator.
 
-### Boundary recover handles NotAcceptable
+### Browser Accept selects HTML
 
-Verify `406` [[packages/chano/src/chano/status.py#NotAcceptable]] errors raised by [[packages/chano/src/chano/app.py#_check_accept]] flow through `Boundary.recover`.
+Verify a standard browser `Accept` header selects `text/html` when present in the stack even when `@represent_json` is stacked above it.
 
-### Bodyless and raw responses skip Accept
+### Duplicate media types fail at load
 
-Verify bodyless `204`/`307` responses without `content-type` and `StreamingResponse` pass without `406` rejection.
+Verify stacking two decorators or passing duplicate media types to [[packages/chano/src/chano/representations.py#represent]] raises `ValueError` at load time.
+
+### Third-party representation factory and object
+
+Verify custom decorators built with [[packages/chano/src/chano/representations.py#representation]] and [[packages/chano/src/chano/representations.py#Representation]] work end-to-end and set `request.representation`.
+
+### 406 runs before handler and guards
+
+Verify `406` [[packages/chano/src/chano/status.py#NotAcceptable]] returns a JSON body directly before guards, body decoding, handlers, or `Boundary.recover` execute.
+
+### Outcome status, headers, cookies, and Rendered headers
+
+Verify a view preserves outcome status, headers, and cookies, merges `Rendered.headers` without letting it override `Content-Type` or `Content-Length`, renders `SupportsHtml`, and leaves plain `str` unescaped.
+
+### Views receive Request and shared Depends cache
+
+Verify views receive `Request` (with `request.representation`) and `Depends` parameters sharing the per-request dependency cache with guards and handlers.
+
+### Sync and async views
+
+Verify both sync and async views returning `str`, `SupportsHtml`, or `Rendered` execute and produce responses with the selected media type.
+
+### Bodyless outcomes and raw Responses skip views
+
+Verify `NoContent`, `SeeOther`, `NotModified`, empty `Accepted()`, and raw `Response` returns skip views, while non-empty `Accepted(payload)` runs views and undecorated raw `Response` routes opt out of `Accept` rejection.
+
+### Vary Accept only with multiple representations
+
+Verify `Vary: Accept` is omitted on single-representation routes and added (or merged) on all responses from multi-representation routes, including wrapper short-circuits, `405`, `406`, and failures.
+
+### Failures reach recover with request.representation
+
+Verify returned `Failure`, raised `Failure`, and `RequestValidationError` reach `Boundary.recover` with `request.representation` populated.
+
+### Pinned static signature traps
+
+Verify `ty` rejects a mismatched stacked view on a union-returning handler (guarding against the bounded-type-variable trap) and rejects `Rendered("x")` where `Rendered[PageMeta]` is expected.
 
 ## OpenAPI media types
 
@@ -1115,10 +1151,6 @@ Verify [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment]] and [[pa
 ### Type-based HtmxRenderer registry and escaping
 
 Verify [[packages/chano-htmx/src/chano_htmx/renderer.py#HtmxRenderer]] dispatches exact, generic origin, and `__orig_class__` renderers, handles `Fragment`/`OOB`, and escapes fallback values.
-
-### HTMX negotiation matrix and Vary header
-
-Verify [[packages/chano-htmx/src/chano_htmx/negotiate.py#negotiate]] handles HTMX partials, boosted/full-page layouts, JSON fallbacks, `406`, and `Vary: HX-Request, Accept`.
 
 ### HTML error recovery and JSON passthrough
 

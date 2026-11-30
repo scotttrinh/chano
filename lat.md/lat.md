@@ -6,6 +6,7 @@ High-level architecture, domain rules, design decisions, and test specifications
 - [[config]] — `[tool.chano]` and `[[tool.vercel.workflows]]` project config, `base_path`, and full request paths
 - [[routing]] — File-system routing, specificity ordering, and ASGI request handling
 - [[responses]] — Buffered, streaming and server-sent event responses
+- [[representations]] — Declared route representations, typed views, and pre-handler Accept selection
 - [[params]] — Signature-driven parameter resolution, validation, and dependencies
 - [[vercel-primitives]] — Vercel Queues, Schedules, and Workflows integration
 - [[build]] — Vercel Build Output API v3 bundling and static OpenAPI generation

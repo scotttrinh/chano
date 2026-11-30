@@ -68,12 +68,6 @@ def _is_single_root_element(markup: str) -> bool:
     return parser.root_count == 1 and parser.depth == 0
 
 
-class SupportsHtml(Protocol):
-    """Structural protocol satisfied by HTML-safe objects (e.g. htpy, Markup)."""
-
-    def __html__(self) -> str: ...
-
-
 class RendererProtocol(Protocol):
     """Structural protocol satisfied by sync or async template renderers."""
 
