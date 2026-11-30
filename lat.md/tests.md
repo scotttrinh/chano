@@ -970,6 +970,10 @@ Verify an empty request body reports `Field required` for each missing embedded 
 
 Verify [[packages/chano/src/chano/build.py#_project_ignore]] ignores `public` and `tests` only at the project root while ignoring dotfiles, `__pycache__`, `*.pyc`, `node_modules`, and `uv.lock` at every depth.
 
+## Sibling dotted and dynamic format routes
+
+Verify sibling routes `app/status/route.py`, `app/status.json/route.py`, and `app/items/[item_id]/json/route.py` build with ISR configs and are reachable in both [[packages/chano/src/chano/routing.py#create_app]] and [[packages/chano/src/chano/routing.py#create_route_app]].
+
 Invokes built functions in a fresh interpreter after deleting the source tree to cover `app/public/` importing a nested `tests/` package alongside nested `node_modules`, a dangling symlink inside nested `subpkg/tests/fixtures/`, `public -> app/images`, and `public -> shared` with an imported `shared` package.
 
 ## Checked Depends
@@ -1199,6 +1203,14 @@ Verify `prerender = True` writes static files/rewrites without a `.func` for GET
 ### Prerender mixed methods and validation
 
 Verify prerendered routes with `POST` keep their `.func`, honor `base_path`, and reject dynamic `prerender` or boolean `revalidate`.
+
+### Cached route single representation
+
+Verify `prerender = True` and `revalidate` enforce a single representation, send an explicit `Accept` header when prerendering, avoid doubling matching extensions, and reject colliding output paths.
+
+### Cached route layouts and Accept
+
+Verify cached routes (`prerender = True` and `revalidate`) always render full layouts without layout `Vary` headers, and that production ISR functions via [[packages/chano/src/chano/routing.py#create_route_app]] do not reject mismatched `Accept` headers.
 
 ## Chano HTMX
 

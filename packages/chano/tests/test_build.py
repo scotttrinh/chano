@@ -1185,3 +1185,66 @@ def test_build_ignores_root_only_preserves_nested_public_and_tests(
         "status": 200,
         "body": expected_body,
     }
+
+
+# @lat: [[tests#Sibling dotted and dynamic format routes]]
+def test_sibling_dotted_and_dynamic_format_routes(
+    tmp_path: Path, isolated_project_imports: None
+):
+    project = tmp_path / "siblings"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "siblings"\nversion = "0"\n',
+            "app/status/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "revalidate = 60\n\n"
+                "def status_view(data: dict[str, str]) -> str:\n"
+                "    return f'<h1>{data[\"state\"]}</h1>'\n\n"
+                "@represent_html(status_view)\n"
+                "async def GET() -> OK[dict[str, str]]:\n"
+                "    return OK({'state': 'up'})\n"
+            ),
+            "app/status.json/route.py": (
+                "revalidate = 60\n\n"
+                "async def GET() -> dict[str, str]:\n"
+                "    return {'state': 'up'}\n"
+            ),
+            "app/items/[item_id]/json/route.py": (
+                "revalidate = 60\n\n"
+                "async def GET(item_id: str) -> dict[str, str]:\n"
+                "    return {'item_id': item_id}\n"
+            ),
+        },
+    )
+
+    plan = plan_build(project, platform=None)
+    by_name = {spec.name: spec for spec in plan.functions}
+    assert set(by_name) == {"status", "status.json", "items/[item_id]/json"}
+    assert by_name["status"].prerender_config == {"expiration": 60}
+    assert by_name["status.json"].prerender_config == {"expiration": 60}
+    assert by_name["items/[item_id]/json"].prerender_config == {"expiration": 60}
+    assert {
+        "src": "^/items/([^/]+)/json$",
+        "dest": "/items/[item_id]/json",
+    } in plan.routes
+
+    app_dir = project / "app"
+    dev_client = make_client(create_app(app_dir))
+    r_html = dev_client("GET", "/status")
+    assert r_html.status_code == 200
+    assert r_html.text == "<h1>up</h1>"
+    r_json = dev_client("GET", "/status.json")
+    assert r_json.status_code == 200
+    assert r_json.json() == {"state": "up"}
+    r_item = dev_client("GET", "/items/42/json")
+    assert r_item.status_code == 200
+    assert r_item.json() == {"item_id": "42"}
+
+    status_client = make_client(create_route_app(app_dir, "status"))
+    assert status_client("GET", "/status").text == "<h1>up</h1>"
+    status_json_client = make_client(create_route_app(app_dir, "status.json"))
+    assert status_json_client("GET", "/status.json").json() == {"state": "up"}
+    item_json_client = make_client(create_route_app(app_dir, "items/[item_id]/json"))
+    assert item_json_client("GET", "/items/42/json").json() == {"item_id": "42"}

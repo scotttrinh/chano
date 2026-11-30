@@ -166,7 +166,14 @@ def load_segment_boundaries(modules: Sequence[ModuleType]) -> tuple[Boundary, ..
     return tuple(boundaries)
 
 
-def _add_route(app: Chano, route: Route) -> None:
+def _is_cached_module(module: ModuleType) -> bool:
+    """Return True when a route module configures static prerendering or ISR."""
+    return bool(getattr(module, "prerender", False)) or (
+        getattr(module, "revalidate", None) is not None
+    )
+
+
+def _add_route(app: Chano, route: Route, *, production: bool = False) -> None:
     boundaries = load_segment_boundaries(route.load_segments(BOUNDARY_FILE))
     check_boundary_error_views(
         boundaries=boundaries,
@@ -174,6 +181,7 @@ def _add_route(app: Chano, route: Route) -> None:
         route_file=route.file,
     )
     module = route.load()
+    cached_route = _is_cached_module(module)
     for method in HTTP_METHODS:
         handler = getattr(module, method, None)
         if callable(handler):
@@ -185,11 +193,14 @@ def _add_route(app: Chano, route: Route) -> None:
                 route_file=route.file,
                 method=method,
             )
+            is_cached = cached_route and method in ("GET", "HEAD")
             app.add_route(
                 route.url_path,
                 handler,
                 methods=[method],
                 boundaries=boundaries,
+                cached=is_cached,
+                skip_accept=production and is_cached,
             )
 
 
@@ -353,6 +364,6 @@ def create_route_app(
     )
     for route in discover_routes(app_dir, app.base_path):
         if route.function == function:
-            _add_route(app, route)
+            _add_route(app, route, production=True)
             return app
     raise LookupError(f"no route for function {function!r} in {app_dir}")

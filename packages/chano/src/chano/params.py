@@ -343,6 +343,8 @@ class Endpoint:
     ) -> None:
         self.func = func
         self.representations: tuple[BoundRepresentation, ...] = ()
+        self.cached: bool = False
+        self.skip_accept: bool = False
         parameters = list(inspect.signature(func, eval_str=True).parameters.values())
         if leading_params > 0:
             remaining: list[inspect.Parameter] = []

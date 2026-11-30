@@ -418,6 +418,8 @@ class Chano:
         *,
         include_in_schema: bool | None = None,
         boundaries: Sequence[Boundary] = (),
+        cached: bool = False,
+        skip_accept: bool = False,
     ) -> None:
         """Register ``handler`` for ``path``; ``include_in_schema=False``
         (or ``@openapi(include_in_schema=False)`` on ``handler``) serves it
@@ -435,6 +437,8 @@ class Chano:
         path_params = {m[1] for m in _PATH_PARAM.finditer(path)}
         chain = tuple(boundaries)
         endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
+        endpoint.cached = cached
+        endpoint.skip_accept = skip_accept
         endpoint.representations = tuple(
             BoundRepresentation(
                 rep,
@@ -562,6 +566,7 @@ class Chano:
         request: Request,
         cache: dict[Any, Any],
         body_decoders: Mapping[str, BodyDecoder],
+        force_full: bool = False,
     ) -> Response:
         assert selected.view_endpoint is not None
         view_out = await selected.view_endpoint.call_with(
@@ -593,6 +598,7 @@ class Chano:
                     request=request,
                     cache=cache,
                     body_decoders=body_decoders,
+                    force_full=force_full,
                 )
             except _ShortCircuit as stop:
                 if isinstance(stop.response, Failure):
@@ -647,15 +653,20 @@ class Chano:
             try:
                 # 3. Representation selection before guards, decoding, and handler (406)
                 if endpoint.representations:
-                    accept = request.headers.get("accept")
-                    selected = select_representation(accept, endpoint.representations)
-                    if selected is None:
-                        response = NotAcceptable(
-                            f"Cannot satisfy Accept header {accept!r}"
+                    if endpoint.skip_accept and len(endpoint.representations) == 1:
+                        selected = endpoint.representations[0]
+                    else:
+                        accept = request.headers.get("accept")
+                        selected = select_representation(
+                            accept, endpoint.representations
                         )
-                        if len(endpoint.representations) > 1:
-                            merge_vary(response, "Accept")
-                        return response
+                        if selected is None:
+                            response = NotAcceptable(
+                                f"Cannot satisfy Accept header {accept!r}"
+                            )
+                            if len(endpoint.representations) > 1:
+                                merge_vary(response, "Accept")
+                            return response
                     request.representation = selected.selected
                 # 4-6. Guards, decoding, and handler (shared Depends cache)
                 result = await endpoint.call(
@@ -685,6 +696,7 @@ class Chano:
                             request=request,
                             cache=cache,
                             body_decoders=body_decoders,
+                            force_full=endpoint.cached,
                         )
                 elif isinstance(result, Response):
                     response = result
@@ -699,6 +711,7 @@ class Chano:
                         request=request,
                         cache=cache,
                         body_decoders=body_decoders,
+                        force_full=endpoint.cached,
                     )
                 else:
                     response = JSONResponse(result)
@@ -711,6 +724,7 @@ class Chano:
                         request=request,
                         cache=cache,
                         body_decoders=body_decoders,
+                        force_full=endpoint.cached,
                     )
             if endpoint is not None and len(endpoint.representations) > 1:
                 merge_vary(response, "Accept")

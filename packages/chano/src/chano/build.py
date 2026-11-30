@@ -67,6 +67,7 @@ from chano.config import (
 )
 from chano.openapi import swagger_html
 from chano.queues import LoadedQueue, load_all_queues
+from chano.representations import DeclaredRepresentation, declared_representations
 from chano.routing import (
     BOUNDARY_FILE,
     HTTP_METHODS,
@@ -315,6 +316,49 @@ def _is_get_only_route(module: ModuleType) -> bool:
     )
 
 
+def _check_cached_representations(
+    module: ModuleType,
+    route: Route,
+    *,
+    kind: str,
+) -> DeclaredRepresentation | None:
+    """Ensure a cached route declares at most one representation on GET/HEAD.
+
+    When both ``GET`` and ``HEAD`` are defined, they must agree on the same
+    representation. Returns the single ``DeclaredRepresentation`` for ``GET``,
+    or ``None`` when ``GET`` returns raw ``Response`` subclasses (opting out
+    of selection).
+    """
+    method_reps: dict[str, tuple[DeclaredRepresentation, ...]] = {}
+    for method in ("GET", "HEAD"):
+        handler = getattr(module, method, None)
+        if not callable(handler):
+            continue
+        reps = declared_representations(handler)
+        if len(reps) > 1:
+            names = ", ".join(rep.media_type for rep in reps)
+            raise ValueError(
+                f"{kind} in {route.file} allows only one representation, "
+                f"but {method} declares {len(reps)}: {names}"
+            )
+        method_reps[method] = reps
+
+    if "GET" in method_reps and "HEAD" in method_reps:
+        get_media = method_reps["GET"][0].media_type if method_reps["GET"] else None
+        head_media = method_reps["HEAD"][0].media_type if method_reps["HEAD"] else None
+        if get_media != head_media:
+            get_desc = get_media or "raw Response"
+            head_desc = head_media or "raw Response"
+            raise ValueError(
+                f"{kind} in {route.file} allows only one representation, "
+                f"but GET ({get_desc}) and HEAD ({head_desc}) declare different "
+                "representations"
+            )
+
+    get_reps = method_reps.get("GET", ())
+    return get_reps[0] if get_reps else None
+
+
 def _plan_function(
     route: Route,
     python: str,
@@ -439,10 +483,15 @@ def _static_prefix(base_path: str) -> str:
     return f"{base_path.lstrip('/')}/" if base_path else ""
 
 
-def _invoke_asgi_get(app: Chano, path: str) -> tuple[int, dict[str, str], bytes]:
+def _invoke_asgi_get(
+    app: Chano, path: str, *, accept: str | None = None
+) -> tuple[int, dict[str, str], bytes]:
     """Invoke an ASGI app with a synthetic ``GET`` request at build time."""
 
     async def _call() -> tuple[int, dict[str, str], bytes]:
+        request_headers: list[tuple[bytes, bytes]] = []
+        if accept is not None:
+            request_headers.append((b"accept", accept.encode("latin-1")))
         scope = {
             "type": "http",
             "asgi": {"version": "3.0"},
@@ -453,7 +502,7 @@ def _invoke_asgi_get(app: Chano, path: str) -> tuple[int, dict[str, str], bytes]
             "raw_path": path.encode("utf-8"),
             "query_string": b"",
             "root_path": "",
-            "headers": [],
+            "headers": request_headers,
             "server": ("localhost", 80),
         }
         status = 500
@@ -498,15 +547,20 @@ def _invoke_asgi_get(app: Chano, path: str) -> tuple[int, dict[str, str], bytes]
         return pool.submit(_run).result()
 
 
+_PRERENDER_EXTENSIONS: dict[str, str] = {
+    "text/html": ".html",
+    "application/json": ".json",
+    "text/markdown": ".md",
+    "text/plain": ".txt",
+    "text/csv": ".csv",
+    "application/xml": ".xml",
+    "text/xml": ".xml",
+}
+
+
 def _prerender_extension(content_type: str) -> str:
     media_type = content_type.split(";", 1)[0].strip().lower()
-    if media_type == "text/html":
-        return ".html"
-    if media_type == "application/json":
-        return ".json"
-    if media_type == "text/plain":
-        return ".txt"
-    return ""
+    return _PRERENDER_EXTENSIONS.get(media_type, "")
 
 
 def _prerender_static_path(url_path: str, base_path: str, ext: str) -> str:
@@ -516,6 +570,8 @@ def _prerender_static_path(url_path: str, base_path: str, ext: str) -> str:
         rel = f"{_static_prefix(base_path)}index"
     else:
         rel = url_path.lstrip("/")
+    if ext and rel.lower().endswith(ext):
+        return rel
     return f"{rel}{ext}"
 
 
@@ -525,8 +581,9 @@ def _prerender_route(
     base_path: str,
     *,
     has_function: bool = False,
+    media_type: str | None = None,
 ) -> tuple[StaticFile, dict[str, object] | None]:
-    status, headers, body = _invoke_asgi_get(app, route.url_path)
+    status, headers, body = _invoke_asgi_get(app, route.url_path, accept=media_type)
     if status != 200:
         raise RuntimeError(
             f"prerender of {route.url_path} ({route.file}) returned status {status}"
@@ -546,6 +603,77 @@ def _prerender_route(
     else:
         rewrite = None
     return static_file, rewrite
+
+
+def _check_output_collisions(
+    functions: Sequence[FunctionSpec],
+    prerendered: Sequence[tuple[StaticFile, Route, bool]],
+    base_path: str,
+    public_dir: Path | None = None,
+) -> None:
+    """Fail if two build outputs claim the same public output path."""
+    claimed: dict[str, str] = {}
+
+    def claim(path: str, source: str) -> None:
+        previous = claimed.get(path)
+        if previous is not None:
+            raise ValueError(
+                f"build output path {path!r} is claimed by both {previous} and {source}"
+            )
+        claimed[path] = source
+
+    prefix = _static_prefix(base_path)
+    claim(f"/{prefix}openapi.json", "generated OpenAPI schema")
+    claim(f"/{prefix}docs.html", "generated API docs")
+
+    if public_dir is not None and public_dir.is_dir():
+        ancestors: set[tuple[int, int]] = set()
+
+        def walk_public(directory: Path) -> None:
+            try:
+                st = os.stat(directory)
+            except OSError:
+                return
+            dir_key = (st.st_dev, st.st_ino)
+            if dir_key in ancestors:
+                return
+            ancestors.add(dir_key)
+            try:
+                try:
+                    with os.scandir(directory) as it:
+                        entries = sorted(it, key=lambda e: e.name)
+                except OSError:
+                    return
+                for entry in entries:
+                    entry_path = directory / entry.name
+                    try:
+                        is_dir = entry.is_dir(follow_symlinks=True)
+                    except OSError:
+                        continue
+                    if is_dir:
+                        walk_public(entry_path)
+                    else:
+                        rel = entry_path.relative_to(public_dir).as_posix()
+                        claim(f"/{prefix}{rel}", str(entry_path))
+            finally:
+                ancestors.remove(dir_key)
+
+        walk_public(public_dir)
+
+    for spec in functions:
+        source = (
+            str(spec.source_file)
+            if spec.source_file is not None
+            else f"function {spec.name!r}"
+        )
+        claim(f"/{spec.name}", source)
+
+    for static_file, route, has_function in prerendered:
+        static_url_path = f"/{static_file.path}"
+        source = f"{route.file} (prerendered)"
+        claim(static_url_path, source)
+        if not has_function and route.url_path != static_url_path:
+            claim(route.url_path, source)
 
 
 def _plan_static(
@@ -677,7 +805,7 @@ def plan_build(
     schedules = load_all_schedules(app_dir)
 
     route_functions_list: list[FunctionSpec] = []
-    prerender_routes: list[tuple[Route, bool]] = []
+    prerender_routes: list[tuple[Route, bool, str | None]] = []
     for route in routes:
         module = route.load()
         is_prerender = _read_prerender(module, route)
@@ -687,10 +815,15 @@ def plan_build(
                 f"cannot set both `prerender` and `revalidate` in {route.file}"
             )
         if is_prerender:
+            rep = _check_cached_representations(module, route, kind="prerender = True")
             has_function = not _is_get_only_route(module)
-            prerender_routes.append((route, has_function))
+            prerender_routes.append(
+                (route, has_function, rep.media_type if rep is not None else None)
+            )
             if not has_function:
                 continue
+        elif prerender_config is not None:
+            _check_cached_representations(module, route, kind="revalidate")
         route_functions_list.append(
             _plan_function(
                 route,
@@ -724,14 +857,27 @@ def plan_build(
 
     app = create_app(app_dir, title=project_dir.name, base_path=base_path)
     prerender_static_files: list[StaticFile] = []
+    prerendered_pairs: list[tuple[StaticFile, Route, bool]] = []
     prerender_rewrites: list[dict[str, object]] = []
-    for route, has_function in prerender_routes:
+    for route, has_function, media_type in prerender_routes:
         static_file, rewrite = _prerender_route(
-            app, route, base_path, has_function=has_function
+            app,
+            route,
+            base_path,
+            has_function=has_function,
+            media_type=media_type,
         )
         prerender_static_files.append(static_file)
+        prerendered_pairs.append((static_file, route, has_function))
         if rewrite is not None:
             prerender_rewrites.append(rewrite)
+
+    _check_output_collisions(
+        all_functions,
+        prerendered_pairs,
+        base_path,
+        public or (project_dir / "public"),
+    )
 
     # Plan.
     return BuildPlan(

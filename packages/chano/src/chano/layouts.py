@@ -325,6 +325,7 @@ async def apply_layouts(
     request: Request,
     cache: dict[Any, Any],
     body_decoders: Mapping[str, BodyDecoder] | None = None,
+    force_full: bool = False,
 ) -> tuple[str, tuple[str, ...]]:
     """Apply matching layouts to ``content`` and return ``(body, vary_headers)``.
 
@@ -334,6 +335,10 @@ async def apply_layouts(
       layout (innermost first), then append that ``SLOT`` layout's ``on_slot``
       output if present.
     - Otherwise: apply none.
+
+    When ``force_full=True`` (cached routes), ``match`` is not called and every
+    matching layout renders as ``LayoutMatch.FULL`` with no layout ``Vary``
+    headers.
     """
     matching = [bl for bl in layouts if bl.layout.media_type == media_type]
     if not matching:
@@ -341,31 +346,36 @@ async def apply_layouts(
 
     decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
 
-    decisions: list[LayoutMatch] = []
-    for bl in matching:
-        decision = bl.layout.match(request)
-        if not isinstance(decision, LayoutMatch):
-            raise TypeError(
-                f"layout match {_fn_name(bl.layout.match)} returned "
-                f"{decision!r}, expected a LayoutMatch"
-            )
-        decisions.append(decision)
-
     vary_headers: tuple[str, ...] = ()
-    if any(bl.layout.has_custom_match for bl in matching):
-        vary_headers = tuple(h for bl in matching for h in bl.layout.vary if h)
-
     to_apply: Sequence[BoundLayout]
     slot_layout: BoundLayout | None = None
 
-    if all(d is LayoutMatch.FULL for d in decisions):
+    if force_full:
         to_apply = matching
-    elif LayoutMatch.SLOT in decisions:
-        slot_index = max(i for i, d in enumerate(decisions) if d is LayoutMatch.SLOT)
-        slot_layout = matching[slot_index]
-        to_apply = matching[slot_index + 1 :]
     else:
-        to_apply = ()
+        decisions: list[LayoutMatch] = []
+        for bl in matching:
+            decision = bl.layout.match(request)
+            if not isinstance(decision, LayoutMatch):
+                raise TypeError(
+                    f"layout match {_fn_name(bl.layout.match)} returned "
+                    f"{decision!r}, expected a LayoutMatch"
+                )
+            decisions.append(decision)
+
+        if any(bl.layout.has_custom_match for bl in matching):
+            vary_headers = tuple(h for bl in matching for h in bl.layout.vary if h)
+
+        if all(d is LayoutMatch.FULL for d in decisions):
+            to_apply = matching
+        elif LayoutMatch.SLOT in decisions:
+            slot_index = max(
+                i for i, d in enumerate(decisions) if d is LayoutMatch.SLOT
+            )
+            slot_layout = matching[slot_index]
+            to_apply = matching[slot_index + 1 :]
+        else:
+            to_apply = ()
 
     body = content
     for bl in reversed(to_apply):
@@ -396,6 +406,7 @@ async def apply_layouts_to_response(
     request: Request,
     cache: dict[Any, Any],
     body_decoders: Mapping[str, BodyDecoder] | None = None,
+    force_full: bool = False,
 ) -> Response:
     """Apply matching layouts to a ``Response`` produced by ``Boundary.recover``."""
     if not layouts:
@@ -425,6 +436,7 @@ async def apply_layouts_to_response(
             request=request,
             cache=cache,
             body_decoders=body_decoders,
+            force_full=force_full,
         )
     except _ShortCircuit as stop:
         return stop.response

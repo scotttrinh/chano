@@ -450,3 +450,381 @@ def test_dev_terminates_watcher_process_group(
             break
         time.sleep(0.05)
     assert not alive
+
+
+# @lat: [[tests#Static assets and ISR#Cached route single representation]]
+@pytest.mark.parametrize("cache_line", ["prerender = True", "revalidate = 60"])
+def test_cached_route_rejects_multiple_representations(
+    tmp_path: Path, isolated_project_imports: None, cache_line: str
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "multi-rep-cache"\nversion = "0.1.0"\n'
+    )
+    route_dir = tmp_path / "app" / "status"
+    route_dir.mkdir(parents=True)
+    route_file = route_dir / "route.py"
+    route_file.write_text(
+        "from chano import represent_html, represent_json\n"
+        "from chano.status import OK\n\n"
+        f"{cache_line}\n\n"
+        "def status_html(data: dict[str, str]) -> str:\n"
+        "    return f'<p>{data[\"ok\"]}</p>'\n\n"
+        "@represent_html(status_html)\n"
+        "@represent_json\n"
+        "async def GET() -> OK[dict[str, str]]:\n"
+        "    return OK({'ok': 'yes'})\n"
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        plan_build(tmp_path, platform=None)
+
+    msg = str(exc_info.value)
+    assert str(route_file.name) in msg
+    assert "status" in msg
+    assert "text/html" in msg
+    assert "application/json" in msg
+
+
+def test_prerender_single_representation_requests_explicit_accept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "single-rep"\nversion = "0.1.0"\n'
+    )
+    app_dir = tmp_path / "app"
+    (app_dir / "page").mkdir(parents=True)
+    (app_dir / "page" / "route.py").write_text(
+        "from chano import Request, represent_html\n"
+        "from chano.status import OK\n\n"
+        "prerender = True\n\n"
+        "def page_view(data: dict[str, str], request: Request) -> str:\n"
+        "    accept = request.headers.get('accept', '')\n"
+        "    return f'<p>{data[\"msg\"]}|{accept}</p>'\n\n"
+        "@represent_html(page_view)\n"
+        "async def GET() -> OK[dict[str, str]]:\n"
+        "    return OK({'msg': 'hi'})\n"
+    )
+    (app_dir / "notes").mkdir(parents=True)
+    (app_dir / "notes" / "route.py").write_text(
+        "from chano import Request, represent_markdown\n"
+        "from chano.status import OK\n\n"
+        "prerender = True\n\n"
+        "def notes_view(data: dict[str, str], request: Request) -> str:\n"
+        '    return f\'# {data["title"]}|{request.headers.get("accept", "")}\'\n\n'
+        "@represent_markdown(notes_view)\n"
+        "async def GET() -> OK[dict[str, str]]:\n"
+        "    return OK({'title': 'Notes'})\n"
+    )
+    (app_dir / "data").mkdir(parents=True)
+    (app_dir / "data" / "route.py").write_text(
+        "from chano import Request\n\n"
+        "prerender = True\n\n"
+        "async def GET(request: Request) -> dict[str, str]:\n"
+        "    return {'accept': request.headers.get('accept', '')}\n"
+    )
+
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out = tmp_path / ".vercel" / "output"
+    build(tmp_path, output=out, platform=None)
+
+    assert (out / "static" / "page.html").read_text() == "<p>hi|text/html</p>"
+    assert (out / "static" / "notes.md").read_text() == "# Notes|text/markdown"
+    assert json.loads((out / "static" / "data.json").read_text()) == {
+        "accept": "application/json"
+    }
+
+
+def test_prerender_does_not_double_matching_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "no-double-ext"\nversion = "0.1.0"\n'
+    )
+    app_dir = tmp_path / "app"
+    (app_dir / "status.json").mkdir(parents=True)
+    (app_dir / "status.json" / "route.py").write_text(
+        "prerender = True\n\n"
+        "async def GET() -> dict[str, str]:\n"
+        "    return {'status': 'ok'}\n"
+    )
+    (app_dir / "about.html").mkdir(parents=True)
+    (app_dir / "about.html" / "route.py").write_text(
+        "from chano import represent_html\n"
+        "from chano.status import OK\n\n"
+        "prerender = True\n\n"
+        "def about_view(data: dict[str, str]) -> str:\n"
+        "    return f'<h1>{data[\"title\"]}</h1>'\n\n"
+        "@represent_html(about_view)\n"
+        "async def GET() -> OK[dict[str, str]]:\n"
+        "    return OK({'title': 'About'})\n"
+    )
+
+    monkeypatch.setattr("chano.build._install_dependencies", lambda *a, **kw: None)
+    monkeypatch.setattr("chano.build._check_function_imports", lambda *a, **kw: None)
+
+    out = tmp_path / ".vercel" / "output"
+    build(tmp_path, output=out, platform=None)
+
+    assert json.loads((out / "static" / "status.json").read_text()) == {"status": "ok"}
+    assert not (out / "static" / "status.json.json").exists()
+    assert (out / "static" / "about.html").read_text() == "<h1>About</h1>"
+    assert not (out / "static" / "about.html.html").exists()
+
+    config = json.loads((out / "config.json").read_text())
+    fs_idx = config["routes"].index({"handle": "filesystem"})
+    assert config["routes"][:fs_idx] == []
+
+
+def test_build_rejects_output_path_collision(
+    tmp_path: Path, isolated_project_imports: None
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "collision"\nversion = "0.1.0"\n'
+    )
+    app_dir = tmp_path / "app"
+    (app_dir / "report").mkdir(parents=True)
+    report_route = app_dir / "report" / "route.py"
+    report_route.write_text(
+        "prerender = True\n\nasync def GET() -> dict[str, int]:\n    return {'v': 1}\n"
+    )
+    (app_dir / "report.json").mkdir(parents=True)
+    report_json_route = app_dir / "report.json" / "route.py"
+    report_json_route.write_text(
+        "async def GET() -> dict[str, int]:\n    return {'v': 2}\n"
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        plan_build(tmp_path, platform=None)
+
+    msg = str(exc_info.value)
+    assert "/report.json" in msg
+    assert str(report_route) in msg
+    assert str(report_json_route) in msg
+
+
+def test_build_rejects_public_and_prerender_url_collisions(
+    tmp_path: Path, isolated_project_imports: None
+):
+    proj_pub = tmp_path / "pub_collision"
+    proj_pub.mkdir()
+    (proj_pub / "pyproject.toml").write_text(
+        '[project]\nname = "pub-collision"\nversion = "0.1.0"\n'
+    )
+    (proj_pub / "public").mkdir()
+    pub_report = proj_pub / "public" / "report.json"
+    pub_report.write_text('{"static": true}')
+    (proj_pub / "app" / "report").mkdir(parents=True)
+    pub_route = proj_pub / "app" / "report" / "route.py"
+    pub_route.write_text(
+        "prerender = True\n\nasync def GET() -> dict[str, int]:\n    return {'v': 1}\n"
+    )
+
+    with pytest.raises(ValueError) as exc_pub:
+        plan_build(proj_pub, platform=None)
+    msg_pub = str(exc_pub.value)
+    assert "/report.json" in msg_pub
+    assert str(pub_report) in msg_pub
+    assert str(pub_route) in msg_pub
+
+    proj_url = tmp_path / "url_collision"
+    proj_url.mkdir()
+    (proj_url / "pyproject.toml").write_text(
+        '[project]\nname = "url-collision"\nversion = "0.1.0"\n'
+    )
+    (proj_url / "app" / "report").mkdir(parents=True)
+    url_json_route = proj_url / "app" / "report" / "route.py"
+    url_json_route.write_text(
+        "prerender = True\n\nasync def GET() -> dict[str, int]:\n    return {'v': 1}\n"
+    )
+    (proj_url / "app" / "report.json").mkdir(parents=True)
+    url_html_route = proj_url / "app" / "report.json" / "route.py"
+    url_html_route.write_text(
+        "from chano import represent_html\n"
+        "from chano.status import OK\n\n"
+        "prerender = True\n\n"
+        "def view(data: dict[str, str]) -> str:\n"
+        "    return f'<p>{data[\"ok\"]}</p>'\n\n"
+        "@represent_html(view)\n"
+        "async def GET() -> OK[dict[str, str]]:\n"
+        "    return OK({'ok': 'yes'})\n"
+    )
+
+    with pytest.raises(ValueError) as exc_url:
+        plan_build(proj_url, platform=None)
+    msg_url = str(exc_url.value)
+    assert "/report.json" in msg_url
+    assert str(url_json_route) in msg_url
+    assert str(url_html_route) in msg_url
+
+
+def test_build_rejects_symlinked_public_dir_collision(
+    tmp_path: Path, isolated_project_imports: None
+):
+    proj = tmp_path / "symlink_pub_collision"
+    proj.mkdir()
+    (proj / "pyproject.toml").write_text(
+        '[project]\nname = "symlink-pub-collision"\nversion = "0.1.0"\n'
+    )
+    assets_dir = tmp_path / "external_assets"
+    assets_dir.mkdir()
+    (assets_dir / "report.json").write_text('{"linked": true}')
+    (proj / "public").mkdir()
+    (proj / "public" / "data").symlink_to(assets_dir)
+
+    (proj / "app" / "data" / "report").mkdir(parents=True)
+    route_file = proj / "app" / "data" / "report" / "route.py"
+    route_file.write_text(
+        "prerender = True\n\nasync def GET() -> dict[str, int]:\n    return {'v': 1}\n"
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        plan_build(proj, platform=None)
+
+    msg = str(exc_info.value)
+    assert "/data/report.json" in msg
+    assert str(proj / "public" / "data" / "report.json") in msg
+    assert str(route_file) in msg
+
+    proj_alias = tmp_path / "sibling_symlink_pub_collision"
+    proj_alias.mkdir()
+    (proj_alias / "pyproject.toml").write_text(
+        '[project]\nname = "sibling-symlink-pub-collision"\nversion = "0.1.0"\n'
+    )
+    (proj_alias / "public").mkdir()
+    (proj_alias / "public" / "a").symlink_to(assets_dir)
+    (proj_alias / "public" / "b").symlink_to(assets_dir)
+
+    (proj_alias / "app" / "b" / "report").mkdir(parents=True)
+    alias_route = proj_alias / "app" / "b" / "report" / "route.py"
+    alias_route.write_text(
+        "prerender = True\n\nasync def GET() -> dict[str, int]:\n    return {'v': 1}\n"
+    )
+
+    with pytest.raises(ValueError) as exc_alias:
+        plan_build(proj_alias, platform=None)
+
+    msg_alias = str(exc_alias.value)
+    assert "/b/report.json" in msg_alias
+    assert str(proj_alias / "public" / "b" / "report.json") in msg_alias
+    assert str(alias_route) in msg_alias
+
+
+def test_cached_route_rejects_differing_get_and_head_representations(
+    tmp_path: Path, isolated_project_imports: None
+):
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "get-head-mismatch"\nversion = "0.1.0"\n'
+    )
+    route_dir = tmp_path / "app" / "status"
+    route_dir.mkdir(parents=True)
+    route_file = route_dir / "route.py"
+    route_file.write_text(
+        "from chano import represent_html\n"
+        "from chano.status import OK\n\n"
+        "revalidate = 60\n\n"
+        "def status_html(data: dict[str, str]) -> str:\n"
+        "    return f'<p>{data[\"ok\"]}</p>'\n\n"
+        "async def GET() -> dict[str, str]:\n"
+        "    return {'ok': 'yes'}\n\n"
+        "@represent_html(status_html)\n"
+        "async def HEAD() -> OK[dict[str, str]]:\n"
+        "    return OK({'ok': 'yes'})\n"
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        plan_build(tmp_path, platform=None)
+
+    msg = str(exc_info.value)
+    assert str(route_file) in msg
+    assert "application/json" in msg
+    assert "text/html" in msg
+
+
+# @lat: [[tests#Static assets and ISR#Cached route layouts and Accept]]
+def test_cached_route_layout_always_renders_full_document(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano import create_app, create_route_app
+    from tests.helpers import make_client
+
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "cached-layout"\nversion = "0.1.0"\n'
+    )
+    app_dir = tmp_path / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "boundary.py").write_text(
+        "from chano import Boundary, Layout, LayoutMatch, Request\n\n"
+        "def match_req(request: Request) -> LayoutMatch:\n"
+        "    if request.headers.get('x-partial'):\n"
+        "        return LayoutMatch.PARTIAL\n"
+        "    if request.headers.get('x-slot'):\n"
+        "        return LayoutMatch.SLOT\n"
+        "    return LayoutMatch.FULL\n\n"
+        "def shell(content: str) -> str:\n"
+        "    return f'<html><body>{content}</body></html>'\n\n"
+        "def slot_extra() -> str:\n"
+        "    return '<slot-oob/>'\n\n"
+        "boundary = Boundary(\n"
+        "    layouts=[\n"
+        "        Layout(\n"
+        "            shell,\n"
+        "            match=match_req,\n"
+        "            on_slot=slot_extra,\n"
+        "            vary=('x-partial', 'x-slot'),\n"
+        "        )\n"
+        "    ]\n"
+        ")\n"
+    )
+    (app_dir / "static-page").mkdir()
+    (app_dir / "static-page" / "route.py").write_text(
+        "from chano import represent_html\n"
+        "from chano.status import OK\n\n"
+        "prerender = True\n\n"
+        "def view(data: dict[str, str]) -> str:\n"
+        "    return f'<main>{data[\"body\"]}</main>'\n\n"
+        "@represent_html(view)\n"
+        "async def GET() -> OK[dict[str, str]]:\n"
+        "    return OK({'body': 'static'})\n"
+    )
+    (app_dir / "isr-page").mkdir()
+    (app_dir / "isr-page" / "route.py").write_text(
+        "from chano import represent_html\n"
+        "from chano.status import OK\n\n"
+        "revalidate = 60\n\n"
+        "def view(data: dict[str, str]) -> str:\n"
+        "    return f'<main>{data[\"body\"]}</main>'\n\n"
+        "@represent_html(view)\n"
+        "async def GET() -> OK[dict[str, str]]:\n"
+        "    return OK({'body': 'isr'})\n"
+    )
+
+    plan = plan_build(tmp_path, platform=None)
+    static_map = {f.path: f.content for f in plan.static_files}
+    assert (
+        static_map["static-page.html"]
+        == "<html><body><main>static</main></body></html>"
+    )
+
+    dev_client = make_client(create_app(app_dir))
+    for path, expected in (
+        ("/static-page", "<html><body><main>static</main></body></html>"),
+        ("/isr-page", "<html><body><main>isr</main></body></html>"),
+    ):
+        for headers in ({"x-partial": "1"}, {"x-slot": "1"}):
+            resp = dev_client("GET", path, headers=headers)
+            assert resp.status_code == 200
+            assert resp.text == expected
+            assert "vary" not in resp.headers
+
+    prod_client = make_client(create_route_app(app_dir, "isr-page"))
+    for headers in (
+        {"x-partial": "1"},
+        {"x-slot": "1"},
+        {"accept": "application/xml"},
+    ):
+        resp = prod_client("GET", "/isr-page", headers=headers)
+        assert resp.status_code == 200
+        assert resp.text == "<html><body><main>isr</main></body></html>"
+        assert "vary" not in resp.headers
