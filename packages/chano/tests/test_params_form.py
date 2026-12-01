@@ -15,7 +15,6 @@ class TodoIn(msgspec.Struct):
     tags: list[str] = []
 
 
-# @lat: [[tests#Form body and media types#Form urlencoded decoding and coercion]]
 def test_form_urlencoded_body_decodes_scalars_lists_and_coerces():
     app = Chano()
 
@@ -62,7 +61,6 @@ def test_form_urlencoded_single_list_item_and_defaults():
     }
 
 
-# @lat: [[tests#Form body and media types#Unsupported media types return 415]]
 def test_unsupported_content_type_returns_415():
     app = Chano()
 
@@ -109,7 +107,6 @@ def test_body_media_types_restricts_form_urlencoded():
     assert res_json.json()["title"] == "Buy milk"
 
 
-# @lat: [[tests#Form body and media types#Form validation returns 422]]
 def test_empty_form_body_and_missing_fields_return_422():
     app = Chano()
 
@@ -153,7 +150,6 @@ def test_form_validation_error_returns_422():
     assert res.status_code == 422
 
 
-# @lat: [[tests#Form body and media types#Form bool coercion and absent checkbox]]
 @pytest.mark.parametrize("raw_val", ["on", "true", "1", "ON", "True"])
 def test_form_bool_truthy_values(raw_val: str):
     class Flags(msgspec.Struct):
@@ -205,7 +201,6 @@ def test_form_absent_bool_is_false():
     }
 
 
-# @lat: [[tests#Form body and media types#Empty string coercion in forms]]
 def test_form_empty_string_optional_non_string_becomes_none_and_strings_stay_empty():
     class Profile(msgspec.Struct):
         name: str
@@ -259,7 +254,6 @@ def test_form_empty_string_for_required_int_returns_422():
     assert res.status_code == 422
 
 
-# @lat: [[tests#Form body and media types#Repeated scalars and sequences]]
 def test_form_repeated_scalar_takes_last_and_sequence_coerces_all():
     class FilterForm(msgspec.Struct):
         title: str
@@ -282,7 +276,6 @@ def test_form_repeated_scalar_takes_last_and_sequence_coerces_all():
     assert res.json() == {"title": "second", "ids": [10, 20, 30]}
 
 
-# @lat: [[tests#Form body and media types#Flat forms reject nested structs]]
 def test_form_does_not_decode_nested_structs():
     class Address(msgspec.Struct):
         city: str
@@ -325,7 +318,6 @@ def test_form_does_not_decode_nested_structs():
     assert res_opt.json() == {"name": "Alice", "address": None}
 
 
-# @lat: [[tests#Form body and media types#Status 406 and 415 exports]]
 def test_status_406_and_415_exports():
     from chano import NotAcceptable, UnsupportedMediaType
     from chano.status import NotAcceptable as StatusNotAcceptable

@@ -78,7 +78,6 @@ def test_hx_headers_all_methods_and_helpers():
     assert hx_push_url(False) == {"HX-Push-Url": "false"}
 
 
-# @lat: [[tests#Chano HTMX#Fragments, partials, OOB, and HX headers]]
 def test_fragment_partial_and_oob():
     frag = Fragment(
         SafeHtml("<li>1</li>"),
@@ -127,7 +126,6 @@ def test_oob_variants():
     assert malformed.startswith('<div hx-swap-oob="outerHTML">')
 
 
-# @lat: [[tests#Chano HTMX#SSE fragment helpers]]
 def test_sse_fragment_and_sync_sse_fragment_accept_str_and_supports_html():
     unnamed = asyncio.run(sse_fragment(SafeHtml("<li>new</li>"), id="42"))
     assert unnamed.event is None

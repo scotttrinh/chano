@@ -38,7 +38,6 @@ class Problem(msgspec.Struct):
     detail: str
 
 
-# @lat: [[tests#OpenAPI media types#Emits Outcome media_type and form requestBody]]
 def test_openapi_emits_outcome_media_type_and_form_body():
     app = Chano()
 
@@ -91,7 +90,6 @@ def test_openapi_body_media_types_restricts_request_body_content():
     ]
 
 
-# @lat: [[tests#OpenAPI media types#Combines negotiated Outcome media types]]
 def test_openapi_outcome_json_and_negotiated_media_types():
     app = Chano()
 
@@ -113,7 +111,6 @@ def test_openapi_outcome_json_and_negotiated_media_types():
     }
 
 
-# @lat: [[tests#OpenAPI media types#Restricts and intersects Body media_types]]
 def test_openapi_body_media_types_intersects_across_consumers():
     from chano import Depends
 
@@ -161,7 +158,6 @@ def test_openapi_body_empty_media_types_matches_runtime():
     assert res.status_code == 415
 
 
-# @lat: [[tests#OpenAPI media types#Lists declared representations per success status]]
 def test_openapi_lists_declared_representations_per_status():
     app = Chano()
     represent_csv = representation("text/csv")
@@ -204,7 +200,6 @@ def test_openapi_lists_declared_representations_per_status():
     assert list(responses["404"]["content"]) == ["application/json"]
 
 
-# @lat: [[tests#OpenAPI media types#Omits JSON when represent_json is absent]]
 def test_openapi_omits_json_when_represent_json_absent():
     app = Chano()
 
@@ -244,7 +239,6 @@ def test_openapi_omits_json_when_represent_json_absent():
     }
 
 
-# @lat: [[tests#OpenAPI media types#Keeps recovered outcomes on JSON]]
 def test_openapi_recover_outcome_skips_route_representations():
     app = Chano()
 

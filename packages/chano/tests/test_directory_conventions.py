@@ -13,7 +13,6 @@ from chano.schedules import discover_schedules
 from tests.helpers import make_client, write_project
 
 
-# @lat: [[tests#Directory conventions#Valid directory markers]]
 @pytest.mark.parametrize(
     ("rel_file", "url_path", "function", "rank", "pattern"),
     [
@@ -53,7 +52,6 @@ def test_valid_directory_name_classification(
     assert route.pattern == pattern
 
 
-# @lat: [[tests#Directory conventions#Rejected directory names]]
 @pytest.mark.parametrize(
     ("bad_dir", "match"),
     [
@@ -89,7 +87,6 @@ def test_rejected_directory_names(
     assert match in str(exc_info.value)
 
 
-# @lat: [[tests#Directory conventions#App dir name and ignored directories]]
 def test_app_dir_name_validation_and_ignored_dirs(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -115,7 +112,6 @@ def test_app_dir_name_validation_and_ignored_dirs(
     assert [r.url_path for r in routes] == ["/"]
 
 
-# @lat: [[tests#Directory conventions#Boundary segment grammar]]
 @pytest.mark.parametrize(
     "segment",
     [
@@ -132,7 +128,6 @@ def test_boundary_segment_valid_grammar(segment: str):
     assert boundary.segment == segment
 
 
-# @lat: [[tests#Directory conventions#Boundary segment invalid grammar]]
 @pytest.mark.parametrize(
     "segment",
     [
@@ -166,7 +161,6 @@ def _boundary_segment_source(segment: str) -> str:
     return f"from chano import Boundary\nboundary = Boundary(segment={segment!r})\n"
 
 
-# @lat: [[tests#Directory conventions#Boundary segment agreement]]
 @pytest.mark.parametrize(
     ("dir_name", "segment", "url_path", "function", "rank"),
     [
@@ -201,7 +195,6 @@ def test_boundary_segment_agreement_allowed(
     assert route.rank == rank
 
 
-# @lat: [[tests#Directory conventions#Boundary segment conflicts]]
 @pytest.mark.parametrize(
     ("boundary_rel", "route_rel", "segment", "expected_parts"),
     [
@@ -265,7 +258,6 @@ def test_boundary_segment_conflicts_rejected(
         assert part in message
 
 
-# @lat: [[tests#Directory conventions#Boundary segment child inheritance and unused]]
 def test_boundary_segment_child_inheritance_and_unused(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -289,7 +281,6 @@ def test_boundary_segment_child_inheritance_and_unused(
     assert make_client(app)("GET", "/incidents/42/updates").json() == {"id": "42"}
 
 
-# @lat: [[tests#Directory conventions#Duplicate URLs rejected]]
 @pytest.mark.parametrize(
     ("files", "file_a", "file_b"),
     [
@@ -346,7 +337,6 @@ def test_duplicate_urls_rejected(
     assert file_b in message
 
 
-# @lat: [[tests#Directory conventions#Module directory collisions rejected]]
 def test_module_directory_collisions_rejected(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -399,7 +389,6 @@ def test_module_directory_collisions_rejected(
         discover_schedules(sched_proj / "app")
 
 
-# @lat: [[tests#Directory conventions#Queues and schedules conventions]]
 def test_queues_and_schedules_directory_conventions(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -462,7 +451,6 @@ def test_queues_and_schedules_directory_conventions(
             discover_schedules(seg_proj / "app")
 
 
-# @lat: [[tests#Directory conventions#Literal folder matching parameter warns]]
 def test_literal_directory_matching_handler_param_warns(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -499,7 +487,6 @@ def test_literal_directory_matching_handler_param_warns(
     assert caught == []
 
 
-# @lat: [[tests#Directory conventions#Non-ASCII dynamic parameter identifiers]]
 def test_non_ascii_dynamic_parameter_identifiers(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -544,7 +531,6 @@ def test_non_ascii_dynamic_parameter_identifiers(
     ]
 
 
-# @lat: [[tests#Directory conventions#Orphan boundary directories validated]]
 def test_orphan_boundary_directory_paths_validated(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -577,7 +563,6 @@ def test_orphan_boundary_directory_paths_validated(
         discover_routes(conflict_proj / "app")
 
 
-# @lat: [[tests#Directory conventions#Literal folder warning follows method aliases]]
 def test_literal_directory_warning_follows_method_aliases(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -609,7 +594,6 @@ def test_literal_directory_warning_follows_method_aliases(
         discover_routes(ann_proj / "app")
 
 
-# @lat: [[tests#Directory conventions#NFKC-colliding sibling names rejected]]
 def test_nfkc_colliding_sibling_names_rejected(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -712,7 +696,6 @@ def test_nfkc_colliding_sibling_names_rejected(
         discover_queues(prim_proj / "app")
 
 
-# @lat: [[tests#Directory conventions#Routes load before queues and schedules]]
 def test_create_app_loads_routes_before_queues_and_schedules(
     tmp_path: Path, isolated_project_imports: None
 ):

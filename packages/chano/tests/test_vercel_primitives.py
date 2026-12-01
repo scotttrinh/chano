@@ -57,7 +57,6 @@ from tests.helpers import make_client, make_dist, write_project
 # ---------------------------------------------------------------------------
 
 
-# @lat: [[tests#Vercel Queues#Discovery and OpenAPI isolation]]
 def test_queue_discovery_and_openapi_isolation(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -97,7 +96,6 @@ def test_queue_discovery_and_openapi_isolation(
     assert "_queues" not in docs_html
 
 
-# @lat: [[tests#Vercel Queues#Sync, async, validation, and Depends]]
 def test_queue_consume_sync_async_validation_and_depends(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -176,7 +174,6 @@ def test_queue_consume_sync_async_validation_and_depends(
     assert exc_info.value.errors[0]["loc"] == ["body", "amount"]
 
 
-# @lat: [[tests#Vercel Queues#Multi-consumer dev trigger and ASGI fallback]]
 def test_queue_multi_consumer_dev_trigger_and_asgi_app(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
 ):
@@ -271,7 +268,6 @@ def test_queue_multi_consumer_dev_trigger_and_asgi_app(
     assert "vercel-queue" in ce_without_sdk.text
 
 
-# @lat: [[tests#Vercel Queues#Delivery lifecycle, ack, and retry]]
 def test_queue_delivery_lifecycle_accept_renew_ack_and_retry(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
 ):
@@ -507,7 +503,6 @@ def test_queue_delivery_lifecycle_accept_renew_ack_and_retry(
     assert client("GET", "/_queues/orders").status_code == 405
 
 
-# @lat: [[tests#Vercel Queues#Real vercel-queue SDK registration and delivery]]
 def test_queue_real_sdk_registration_sanitization_and_delivery(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -584,7 +579,6 @@ def test_queue_real_sdk_registration_sanitization_and_delivery(
     assert q_app is not None
 
 
-# @lat: [[tests#Vercel Queues#Build requires vercel-queue in store]]
 def test_queue_build_fails_when_vercel_queue_missing_from_store(
     tmp_path: Path, isolated_project_imports: Any, stub_build_install: Any
 ):
@@ -611,7 +605,6 @@ def test_queue_build_fails_when_vercel_queue_missing_from_store(
         emit_build(plan)
 
 
-# @lat: [[tests#Vercel Queues#Queue validation errors]]
 @pytest.mark.parametrize(
     ("rel_path", "source", "exc_type", "match"),
     [
@@ -714,7 +707,6 @@ def test_queue_validation_errors(
         plan_build(project)
 
 
-# @lat: [[tests#Vercel Queues#Duplicate topic and consumer rejected]]
 def test_queue_duplicate_topic_consumer_rejected(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -730,7 +722,6 @@ def test_queue_duplicate_topic_consumer_rejected(
         plan_build(project)
 
 
-# @lat: [[tests#Vercel Queues#Wildcard dispatch and consumer sanitization]]
 def test_queue_wildcard_dispatch_and_deterministic_consumer_matching(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -803,7 +794,6 @@ def test_queue_wildcard_dispatch_and_deterministic_consumer_matching(
     assert client("POST", "/_chano/queues/emails-sent", json={}).status_code == 404
 
 
-# @lat: [[tests#Vercel Queues#Overlapping wildcard topics rejected]]
 def test_queue_overlapping_wildcard_topics_rejected(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -851,7 +841,6 @@ def test_queue_overlapping_wildcard_topics_rejected(
     assert {f.name for f in plan.functions} == {"_queues/a", "_queues/b"}
 
 
-# @lat: [[tests#Vercel Queues#Queue build output and tree-shaking]]
 def test_queue_build_output_and_tree_shaking(
     tmp_path: Path,
     monkeypatch: Any,
@@ -954,7 +943,6 @@ def test_queue_build_output_and_tree_shaking(
     assert "extra-queue-pkg" not in r_dists
 
 
-# @lat: [[tests#Vercel Queues#Queue CLI list and send]]
 def test_queue_cli_list_and_send(
     tmp_path: Path, monkeypatch: Any, capsys: Any, isolated_project_imports: Any
 ):
@@ -993,7 +981,6 @@ def test_queue_cli_list_and_send(
 # ---------------------------------------------------------------------------
 
 
-# @lat: [[tests#Vercel Schedules#Discovery and OpenAPI isolation]]
 def test_schedule_discovery_and_openapi_isolation(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -1028,7 +1015,6 @@ def test_schedule_discovery_and_openapi_isolation(
     assert "_chano" not in json.dumps(schema)
 
 
-# @lat: [[tests#Vercel Schedules#Sync, async, Depends, and ASGI app]]
 def test_schedule_run_sync_async_depends_and_asgi(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -1088,7 +1074,6 @@ def test_schedule_run_sync_async_depends_and_asgi(
     assert s_client("DELETE", "/_schedules/cleanup").status_code == 405
 
 
-# @lat: [[tests#Vercel Schedules#Schedule build output and tree-shaking]]
 def test_schedule_build_output_and_tree_shaking(
     tmp_path: Path,
     monkeypatch: Any,
@@ -1208,7 +1193,6 @@ def test_schedule_build_output_and_tree_shaking(
     assert "extra-sched-pkg" not in route_dists
 
 
-# @lat: [[tests#Vercel Schedules#Schedule validation errors]]
 @pytest.mark.parametrize(
     ("rel_path", "source", "exc_type", "match"),
     [
@@ -1320,7 +1304,6 @@ def test_schedule_validation_errors(
         plan_build(project)
 
 
-# @lat: [[tests#Vercel Schedules#Schedule name collision rejected]]
 def test_schedule_name_collision_rejected(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -1338,7 +1321,6 @@ def test_schedule_name_collision_rejected(
         plan_build(project)
 
 
-# @lat: [[tests#Vercel Schedules#Schedule handler KeyError returns 500]]
 def test_schedule_handler_keyerror_returns_500_and_runs_once(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -1374,7 +1356,6 @@ def test_schedule_handler_keyerror_returns_500_and_runs_once(
     assert job.module.calls == 2
 
 
-# @lat: [[tests#Vercel Schedules#Schedule dev trigger and CLI]]
 def test_schedule_dev_trigger_and_cli(
     tmp_path: Path, capsys: Any, isolated_project_imports: Any
 ):
@@ -1427,7 +1408,6 @@ def test_schedule_dev_trigger_and_cli(
 # ---------------------------------------------------------------------------
 
 
-# @lat: [[tests#Vercel Workflows#Config parsing and optional dependency]]
 def test_workflow_config_parsing_and_optional_dependency(tmp_path: Path):
     # Verify Chano's own pyproject.toml does not require vercel-workflow.
     repo_pyproject = Path(__file__).parent.parent / "pyproject.toml"
@@ -1465,7 +1445,6 @@ def test_workflow_config_parsing_and_optional_dependency(tmp_path: Path):
     assert cfg.workflows[0].object_name == "wf"
 
 
-# @lat: [[tests#Vercel Workflows#Config validation errors]]
 @pytest.mark.parametrize(
     ("toml_text", "match"),
     [
@@ -1505,7 +1484,6 @@ def test_workflow_config_validation_errors(tmp_path: Path, toml_text: str, match
         load_config(pyproject)
 
 
-# @lat: [[tests#Vercel Workflows#Build output and sequential replays]]
 def test_workflow_build_output_and_sequential_replays(
     tmp_path: Path,
     monkeypatch: Any,
@@ -1623,7 +1601,6 @@ def test_workflow_build_output_and_sequential_replays(
     ]
 
 
-# @lat: [[tests#Vercel Workflows#Build fails without SDK or subscriptions]]
 def test_workflow_build_fails_without_sdk_or_subscriptions(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
 ):
@@ -1706,7 +1683,6 @@ def test_workflow_build_fails_without_sdk_or_subscriptions(
     ]
 
 
-# @lat: [[tests#Vercel Workflows#Local dev without SDK is graceful]]
 def test_workflow_local_dev_without_sdk_is_graceful(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
 ):
@@ -1741,7 +1717,6 @@ def test_workflow_local_dev_without_sdk_is_graceful(
         create_workflow_app(["wf_test_plain:wf"])
 
 
-# @lat: [[tests#Vercel Workflows#Partial SDK fallback to http_handler]]
 def test_workflow_app_falls_back_on_partial_vercel_sdk(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
 ):
@@ -1782,7 +1757,6 @@ def test_workflow_app_falls_back_on_partial_vercel_sdk(
     assert resp.json() == {"fallback": True}
 
 
-# @lat: [[tests#Vercel Workflows#Real vercel-workflow SDK end-to-end run and build]]
 @pytest.mark.slow
 def test_workflow_real_sdk_end_to_end_run_and_build(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
@@ -1876,7 +1850,6 @@ def test_workflow_real_sdk_end_to_end_run_and_build(
     assert "__e2e_wkf_workflow_*" in sdk_topics
 
 
-# @lat: [[tests#Vercel Workflows#Ignores unrelated queue subscribers]]
 def test_workflow_ignores_unrelated_queue_subscriber_on_step_topic(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
 ):
@@ -1929,7 +1902,6 @@ def test_workflow_ignores_unrelated_queue_subscriber_on_step_topic(
     )
 
 
-# @lat: [[tests#Vercel Workflows#Real SDK shape local dev and build]]
 def test_workflow_real_sdk_shape_local_dev_and_build(
     tmp_path: Path,
     monkeypatch: Any,
@@ -2278,7 +2250,6 @@ def test_workflow_real_sdk_shape_local_dev_and_build(
         }
 
 
-# @lat: [[tests#Combined Vercel primitives]]
 def test_combined_build_with_all_primitives(
     tmp_path: Path,
     monkeypatch: Any,
@@ -2361,7 +2332,6 @@ def test_combined_build_with_all_primitives(
     }
 
 
-# @lat: [[tests#Boundary#HTTP-only boundary scoping for queues and schedules]]
 def test_boundary_is_http_only_for_routes_queues_and_schedules(
     tmp_path: Path,
     monkeypatch: Any,
@@ -2651,7 +2621,6 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
     assert deployed_s_client("POST", "/_schedules/nightly").json() == {"nightly": True}
 
 
-# @lat: [[tests#Vercel Workflows#Multi-namespace step topic routing]]
 def test_workflow_multi_namespace_step_prefix_routing(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
 ):
@@ -2733,7 +2702,6 @@ def test_workflow_multi_namespace_step_prefix_routing(
         asyncio.run(invoke_raw())
 
 
-# @lat: [[tests#Vercel Queues#Consumer lookup strips whitespace]]
 def test_queue_consumer_lookup_strips_whitespace(tmp_path: Path):
     project = write_project(
         tmp_path,
@@ -2754,7 +2722,6 @@ def test_queue_consumer_lookup_strips_whitespace(tmp_path: Path):
     ) == {"item_id": 8}
 
 
-# @lat: [[tests#Vercel Workflows#Namespace validation and prefix fallback]]
 @pytest.mark.parametrize(
     "bad_ns",
     ["", "1abc", "Upper", "a-b", "a_b"],
@@ -2769,7 +2736,6 @@ def test_workflow_rejects_invalid_namespace(bad_ns: str):
         get_step_topic_prefix(bad_ns)
 
 
-# @lat: [[tests#Vercel Workflows#Topic prefix fallback and concurrency]]
 def test_workflow_prefix_fallback_and_flow_trigger_concurrency(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -2781,7 +2747,6 @@ def test_workflow_prefix_fallback_and_flow_trigger_concurrency(
     assert trigger["maxConcurrency"] == 4
 
 
-# @lat: [[tests#Vercel Workflows#Src trace roots and missing attribute]]
 def test_workflow_trace_roots_src_layout_and_missing_attr(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -2798,7 +2763,6 @@ def test_workflow_trace_roots_src_layout_and_missing_attr(
         load_workflow_entrypoint("chano.workflows:does_not_exist")
 
 
-# @lat: [[tests#Vercel Workflows#Trigger introspection error paths]]
 def test_workflow_introspection_error_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: Any
 ):
@@ -2849,7 +2813,6 @@ def test_workflow_introspection_error_paths(
         introspect_workflow_triggers([WorkflowConfig("wf_no_subs:wf")], project)
 
 
-# @lat: [[tests#Vercel Workflows#ASGI adapter lifespan and chunking]]
 def test_workflow_asgi_adapter_lifespan_chunking_disconnect_and_str_body(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: Any
 ):
@@ -2940,7 +2903,6 @@ def test_workflow_asgi_adapter_lifespan_chunking_disconnect_and_str_body(
     assert disc_sent[1]["body"] == "café:hi".encode()
 
 
-# @lat: [[tests#Vercel Workflows#Dev mount edge cases]]
 def test_workflow_mount_workflows_edge_cases(
     tmp_path: Path, isolated_project_imports: Any
 ):
@@ -3006,7 +2968,6 @@ def test_workflow_mount_workflows_edge_cases(
     assert client("GET", "/.well-known/workflow/v1/manifest.json").status_code == 404
 
 
-# @lat: [[tests#Build-resolved entrypoints#Built primitive entrypoints skip discovery]]
 def test_resolved_queue_and_schedule_entrypoints_skip_discovery(
     tmp_path: Path,
     isolated_project_imports: None,

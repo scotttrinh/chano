@@ -38,7 +38,6 @@ class SecretReply(msgspec.Struct):
 """
 
 
-# @lat: [[tests#Hidden routes leave the schema]]
 def test_include_in_schema_false(tmp_path, isolated_project_imports):
     project = tmp_path / "hiding"
     write_project(
@@ -96,7 +95,6 @@ def test_include_in_schema_false(tmp_path, isolated_project_imports):
     assert make_client(route_app)("GET", "/internal/x").json() == {"name": "x"}
 
 
-# @lat: [[tests#Schema with only hidden routes]]
 def test_include_in_schema_only_hidden_routes(tmp_path, isolated_project_imports):
     project = tmp_path / "secret"
     write_project(
@@ -120,7 +118,6 @@ def test_include_in_schema_only_hidden_routes(tmp_path, isolated_project_imports
     assert make_client(app)("POST", "/", json={"token": "t"}).json() == {"token": "t"}
 
 
-# @lat: [[tests#Invalid openapi metadata]]
 @pytest.mark.parametrize(
     ("kwargs", "field"),
     [
@@ -142,7 +139,6 @@ def test_openapi_decorator_validation(kwargs, field):
         openapi(**kwargs)
 
 
-# @lat: [[tests#OpenAPI decorator metadata]]
 def test_openapi_decorator_metadata(tmp_path, isolated_project_imports):
     extra = {
         "x-rate-limit": 60,
@@ -249,7 +245,6 @@ def POST(name: str, user: str = Depends(current_user)) -> str | NotAllowed:
 """
 
 
-# @lat: [[tests#Explicit security and responses]]
 def test_explicit_security_and_responses(tmp_path, isolated_project_imports):
     project = tmp_path / "secure"
     write_project(
@@ -313,7 +308,6 @@ def test_explicit_security_and_responses(tmp_path, isolated_project_imports):
     assert (wrong.status_code, wrong.json()) == (401, {"detail": "Invalid token"})
 
 
-# @lat: [[tests#HTTP bearer credentials]]
 @pytest.mark.parametrize(
     ("authorization", "token"),
     [
@@ -353,7 +347,6 @@ def declared_descriptions(handler) -> dict[str, str]:
     return {code: r["description"] for code, r in responses.items()}
 
 
-# @lat: [[tests#Declared response precedence]]
 def test_declared_response_precedence():
     class Nested401(Unauthorized):
         """nested"""
@@ -397,7 +390,6 @@ def test_declared_response_precedence():
     }
 
 
-# @lat: [[tests#HTTP bearer scheme names]]
 @pytest.mark.parametrize(
     ("name", "valid"),
     [

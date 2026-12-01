@@ -41,7 +41,6 @@ VERCEL_HEADERS = {
 }
 
 
-# @lat: [[tests#Platform metadata from Vercel headers]]
 def test_platform_metadata_from_vercel_headers():
     assert Geo is requests_module.Geo
     request = platform_request(VERCEL_HEADERS)
@@ -61,7 +60,6 @@ def test_platform_metadata_from_vercel_headers():
     )
 
 
-# @lat: [[tests#Platform client IP sources]]
 @pytest.mark.parametrize(
     ("headers", "client", "expected"),
     [
@@ -85,7 +83,6 @@ def test_platform_client_ip_sources(headers, client, expected):
     assert platform_request(headers, client=client).ip == expected
 
 
-# @lat: [[tests#Platform metadata dev fallbacks]]
 def test_platform_metadata_dev_fallbacks():
     request = platform_request({})
     request_id = request.id
@@ -98,7 +95,6 @@ def test_platform_metadata_dev_fallbacks():
     assert all(value is None for value in msgspec.structs.astuple(request.geo))
 
 
-# @lat: [[tests#Platform metadata through create_app]]
 def test_platform_metadata_through_create_app(tmp_path, isolated_project_imports):
     write_project(
         tmp_path,
@@ -133,7 +129,6 @@ def test_platform_metadata_through_create_app(tmp_path, isolated_project_imports
     assert first["geo"] == dict.fromkeys(body["geo"])
 
 
-# @lat: [[tests#Platform client IP from repeated forwarded headers]]
 def test_platform_ip_from_repeated_forwarded_headers():
     request = platform_request({}, client=None)
     request.scope["headers"] = [
@@ -145,7 +140,6 @@ def test_platform_ip_from_repeated_forwarded_headers():
     assert request.headers["x-forwarded-for"] == "10.0.0.1"
 
 
-# @lat: [[tests#Platform request id under concurrent reads]]
 def test_platform_request_id_under_concurrent_reads():
     for _ in range(50):
         request = platform_request({})

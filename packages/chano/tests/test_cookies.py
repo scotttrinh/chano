@@ -32,7 +32,6 @@ def cookie_request(*cookie_headers: str) -> Request:
     return Request(scope, wait_for_disconnect)
 
 
-# @lat: [[tests#Request cookies]]
 @pytest.mark.parametrize(
     ("headers", "expected"),
     [
@@ -53,7 +52,6 @@ def test_request_cookies(headers, expected):
     assert cookie_request(*headers).cookies == expected
 
 
-# @lat: [[tests#Cookie parameters]]
 def test_cookie_parameters():
     assert Cookie is params_module.Cookie
     app = Chano()
@@ -105,7 +103,6 @@ def set_cookie_headers(response_factory) -> list[str]:
     ]
 
 
-# @lat: [[tests#Set-cookie headers]]
 def test_set_cookie_and_delete_cookie():
     def factory():
         response = Response("ok", headers={"X-Extra": "1"})
@@ -165,7 +162,6 @@ def test_set_cookie_and_delete_cookie():
         response.delete_cookie("old", secure=False)  # ty: ignore[unknown-argument]
 
 
-# @lat: [[tests#Set-cookie on every response type]]
 @pytest.mark.parametrize(
     "make_response",
     [
@@ -185,7 +181,6 @@ def test_set_cookie_on_every_response_type(make_response):
     assert a.startswith("a=1; ") and b.startswith("b=2; ")
 
 
-# @lat: [[tests#Set-cookie encoding]]
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -215,7 +210,6 @@ def test_set_cookie_rejects_unencodable_values(kwargs):
     assert body_messages(sent)[-1]["body"] == b"Internal Server Error"
 
 
-# @lat: [[tests#Cookie round trip]]
 @pytest.mark.parametrize(
     "value",
     ["plain", "", "a b", "x=y==", 'quo"te', "back\\slash", "semi;colon", "comma,é"],

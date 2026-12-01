@@ -37,7 +37,6 @@ def _mutating_app(*, cross_origin: CrossOrigin | None = None) -> Chano:
     return app
 
 
-# @lat: [[tests#Cross-origin protection#Sec-Fetch-Site rules]]
 @pytest.mark.parametrize("method", MUTATING_METHODS)
 def test_sec_fetch_site_rules(method: str) -> None:
     client = make_client(_mutating_app())
@@ -51,7 +50,6 @@ def test_sec_fetch_site_rules(method: str) -> None:
         assert res.status_code == 403, (method, blocked)
 
 
-# @lat: [[tests#Cross-origin protection#Origin fallback without Sec-Fetch-Site]]
 @pytest.mark.parametrize("method", MUTATING_METHODS)
 def test_origin_fallback_without_sec_fetch_site(method: str) -> None:
     client = make_client(_mutating_app())
@@ -70,7 +68,6 @@ def test_origin_fallback_without_sec_fetch_site(method: str) -> None:
         assert res.status_code == 403, (method, blocked)
 
 
-# @lat: [[tests#Cross-origin protection#Requests without origin headers pass]]
 @pytest.mark.parametrize("method", MUTATING_METHODS)
 def test_no_origin_or_sec_fetch_site_passes(method: str) -> None:
     client = make_client(_mutating_app())
@@ -79,7 +76,6 @@ def test_no_origin_or_sec_fetch_site_passes(method: str) -> None:
     assert res.status_code == 200
 
 
-# @lat: [[tests#Cross-origin protection#GET and HEAD are never checked]]
 def test_get_and_head_are_never_checked() -> None:
     app = Chano(docs=False)
 
@@ -97,7 +93,6 @@ def test_get_and_head_are_never_checked() -> None:
     assert client("HEAD", "/read", headers=cross_headers).status_code == 200
 
 
-# @lat: [[tests#Cross-origin protection#Trusted origins and app factories]]
 def test_trusted_origins_on_app_and_factories(tmp_path: Path) -> None:
     policy = CrossOrigin(trusted_origins=("https://trusted.example",))
     client = make_client(_mutating_app(cross_origin=policy))
@@ -179,7 +174,6 @@ def test_trusted_origins_on_app_and_factories(tmp_path: Path) -> None:
     assert route_client("POST", "/ping", headers=untrusted_headers).status_code == 403
 
 
-# @lat: [[tests#Cross-origin protection#Boundary overrides and nearest wins]]
 def test_boundary_cross_origin_precedence(tmp_path: Path) -> None:
     project = write_project(
         tmp_path / "boundaries",
@@ -222,7 +216,6 @@ def test_boundary_cross_origin_precedence(tmp_path: Path) -> None:
     assert client("POST", "/items", headers=cross_headers).status_code == 403
 
 
-# @lat: [[tests#Cross-origin protection#Pipeline order]]
 def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
     calls: list[str] = []
 
@@ -270,7 +263,6 @@ def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
     assert res_405.status_code == 405
 
 
-# @lat: [[tests#Cross-origin protection#Pre-selection 403 bypasses recover]]
 def test_cross_origin_403_bypasses_boundary_recover() -> None:
     recovered: list[str] = []
 

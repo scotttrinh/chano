@@ -47,7 +47,6 @@ def _write_workspace_pkg(
     )
 
 
-# @lat: [[tests#Per-function tree-shaking]]
 @pytest.mark.slow
 def test_tree_shaking_workspace_build(
     tmp_path, isolated_project_imports, monkeypatch, capsys
@@ -281,7 +280,6 @@ def test_tree_shaking_workspace_build(
     assert json.loads(invoke(full, "beta", "/beta")["body"]) == {"result": "pkg-b"}
 
 
-# @lat: [[tests#Import tracer and closure]]
 def test_trace_and_closure_edge_cases(
     tmp_path, isolated_project_imports, monkeypatch, stub_build_install, capsys
 ):
@@ -451,7 +449,6 @@ def lazy_middleware(*modules: str) -> str:
     )
 
 
-# @lat: [[tests#Segment files as trace roots]]
 def test_segment_files_are_trace_roots(
     tmp_path, isolated_project_imports, stub_build_install, capsys
 ):
@@ -551,7 +548,6 @@ def test_segment_files_are_trace_roots(
     assert "public-mw-pkg" in excluded
 
 
-# @lat: [[tests#Build-time import check]]
 @pytest.mark.slow
 def test_build_import_check_catches_computed_import(
     tmp_path, isolated_project_imports, monkeypatch, capsys
@@ -644,7 +640,6 @@ def test_build_import_check_catches_computed_import(
     }
 
 
-# @lat: [[tests#Import check platform matching]]
 def test_build_import_check_skips_non_matching_platform(
     tmp_path, isolated_project_imports, monkeypatch, capsys
 ):
@@ -710,7 +705,6 @@ def test_build_import_check_skips_non_matching_platform(
     assert uv_calls == [["uv", "python", "find", host_python]]
 
 
-# @lat: [[tests#Import check target interpreter]]
 @pytest.mark.slow
 def test_build_import_check_uses_uv_python_find(
     tmp_path, isolated_project_imports, monkeypatch, capsys
@@ -806,7 +800,6 @@ def test_build_import_check_uses_uv_python_find(
     assert not marker.exists()
 
 
-# @lat: [[tests#Build explain]]
 @pytest.mark.slow
 def test_build_explain(tmp_path, isolated_project_imports, monkeypatch, capsys):
     repo_root = Path(__file__).parent.parent.resolve()
@@ -1020,7 +1013,6 @@ def test_build_explain(tmp_path, isolated_project_imports, monkeypatch, capsys):
     assert sentinel.read_text() == "untouched"
 
 
-# @lat: [[tests#Opt-in bundling#Bundled tree-shaking union]]
 def test_bundle_tree_shaking_unions_member_traces(
     tmp_path: Path,
     isolated_project_imports: None,
@@ -1115,7 +1107,6 @@ def test_bundle_tree_shaking_unions_member_traces(
     assert "pkg-c" in explain_out
 
 
-# @lat: [[tests#Colocated imports#Colocated views build vendoring]]
 def test_colocated_views_dependency_is_vendored(
     tmp_path, isolated_project_imports, stub_build_install, capsys
 ):
@@ -1178,7 +1169,6 @@ def test_colocated_views_dependency_is_vendored(
     assert make_client(built_app)("GET", "/incidents").json() == {"view": "incidents"}
 
 
-# @lat: [[tests#Colocated imports#Package init build vendoring]]
 def test_init_py_dependencies_are_vendored(
     tmp_path, isolated_project_imports, stub_build_install, capsys
 ):

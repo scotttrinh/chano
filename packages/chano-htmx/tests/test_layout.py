@@ -25,7 +25,6 @@ class PageMeta:
     section: str = "main"
 
 
-# @lat: [[tests#Chano HTMX#HTMX-aware core layout rules]]
 def test_layout_returns_core_layout_and_matches_htmx4_headers():
     expected_vary = (
         "HX-Request",

@@ -207,7 +207,6 @@ def outcomes_client():
     return make_client(app)
 
 
-# @lat: [[tests#Outcomes#Returned and raised outcomes#Base types require status]]
 def test_outcome_and_failure_require_status():
     with pytest.raises(TypeError, match="status"):
         Outcome("x")
@@ -215,7 +214,6 @@ def test_outcome_and_failure_require_status():
         Failure("x")
 
 
-# @lat: [[tests#Outcomes#Returned and raised outcomes#Success outcomes]]
 def test_outcome_created_and_accepted_responses(outcomes_client):
     r = outcomes_client("POST", "/created")
     assert r.status_code == 201
@@ -231,7 +229,6 @@ def test_outcome_created_and_accepted_responses(outcomes_client):
     assert "content-type" not in r.headers
 
 
-# @lat: [[tests#Outcomes#Returned and raised outcomes#Bodyless outcomes]]
 def test_outcome_bodyless_responses(outcomes_client):
     r = outcomes_client("DELETE", "/no-content")
     assert (r.status_code, r.content) == (204, b"")
@@ -263,7 +260,6 @@ def test_outcome_bodyless_responses(outcomes_client):
     assert "content-length" not in r.headers
 
 
-# @lat: [[tests#Outcomes#Returned and raised outcomes#Returned vs raised failures]]
 @pytest.mark.parametrize(
     "path",
     ["/fail-return", "/fail-raise"],
@@ -277,7 +273,6 @@ def test_outcome_returned_and_raised_failure_responses(outcomes_client, path):
     assert "err_cookie=1" in res.headers["set-cookie"]
 
 
-# @lat: [[tests#Outcomes#Returned and raised outcomes#Custom failure media type]]
 def test_outcome_problem_struct_failure_response(outcomes_client):
     r_prob = outcomes_client("GET", "/fail-struct")
     assert r_prob.status_code == 404
@@ -285,7 +280,6 @@ def test_outcome_problem_struct_failure_response(outcomes_client):
     assert r_prob.json() == {"title": "No such item", "status": 404}
 
 
-# @lat: [[tests#Outcomes#Returned and raised outcomes#Failure payload wrapping]]
 def test_failure_string_wrapping_and_generic_subclasses():
     # Failure[str] and subclasses of Failure[str] preserve raw str payloads, while
     # default NotFound("gone") and NotFound[ErrorDetail]("gone") wrap in ErrorDetail.
@@ -342,7 +336,6 @@ def test_failure_string_wrapping_and_generic_subclasses():
     assert json.loads(rve.body) == {"detail": rve.errors}
 
 
-# @lat: [[tests#Outcomes#Returned failures reach error boundaries]]
 def test_returned_failure_reaches_error_boundary():
     seen: list[str] = []
 
@@ -371,7 +364,6 @@ def test_returned_failure_reaches_error_boundary():
     assert seen == ["NotFound", "NotFound"]
 
 
-# @lat: [[tests#Checked Depends#Short-circuiting and caching]]
 def test_depends_short_circuit_nested_and_cached():
     calls: list[str] = []
 
@@ -541,7 +533,6 @@ def return_annotation_openapi_schema():
     return app.openapi()
 
 
-# @lat: [[tests#Outcomes#OpenAPI from return annotations#Handler, deps, and guards]]
 def test_openapi_return_annotations_combines_handler_deps_and_guards(
     return_annotation_openapi_schema,
 ):
@@ -575,7 +566,6 @@ def test_openapi_return_annotations_combines_handler_deps_and_guards(
     }
 
 
-# @lat: [[tests#Outcomes#OpenAPI from return annotations#Envelopes and media types]]
 def test_openapi_return_annotations_envelopes_and_problem_media_type(
     return_annotation_openapi_schema,
 ):
@@ -596,7 +586,6 @@ def test_openapi_return_annotations_envelopes_and_problem_media_type(
     }
 
 
-# @lat: [[tests#Outcomes#OpenAPI from return annotations#Bodyless, unions, bearer]]
 def test_openapi_return_annotations_bodyless_plain_unions_and_bearer(
     return_annotation_openapi_schema,
 ):
@@ -626,7 +615,6 @@ def test_openapi_return_annotations_bodyless_plain_unions_and_bearer(
     assert bearer_res["401"]["description"] == "Unauthorized"
 
 
-# @lat: [[tests#Outcomes#OpenAPI from return annotations#Aliases and generics]]
 def test_openapi_return_annotations_annotated_and_generic_aliases(
     return_annotation_openapi_schema,
 ):
@@ -675,7 +663,6 @@ def test_openapi_return_annotations_annotated_and_generic_aliases(
     }
 
 
-# @lat: [[tests#Outcomes#OpenAPI from return annotations#Union meta and dep 200]]
 def test_openapi_return_annotations_annotated_unions_and_dep_override(
     return_annotation_openapi_schema,
 ):
@@ -705,7 +692,6 @@ def test_openapi_return_annotations_annotated_unions_and_dep_override(
     assert dep_200["200"]["description"] == "Custom 200"
 
 
-# @lat: [[tests#Outcomes#Queue retry on returned and raised Failure]]
 @pytest.mark.parametrize("mode", ["return", "raise"])
 def test_queue_retry_on_returned_and_raised_failure(
     tmp_path, isolated_project_imports, monkeypatch, mode
@@ -799,7 +785,6 @@ class ApiUnprocessable(UnprocessableContent[Problem]):
         super().__init__(Problem(title=title, status=self.status))
 
 
-# @lat: [[tests#Boundary#Recover matching and order]]
 def test_boundary_recover_matching_order_and_wrappers():
     events: list[str] = []
 
@@ -895,7 +880,6 @@ def test_boundary_recover_matching_order_and_wrappers():
     assert (r_any2.status_code, r_any2.json()) == (400, {"detail": "any:404"})
 
 
-# @lat: [[tests#Boundary#OpenAPI recover replacement]]
 def test_boundary_openapi_recover_replaces_422():
     def invalid(request: Request, error: RequestValidationError) -> ApiUnprocessable:
         return ApiUnprocessable("invalid input")
@@ -989,7 +973,6 @@ def test_boundary_openapi_recover_replaces_422():
     }
 
 
-# @lat: [[tests#Boundary#Local schedule runner ignores boundary]]
 def test_local_schedule_runner_ignores_boundary(tmp_path, isolated_project_imports):
     app_dir = tmp_path / "app"
     (app_dir / "ret").mkdir(parents=True)
@@ -1030,7 +1013,6 @@ def test_local_schedule_runner_ignores_boundary(tmp_path, isolated_project_impor
     assert exc_info.value.content.detail == "raised"
 
 
-# @lat: [[tests#Outcomes#Static typing fixtures]]
 def test_typing_fixtures():
     repo_root = Path(__file__).parent.parent
     ok_file = repo_root / "tests" / "typing" / "ok.py"
@@ -1089,7 +1071,6 @@ type _MyOK = OK[int]
 type _GenericOK[T] = OK[T]
 
 
-# @lat: [[tests#Outcomes#Outcome type aliases]]
 def test_outcome_type_alias_route_and_resolve_content():
     from chano.responses import resolve_outcome_content
 

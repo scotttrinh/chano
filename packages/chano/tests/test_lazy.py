@@ -19,7 +19,6 @@ from tests.helpers import (
 )
 
 
-# @lat: [[tests#Lazy values#Sync lazy creates once]]
 @pytest.mark.parametrize("value", [None, 0, "", False, [], object()])
 def test_lazy_sync_creates_once(value):
     calls = []
@@ -43,7 +42,6 @@ def test_lazy_sync_creates_once(value):
     assert len(calls) == 1
 
 
-# @lat: [[tests#Lazy values#Async lazy creates once]]
 @pytest.mark.parametrize("value", [None, 0, object()])
 def test_lazy_async_creates_once(value):
     calls = []
@@ -66,7 +64,6 @@ def test_lazy_async_creates_once(value):
     assert len(calls) == 1
 
 
-# @lat: [[tests#Lazy values#Failed creation is not cached]]
 def test_lazy_failure_is_retried():
     attempts = []
 
@@ -105,7 +102,6 @@ def test_lazy_failure_is_retried():
     assert len(async_attempts) == 2
 
 
-# @lat: [[tests#Lazy values#Cancelled waiter keeps creation]]
 def test_lazy_cancelled_waiter_does_not_cancel_creation():
     calls = []
     release = None
@@ -135,7 +131,6 @@ def test_lazy_cancelled_waiter_does_not_cancel_creation():
     assert len(calls) == 1
 
 
-# @lat: [[tests#Lazy values#Lazy as a dependency]]
 def test_lazy_as_dependency(tmp_path, isolated_project_imports):
     project = tmp_path / "clients"
     write_project(
@@ -177,7 +172,6 @@ def test_lazy_as_dependency(tmp_path, isolated_project_imports):
     assert all("parameters" not in op for op in operations.values())
 
 
-# @lat: [[tests#Lazy values#Lazy exports]]
 def test_lazy_exports():
     assert params_module.lazy is lazy
     get = lazy(lambda: 1)
@@ -185,7 +179,6 @@ def test_lazy_exports():
     assert not inspect.iscoroutinefunction(get)
 
 
-# @lat: [[tests#Lazy values#Async lazy across event loops]]
 def test_lazy_async_shared_across_event_loops():
     calls = []
     started = threading.Event()
@@ -217,7 +210,6 @@ def test_lazy_async_shared_across_event_loops():
     assert len(calls) == 1
 
 
-# @lat: [[tests#Lazy values#Async callable instance factory]]
 def test_lazy_async_callable_instance(tmp_path, isolated_project_imports):
     project = tmp_path / "callable"
     write_project(
@@ -247,7 +239,6 @@ def asyncio_errors(caplog) -> list[str]:
     return [r.getMessage() for r in caplog.records if r.name == "asyncio"]
 
 
-# @lat: [[tests#Lazy values#Async factory raising synchronously]]
 def test_lazy_async_factory_raising_synchronously():
     attempts = []
 
@@ -268,7 +259,6 @@ def test_lazy_async_factory_raising_synchronously():
     assert len(attempts) == 2
 
 
-# @lat: [[tests#Lazy values#Creation outlives its initiator]]
 def test_lazy_creation_outlives_dropped_initiator(caplog):
     # Only the shared state can keep the creation task alive: its future is
     # weakly held here and referenced by nothing else.
@@ -302,7 +292,6 @@ def test_lazy_creation_outlives_dropped_initiator(caplog):
     assert asyncio_errors(caplog) == []
 
 
-# @lat: [[tests#Lazy values#Abandoned waiter after failure]]
 def test_lazy_abandoned_waiter_after_failure(caplog):
     gate = threading.Event()
 

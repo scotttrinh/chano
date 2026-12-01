@@ -74,7 +74,6 @@ def item_csv(item: Item) -> str:
     return f"{item.id},{item.name}"
 
 
-# @lat: [[tests#Representations#Undecorated route produces JSON only]]
 def test_undecorated_route_produces_json_only():
     app = Chano()
 
@@ -109,7 +108,6 @@ def test_undecorated_route_produces_json_only():
         assert "detail" in res.json()
 
 
-# @lat: [[tests#Representations#Stack is the complete list]]
 def test_stack_is_complete_list_html_only_rejects_json():
     app = Chano()
 
@@ -134,7 +132,6 @@ def test_stack_is_complete_list_html_only_rejects_json():
     assert json_res.headers["content-type"].startswith("application/json")
 
 
-# @lat: [[tests#Representations#Selection by q-value, specificity, and stack order]]
 def test_selection_by_q_value_specificity_and_stack_order():
     app = Chano()
 
@@ -199,7 +196,6 @@ def test_selection_by_q_value_specificity_and_stack_order():
     assert res_excl.headers["content-type"].startswith("text/markdown")
 
 
-# @lat: [[tests#Representations#Missing, empty, and wildcard Accept]]
 @pytest.mark.parametrize(
     "headers",
     [
@@ -229,7 +225,6 @@ def test_missing_empty_and_wildcard_accept_select_top_decorator(
     assert res.text == "# widget"
 
 
-# @lat: [[tests#Representations#Browser Accept selects HTML]]
 def test_browser_accept_selects_html_when_in_stack():
     app = Chano()
 
@@ -247,7 +242,6 @@ def test_browser_accept_selects_html_when_in_stack():
     assert res.text == "<h1>widget</h1>"
 
 
-# @lat: [[tests#Representations#Duplicate media types fail at load]]
 def test_duplicate_media_type_raises_at_load(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -279,7 +273,6 @@ def test_duplicate_media_type_raises_at_load(
             return OK(Item(id=1, name="x"))
 
 
-# @lat: [[tests#Representations#Third-party representation factory and object]]
 def test_third_party_representation_factory_and_object():
     app = Chano()
     seen: list[SelectedRepresentation | None] = []
@@ -318,7 +311,6 @@ def test_third_party_representation_factory_and_object():
     ]
 
 
-# @lat: [[tests#Representations#406 runs before handler and guards]]
 def test_406_returned_before_handler_guards_and_decoding_with_json_body():
     app = Chano()
     events: list[str] = []
@@ -371,7 +363,6 @@ def test_406_returned_before_handler_guards_and_decoding_with_json_body():
     assert events == []
 
 
-# @lat: [[tests#Representations#Outcome status, headers, cookies, and Rendered headers]]
 def test_outcome_status_headers_cookies_and_rendered_headers_survive_view():
     app = Chano()
 
@@ -427,7 +418,6 @@ def test_outcome_status_headers_cookies_and_rendered_headers_survive_view():
     assert res_raw.text == "<p><em>unescaped</em></p>"
 
 
-# @lat: [[tests#Representations#Views receive Request and shared Depends cache]]
 def test_view_receives_request_and_shared_depends_cache():
     app = Chano()
     shared_calls = 0
@@ -492,7 +482,6 @@ def test_view_receives_request_and_shared_depends_cache():
     )
 
 
-# @lat: [[tests#Representations#Sync and async views]]
 def test_sync_and_async_views():
     app = Chano()
 
@@ -524,7 +513,6 @@ def test_sync_and_async_views():
     assert r_async.text == "async:widget:GET"
 
 
-# @lat: [[tests#Representations#Bodyless outcomes and raw Responses skip views]]
 def test_bodyless_outcomes_and_raw_responses_skip_views():
     app = Chano()
     view_calls = 0
@@ -623,7 +611,6 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
     )
 
 
-# @lat: [[tests#Representations#Vary Accept only with multiple representations]]
 def test_vary_accept_added_only_with_multiple_representations():
     app = Chano()
 
@@ -692,7 +679,6 @@ def test_vary_accept_added_only_with_multiple_representations():
     assert r_wrap.headers["vary"] == "Accept"
 
 
-# @lat: [[tests#Representations#Failures reach recover with request.representation]]
 def test_failure_reaches_recover_with_request_representation_set():
     app = Chano()
     seen: list[tuple[int, SelectedRepresentation | None]] = []
@@ -752,7 +738,6 @@ def test_failure_reaches_recover_with_request_representation_set():
     ]
 
 
-# @lat: [[tests#Representations#Pinned static signature traps]]
 def test_signature_pins_in_ty(tmp_path: Path):
     """Pin the two silent-regression traps in ty:
 

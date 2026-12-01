@@ -35,7 +35,6 @@ class SafeHtml:
         return self._raw
 
 
-# @lat: [[tests#Chano HTMX#HTML error recovery and JSON passthrough]]
 def test_html_error_recover_renders_html_and_reraises_for_json():
     def error_view(failure: Failure[Any]) -> Rendered[PageMeta]:
         return Rendered(

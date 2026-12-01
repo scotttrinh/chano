@@ -14,7 +14,6 @@ from chano.cli import main as cli_main
 from tests.helpers import make_client, write_project
 
 
-# @lat: [[tests#CLI#Dev app factory]]
 def test_cli_dev_app_serves_routes_and_static(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: Any
 ):
@@ -34,7 +33,6 @@ def test_cli_dev_app_serves_routes_and_static(
     assert client("GET", "/hello.txt").text == "hello dev\n"
 
 
-# @lat: [[tests#CLI#Dev command delegates to uvicorn]]
 def test_cli_dev_command_delegates_to_uvicorn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: Any
 ):
@@ -68,7 +66,6 @@ def test_cli_dev_command_delegates_to_uvicorn(
     assert kwargs["reload_includes"] == expected_includes
 
 
-# @lat: [[tests#CLI#Dev propagates non-uvicorn import errors]]
 def test_cli_dev_propagates_non_uvicorn_import_error(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -85,7 +82,6 @@ def test_cli_dev_propagates_non_uvicorn_import_error(
         cli_main(["dev"])
 
 
-# @lat: [[tests#CLI#Empty queue and schedule lists]]
 def test_cli_empty_queue_and_schedule_lists(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], isolated_project_imports: Any
 ):
@@ -104,7 +100,6 @@ def test_cli_empty_queue_and_schedule_lists(
     assert capsys.readouterr().out == "(no schedules)\n"
 
 
-# @lat: [[tests#CLI#Queue and schedule result formatting]]
 def test_cli_result_formatting_for_none_response_and_non_json(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -167,7 +162,6 @@ def test_cli_result_formatting_for_none_response_and_non_json(
     assert capsys.readouterr().out == "opaque-value\n"
 
 
-# @lat: [[tests#CLI#Invalid arguments exit with usage error]]
 @pytest.mark.parametrize(
     "argv",
     [[], ["unknown"], ["queue"], ["schedule"]],
@@ -185,7 +179,6 @@ def test_cli_error_exits(argv: list[str], capsys: pytest.CaptureFixture[str]):
     assert "usage: chano" in capsys.readouterr().err
 
 
-# @lat: [[tests#CLI#Routes command lists discovered routes in match order]]
 def test_cli_routes_lists_discovered_routes_in_match_order(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -238,7 +231,6 @@ def test_cli_routes_lists_discovered_routes_in_match_order(
     assert capsys.readouterr().out.splitlines() == expected
 
 
-# @lat: [[tests#CLI#Routes command respects base_path and empty apps]]
 def test_cli_routes_respects_base_path_and_empty_app(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

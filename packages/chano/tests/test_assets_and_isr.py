@@ -18,7 +18,6 @@ from chano.config import AssetConfig, load_config
 from chano.responses import static_url
 
 
-# @lat: [[tests#Static assets and ISR#Asset config and static_url hashing]]
 def test_assets_config_parses_and_static_url_hashes(tmp_path: Path):
     (tmp_path / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "0.1.0"\n'
@@ -87,7 +86,6 @@ def test_static_url_options_and_edge_cases(tmp_path: Path):
     assert static_url("/../secret.txt", public_dir=public) == "/../secret.txt"
 
 
-# @lat: [[tests#Static assets and ISR#Build hooks and dev watchers]]
 def test_build_runs_asset_hooks_before_copying_public(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -155,7 +153,6 @@ def test_dev_spawns_and_terminates_asset_watchers(
     assert spawned[0].poll() is not None
 
 
-# @lat: [[tests#Static assets and ISR#Prerender and ISR build outputs]]
 def test_prerender_and_isr_build_outputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
 ):
@@ -281,7 +278,6 @@ def test_prerender_root_json_base_path_and_bypass_token(
     assert (out / "functions" / "form.func").is_dir()
 
 
-# @lat: [[tests#Static assets and ISR#Prerender mixed methods and validation]]
 def test_prerender_with_base_path_and_validation_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
 ):
@@ -452,7 +448,6 @@ def test_dev_terminates_watcher_process_group(
     assert not alive
 
 
-# @lat: [[tests#Static assets and ISR#Cached route single representation]]
 @pytest.mark.parametrize("cache_line", ["prerender = True", "revalidate = 60"])
 def test_cached_route_rejects_multiple_representations(
     tmp_path: Path, isolated_project_imports: None, cache_line: str
@@ -754,7 +749,6 @@ def test_cached_route_rejects_differing_get_and_head_representations(
     assert "text/html" in msg
 
 
-# @lat: [[tests#Static assets and ISR#Cached route layouts and Accept]]
 def test_cached_route_layout_always_renders_full_document(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -848,7 +842,6 @@ def test_cached_route_layout_always_renders_full_document(
         assert "vary" not in resp.headers
 
 
-# @lat: [[tests#Static assets and ISR#Asset manifest written into function bundles]]
 def test_build_writes_asset_manifest_into_every_function_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
 ):
@@ -904,7 +897,6 @@ def test_build_writes_asset_manifest_into_every_function_bundle(
         assert json.loads(manifest_path.read_text()) == expected
 
 
-# @lat: [[tests#Static assets and ISR#static_url manifest lookup and missing paths]]
 def test_static_url_uses_manifest_without_public_and_raises_on_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -937,7 +929,6 @@ def test_static_url_uses_manifest_without_public_and_raises_on_unknown(
         static_url("/other.css", public_dir=None, manifest={"app.css": "deadbeef"})
 
 
-# @lat: [[tests#Static assets and ISR#static_url disk mtime caching]]
 def test_static_url_caches_disk_hash_by_mtime(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -976,7 +967,6 @@ def test_static_url_caches_disk_hash_by_mtime(
     assert read_count == 2
 
 
-# @lat: [[tests#Static assets and ISR#Prerender and function static_url parity]]
 def test_prerendered_and_function_rendered_emit_same_static_url(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
 ):

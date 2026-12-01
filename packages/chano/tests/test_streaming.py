@@ -33,7 +33,6 @@ def sync_chunks():
     yield from (b"one ", "two ", b"three")
 
 
-# @lat: [[tests#Streaming responses#Streams chunks in order]]
 @pytest.mark.parametrize(
     "make_content",
     [async_chunks, sync_chunks, lambda: [b"one ", "two ", b"three"]],
@@ -90,7 +89,6 @@ _SSE_DEFAULT_HEADERS = {
 }
 
 
-# @lat: [[tests#Streaming responses#HEAD skips producer]]
 @pytest.mark.parametrize(
     ("make_response", "expected_headers"),
     [
@@ -159,7 +157,6 @@ async def endless_async(closed: list):
         closed.append(True)
 
 
-# @lat: [[tests#Streaming disconnect]]
 @pytest.mark.parametrize(
     "producer", [endless_async, endless_sync], ids=["async", "sync"]
 )
@@ -194,7 +191,6 @@ class Point(msgspec.Struct):
     y: int
 
 
-# @lat: [[tests#SSE framing]]
 def test_sse_response_framing_and_pings():
     state: dict = {}
 
@@ -254,7 +250,6 @@ def test_sse_response_framing_and_pings():
         ServerSentEvent(data="x", id="1\r2")
 
 
-# @lat: [[tests#Streaming fast producer disconnect]]
 def test_streaming_response_disconnect_interrupts_fast_producer():
     """Neither the producer nor ``send`` suspends, yet a disconnect wins."""
     closed: list = []
@@ -285,7 +280,6 @@ def test_streaming_response_disconnect_interrupts_fast_producer():
     assert closed == [True]
 
 
-# @lat: [[tests#Streaming receive errors]]
 def test_streaming_response_propagates_receive_errors():
     closed: list = []
 
@@ -298,7 +292,6 @@ def test_streaming_response_propagates_receive_errors():
     assert closed == [True]
 
 
-# @lat: [[tests#Streaming cancellation during cleanup]]
 def test_streaming_response_cancel_during_disconnect_cleanup():
     async def run():
         disconnect = asyncio.Event()
@@ -338,7 +331,6 @@ def test_streaming_response_cancel_during_disconnect_cleanup():
     asyncio.run(asyncio.wait_for(run(), timeout=5))
 
 
-# @lat: [[tests#SSE headers and ping validation#Enforces SSE headers]]
 def test_sse_response_enforces_headers():
     response = SSEResponse(
         ["a"],
@@ -357,7 +349,6 @@ def test_sse_response_enforces_headers():
     SSEResponse(["a"], ping=0.5)
 
 
-# @lat: [[tests#SSE headers and ping validation#Rejects invalid ping]]
 @pytest.mark.parametrize(
     "ping",
     [0, -1, 0.0, float("nan"), float("inf"), float("-inf")],
@@ -388,7 +379,6 @@ def _messages_receive(messages: list[dict]):
     return receive
 
 
-# @lat: [[tests#Request body streaming#Streams chunks incrementally]]
 def test_request_stream_incremental(tmp_path):
     """Each chunk reaches the handler before the next chunk is sent."""
     target = tmp_path / "upload.bin"
@@ -438,7 +428,6 @@ def test_request_stream_incremental(tmp_path):
     ]
 
 
-# @lat: [[tests#Request body streaming#Empty body yields zero chunks]]
 def test_request_stream_empty_body():
     async def handler(request: Request):
         chunks = [chunk.decode() async for chunk in request.stream()]
@@ -452,7 +441,6 @@ def test_request_stream_empty_body():
     assert _json_body(sent) == {"chunks": []}
 
 
-# @lat: [[tests#Request body streaming#Stream after body yields cached bytes]]
 @pytest.mark.parametrize(
     ("payload", "expected"),
     [
@@ -489,7 +477,6 @@ async def _body_after_stream(request: Request) -> None:
     await request.body()
 
 
-# @lat: [[tests#Request body streaming#Consumed stream raises RuntimeError]]
 @pytest.mark.parametrize(
     "reader",
     [
@@ -522,7 +509,6 @@ async def _read_via_body(request: Request) -> None:
     await request.body()
 
 
-# @lat: [[tests#Request body streaming#Disconnect raises ClientDisconnect]]
 @pytest.mark.parametrize(
     "reader",
     [
@@ -549,7 +535,6 @@ def test_request_disconnect_raises_client_disconnect(reader):
     assert _json_body(sent) == {"disconnected": True}
 
 
-# @lat: [[tests#Request body streaming#Unexpected ASGI message raises RuntimeError]]
 def test_request_stream_unexpected_message_raises():
     async def handler(request: Request):
         try:
@@ -565,7 +550,6 @@ def test_request_stream_unexpected_message_raises():
     assert _json_body(sent) == {"error": "Unexpected ASGI message: 'websocket.receive'"}
 
 
-# @lat: [[tests#Request body streaming#Full-duplex echo with StreamingResponse]]
 def test_streaming_response_from_request_stream_full_duplex():
     """StreamingResponse(request.stream()) echoes all chunks without stealing."""
     chunks = [b"alpha", b"beta", b"gamma"]
@@ -601,7 +585,6 @@ def test_streaming_response_from_request_stream_full_duplex():
     assert [m["more_body"] for m in bodies] == [True, True, True, False]
 
 
-# @lat: [[tests#Request body streaming#Disconnect after stream cancels response]]
 def test_streaming_response_observes_disconnect_after_request_stream_finishes():
     """After request.stream() finishes, http.disconnect still cancels the stream."""
     closed: list[bool] = []
@@ -646,7 +629,6 @@ def test_streaming_response_observes_disconnect_after_request_stream_finishes():
     assert closed == [True]
 
 
-# @lat: [[tests#Request body streaming#Disconnect during stream stops response]]
 def test_streaming_response_disconnect_during_request_stream():
     """A disconnect seen by request.stream() is replayed to the response listener."""
     saw_disconnect: list[bool] = []
@@ -689,7 +671,6 @@ def test_streaming_response_disconnect_during_request_stream():
     assert receive_calls == 2
 
 
-# @lat: [[tests#Request body streaming#SSEResponse receives all request stream chunks]]
 def test_sse_response_from_request_stream_no_stolen_chunks():
     """SSEResponse(request.stream()) delivers every chunk without listener theft."""
     incoming = iter(
@@ -718,7 +699,6 @@ def test_sse_response_from_request_stream_no_stolen_chunks():
     assert bodies == [*expected, b""]
 
 
-# @lat: [[tests#Request body streaming#Disconnect while paused on terminal chunk]]
 def test_streaming_response_disconnect_while_paused_on_terminal_chunk():
     """A producer pausing inside the terminal-chunk iteration still sees disconnect."""
     closed: list[bool] = []
@@ -754,7 +734,6 @@ def test_streaming_response_disconnect_while_paused_on_terminal_chunk():
     assert closed == [True]
 
 
-# @lat: [[tests#Request body streaming#StreamingResponse ignores ClientDisconnect]]
 def test_streaming_response_request_stream_disconnect_exits_cleanly():
     """Direct StreamingResponse(request.stream()) treats ClientDisconnect as normal."""
     first_sent = asyncio.Event()
@@ -780,7 +759,6 @@ def test_streaming_response_request_stream_disconnect_exits_cleanly():
     assert [m["body"] for m in body_messages(sent)] == [b"first"]
 
 
-# @lat: [[tests#Request body streaming#Lazy stream after await loses no chunks]]
 def test_streaming_response_lazy_request_stream_after_await():
     """Calling request.stream() after an await in a producer receives every chunk."""
     incoming = iter(
@@ -812,7 +790,6 @@ def test_streaming_response_lazy_request_stream_after_await():
     assert [m["more_body"] for m in bodies] == [True, True, True, False]
 
 
-# @lat: [[tests#Request body streaming#Backpressure prevents draining receive ahead]]
 def test_streaming_response_request_stream_backpressure():
     """While send() is blocked on chunk 1, receive() is not drained ahead."""
 

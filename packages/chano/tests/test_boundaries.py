@@ -101,7 +101,6 @@ def middleware_project(tmp_path, isolated_project_imports):
     return serve, events
 
 
-# @lat: [[tests#Middleware#Runs outer to inner]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_middleware_order(middleware_project, factory):
     serve, events = middleware_project
@@ -123,7 +122,6 @@ def test_middleware_order(middleware_project, factory):
     assert events == ["root>", "handler", "<root:200"]
 
 
-# @lat: [[tests#Middleware#Short-circuits]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_middleware_short_circuit(middleware_project, factory):
     serve, events = middleware_project
@@ -134,7 +132,6 @@ def test_middleware_short_circuit(middleware_project, factory):
     assert events == ["root>", "group>", "<root:418"]  # no admin, no handler
 
 
-# @lat: [[tests#Middleware#Sees the error response]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_middleware_sees_error_response(middleware_project, factory):
     serve, events = middleware_project
@@ -159,7 +156,6 @@ def test_middleware_sees_error_response(middleware_project, factory):
     assert events == [*chain, "handler", "<admin:500", "<group:500", "<root:500"]
 
 
-# @lat: [[tests#Middleware#Middleware errors get the default mapping]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_middleware_exception(middleware_project, factory):
     serve, events = middleware_project
@@ -184,7 +180,6 @@ def test_middleware_exception(middleware_project, factory):
     assert "x-seen-root" not in response.headers
 
 
-# @lat: [[tests#Middleware#Skips unmatched paths but runs on 405]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_middleware_unmatched_and_405(middleware_project, factory):
     serve, events = middleware_project
@@ -219,7 +214,6 @@ def test_middleware_unmatched_and_405(middleware_project, factory):
     assert events == []
 
 
-# @lat: [[tests#Middleware#Skips dev files]]
 def test_middleware_skips_dev_files(middleware_project):
     serve, events = middleware_project
     assert serve("dev", "GET", "/hello.txt").text == "static\n"
@@ -228,7 +222,6 @@ def test_middleware_skips_dev_files(middleware_project):
     assert events == []
 
 
-# @lat: [[tests#Boundary#Invalid boundary.py]]
 @pytest.mark.parametrize(
     "source",
     [
@@ -254,7 +247,6 @@ def test_invalid_boundary_file(tmp_path, isolated_project_imports, source):
             make_app()
 
 
-# @lat: [[tests#Boundary#Non-response wrap result]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_middleware_non_response(tmp_path, isolated_project_imports, factory):
     write_project(
@@ -279,7 +271,6 @@ def test_middleware_non_response(tmp_path, isolated_project_imports, factory):
     assert response.text == "Internal Server Error"
 
 
-# @lat: [[tests#Boundary#Conflicting boundaries for one path]]
 def test_boundary_conflicting_chains():
     from chano import Boundary, Chano
 
@@ -353,7 +344,6 @@ def error_project(tmp_path, isolated_project_imports):
     return serve, events
 
 
-# @lat: [[tests#Error boundaries#Nearest recover wins]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_error_nearest_wins(error_project, factory):
     serve, events = error_project
@@ -400,7 +390,6 @@ def test_error_nearest_wins(error_project, factory):
     assert not [event for event in events if "!" in event]
 
 
-# @lat: [[tests#Error boundaries#Re-raising passes to the next ancestor]]
 @pytest.mark.parametrize("factory", FACTORIES)
 @pytest.mark.parametrize(
     ("actions", "ran", "expected"),
@@ -440,7 +429,6 @@ def test_error_reraise(error_project, factory, actions, ran, expected):
     assert response.headers["x-seen-root"] == str(response.status_code)
 
 
-# @lat: [[tests#Error boundaries#Non-response result]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_error_non_response(error_project, factory):
     serve, events = error_project
@@ -459,7 +447,6 @@ def test_error_non_response(error_project, factory):
     assert (response.status_code, response.text) == (500, "Internal Server Error")
 
 
-# @lat: [[tests#Error boundaries#Unhandled errors get the default mapping]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_error_unhandled_default(error_project, tmp_path, factory):
     serve, events = error_project
@@ -491,7 +478,6 @@ def test_error_unhandled_default(error_project, tmp_path, factory):
     assert (response.status_code, response.text) == (500, "Internal Server Error")
 
 
-# @lat: [[tests#Error boundaries#Wrapper errors skip recover]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_error_skips_middleware_errors(error_project, factory):
     serve, events = error_project
@@ -516,7 +502,6 @@ ASYNC_RESULT = (
 )
 
 
-# @lat: [[tests#Boundary#Awaitable recover handlers]]
 @pytest.mark.filterwarnings("error::RuntimeWarning")
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_error_awaitable_handlers(tmp_path, isolated_project_imports, factory):

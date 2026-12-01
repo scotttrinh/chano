@@ -20,7 +20,6 @@ from tests.helpers import (
 )
 
 
-# @lat: [[tests#Background work with after()#Runs after response body]]
 def test_after_runs_sync_and_async_after_response_sent():
     import threading
 
@@ -95,7 +94,6 @@ def test_after_runs_sync_and_async_after_response_sent():
     assert nested_error == [RuntimeError]
 
 
-# @lat: [[tests#Background work with after()#Logs exceptions safely]]
 def test_after_logs_exceptions_without_affecting_response_or_other_tasks(capsys):
     from chano import after
 
@@ -135,7 +133,6 @@ def test_after_logs_exceptions_without_affecting_response_or_other_tasks(capsys)
     assert "CancelledError: inner cancel" in err
 
 
-# @lat: [[tests#Background work with after()#Outside request raises RuntimeError]]
 def test_after_outside_request_raises():
     from chano import after
 
@@ -183,7 +180,6 @@ def test_after_outside_request_raises():
     assert detached_errors == [RuntimeError]
 
 
-# @lat: [[tests#Background work with after()#Runs on disconnect and send error]]
 def test_after_runs_on_disconnect_and_send_error():
     from chano import StreamingResponse, after
 
@@ -254,7 +250,6 @@ def test_after_runs_on_disconnect_and_send_error():
     assert ran == ["after-broken-pipe"]
 
 
-# @lat: [[tests#Background work with after()#Cancellation and callback GC]]
 def test_after_request_cancellation_and_callback_gc():
     import gc
     import weakref
@@ -406,7 +401,6 @@ def test_after_request_cancellation_and_callback_gc():
     asyncio.run(check_gc_with_detached_task())
 
 
-# @lat: [[tests#Background work with after()#wait_until backend and backend validation]]
 def test_after_wait_until_backend_and_validation(
     tmp_path, isolated_project_imports, monkeypatch, capsys
 ):
@@ -497,7 +491,6 @@ def test_after_wait_until_backend_and_validation(
     assert "RuntimeError: wait_until boom" in capsys.readouterr().err
 
 
-# @lat: [[tests#Background work with after()#Build entrypoint and vercel install]]
 def test_build_after_entrypoint_and_vercel_install(
     tmp_path, isolated_project_imports, monkeypatch, stub_build_install
 ):

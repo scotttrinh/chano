@@ -1,15 +1,11 @@
-# Chano Knowledge Graph
+# Chano execution model
 
-High-level architecture, domain rules, design decisions, and test specifications for Chano, a serverless-first Python web framework.
+Chano turns a Python app tree into HTTP endpoints. Locally one ASGI app serves the whole tree; on Vercel, a request goes to a static file or a function that loads only its assigned routes and ancestors.
 
-- [[overview]] — Purpose, serverless-first model, and core design decisions
-- [[config]] — `[tool.chano]` and `[[tool.vercel.workflows]]` project config, `base_path`, and full request paths
-- [[routing]] — File-system routing, specificity ordering, and ASGI request handling
-- [[responses]] — Buffered, streaming and server-sent event responses
-- [[representations]] — Declared route representations, typed views, and pre-handler Accept selection
-- [[layouts]] — Nested layouts, slot updates, `Vary` merging, and view-to-layout metadata checks
-- [[params]] — Signature-driven parameter resolution, validation, and dependencies
-- [[vercel-primitives]] — Vercel Queues, Schedules, and Workflows integration
-- [[build]] — Vercel Build Output API v3 bundling and static OpenAPI generation
-- [[htmx]] — First-class HTMX support via the `chano-htmx` workspace package
-- [[tests]] — Test specifications anchored to the test suite
+[[packages/chano/src/chano/routing.py#create_app|Local discovery]] and [[packages/chano/src/chano/routing.py#create_resolved_app|deployed function startup]] use the same [[packages/chano/src/chano/routing.py#_add_route|route registration]]. For a matched route, [[packages/chano/src/chano/app.py#Chano#_endpoint_call|dispatch]] checks the method and origin, selects the representation, resolves guards and inputs, then calls the handler. A typed result can become a rendered page; a raw response controls its own bytes.
+
+- [[routing]] — Which URL does a folder own, and whose policies apply?
+- [[handlers]] — Where do inputs come from, how do responses stream, and what appears in OpenAPI?
+- [[representations]] — When does one handler return JSON, a full page, or an HTMX fragment?
+- [[build]] — Which files, functions, and rewrites serve the deployed app?
+- [[platform]] — How do queues, schedules, and workflows run outside public routing?

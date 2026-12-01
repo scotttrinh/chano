@@ -162,7 +162,6 @@ def inherited_serve(tmp_path, isolated_project_imports):
     return serve
 
 
-# @lat: [[tests#Inherited typed dependencies#Run root to leaf before the handler]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_inherited_dependencies_run_root_to_leaf(inherited_serve, factory):
     response, events = inherited_serve(
@@ -188,7 +187,6 @@ def test_inherited_dependencies_run_root_to_leaf(inherited_serve, factory):
     assert events == ["public"]
 
 
-# @lat: [[tests#Inherited typed dependencies#Rejection stops the handler]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_inherited_dependencies_reject_before_handler(inherited_serve, factory):
     for path, function in (("/admin", "admin"), ("/admin/reports", "admin/reports")):
@@ -206,7 +204,6 @@ def test_inherited_dependencies_reject_before_handler(inherited_serve, factory):
         assert events == ["group", "user", "admin-area", "admin"]
 
 
-# @lat: [[tests#Inherited typed dependencies#Check validation stops the handler]]
 def test_inherited_dependency_validation_stops_handler():
     calls: list[str] = []
 
@@ -228,7 +225,6 @@ def test_inherited_dependency_validation_stops_handler():
     assert calls == ["check", "handler"]
 
 
-# @lat: [[tests#Inherited typed dependencies#No check without a selected handler]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_inherited_dependencies_skip_404_and_405(inherited_serve, factory):
     response, events = inherited_serve(
@@ -245,7 +241,6 @@ def test_inherited_dependencies_skip_404_and_405(inherited_serve, factory):
     assert events == []
 
 
-# @lat: [[tests#Inherited typed dependencies#Documented once without running]]
 def test_inherited_dependencies_schema(tmp_path, isolated_project_imports):
     inherited_project(tmp_path)
     schema = make_client(create_app(tmp_path / "app"))("GET", "/openapi.json").json()
@@ -281,7 +276,6 @@ def test_inherited_dependencies_schema(tmp_path, isolated_project_imports):
     )
 
 
-# @lat: [[tests#Inherited typed dependencies#Declared response precedence]]
 def test_inherited_dependency_response_precedence():
     class Root401(Unauthorized):
         """root"""
@@ -357,7 +351,6 @@ def test_inherited_dependency_response_precedence():
     }
 
 
-# @lat: [[tests#Inherited typed dependencies#Shared inputs are documented once]]
 def test_shared_dependency_inputs_documented_once():
     def shared(q: int = 0) -> int:
         return q
@@ -389,7 +382,6 @@ def test_shared_dependency_inputs_documented_once():
     assert make_client(app)("GET", "/?q=2", headers={"x-key": "k"}).json() == 6
 
 
-# @lat: [[tests#Inherited typed dependencies#Trace roots and bundling]]
 def test_inherited_dependencies_trace_roots(
     tmp_path, isolated_project_imports, stub_build_install
 ):
@@ -446,7 +438,6 @@ def test_inherited_dependencies_trace_roots(
     assert bundled("public") == {"chano", "vercel-runtime"}
 
 
-# @lat: [[tests#Inherited typed dependencies#Async callable checks]]
 def test_async_callable_checks_block_the_handler():
     calls: list[str] = []
 
@@ -482,7 +473,6 @@ def test_async_callable_checks_block_the_handler():
     assert make_client(app)("GET", "/").json() == 5
 
 
-# @lat: [[tests#Inherited typed dependencies#Unhashable callable checks]]
 def test_unhashable_callable_checks(tmp_path, isolated_project_imports):
     write_project(
         tmp_path,
@@ -539,7 +529,6 @@ def test_unhashable_callable_checks(tmp_path, isolated_project_imports):
     assert [(p["name"], p["in"]) for p in parameters] == [("x-role", "header")]
 
 
-# @lat: [[tests#Inherited typed dependencies#Shared input stays required]]
 def test_shared_input_required_by_any_consumer():
     def check(q: str = "a") -> str:
         return q
@@ -566,7 +555,6 @@ class WholeB(msgspec.Struct):
     y: int
 
 
-# @lat: [[tests#Inherited typed dependencies#Body consumers across checks]]
 def test_body_consumers_across_checks():
     def whole_check(a: WholeA) -> int:
         return a.x
@@ -612,7 +600,6 @@ def test_body_consumers_across_checks():
     assert schema == {"$ref": "#/components/schemas/WholeB"}
 
 
-# @lat: [[tests#Inherited typed dependencies#Distinct equal callables]]
 def test_distinct_equal_callables_each_run():
     calls: list[str] = []
 
@@ -645,7 +632,6 @@ def test_distinct_equal_callables_each_run():
     assert calls == ["gate:False", "gate:True"]
 
 
-# @lat: [[tests#Inherited typed dependencies#Bound method checks run once]]
 def test_bound_method_check_runs_once():
     class Guard:
         def __init__(self) -> None:
@@ -669,7 +655,6 @@ def test_bound_method_check_runs_once():
     assert guard.calls == 1
 
 
-# @lat: [[tests#Inherited typed dependencies#Shared inputs keep every constraint]]
 def test_shared_inputs_keep_every_constraint():
     def check(
         n: Annotated[int, msgspec.Meta(ge=0)],
@@ -750,7 +735,6 @@ GENERATOR_CHECKS = [
 ]
 
 
-# @lat: [[tests#Inherited typed dependencies#Generator checks are rejected]]
 @pytest.mark.parametrize("check", GENERATOR_CHECKS)
 def test_generator_checks_are_rejected(tmp_path, isolated_project_imports, check):
     def handler() -> str:
@@ -784,7 +768,6 @@ def test_generator_checks_are_rejected(tmp_path, isolated_project_imports, check
             create_route_app(project / "app", "index")
 
 
-# @lat: [[tests#Inherited typed dependencies#Mixed list and scalar query inputs]]
 def test_mixed_list_and_scalar_query_inputs_are_rejected():
     def check(q: list[int]) -> None:
         return None
@@ -807,7 +790,6 @@ def test_mixed_list_and_scalar_query_inputs_are_rejected():
     assert parameter["schema"] == {"type": "array", "items": {"type": "integer"}}
 
 
-# @lat: [[tests#Inherited typed dependencies#Header names are case-insensitive]]
 def test_header_inputs_merge_case_insensitively():
     def check(key: Annotated[str, Header(alias="X-Key")]) -> str:
         return key
@@ -833,7 +815,6 @@ def test_header_inputs_merge_case_insensitively():
     assert client("GET", "/", headers={"X-KEY": "ab"}).json() == "ab"
 
 
-# @lat: [[tests#Inherited typed dependencies#Keyed body list and scalar consumers]]
 def test_keyed_body_list_and_any_consumers():
     def check(value: Annotated[Any, Body()], tag: Annotated[str, Body()] = "") -> None:
         return None
@@ -855,7 +836,6 @@ def test_keyed_body_list_and_any_consumers():
     assert client("POST", "/", json={"value": 1}).status_code == 422
 
 
-# @lat: [[tests#Inherited typed dependencies#Checks returning generators fail closed]]
 def test_checks_returning_generators_fail_closed():
     calls: list[str] = []
 

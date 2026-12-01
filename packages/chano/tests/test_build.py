@@ -27,7 +27,6 @@ from tests.helpers import (
 )
 
 
-# @lat: [[tests#Build plan]]
 def test_build_plan(tmp_path, isolated_project_imports):
     project = tmp_path / "shop"
     write_project(
@@ -102,7 +101,6 @@ def test_build_plan(tmp_path, isolated_project_imports):
     )
 
 
-# @lat: [[tests#Build emit]]
 def test_emit_build_preserves_public_and_config_isolation(
     tmp_path, isolated_project_imports, stub_build_install
 ):
@@ -173,7 +171,6 @@ def test_emit_build_preserves_public_and_config_isolation(
     assert (late_output / "static" / "late.txt").read_text() == "created"
 
 
-# @lat: [[tests#Build output layout]]
 @pytest.mark.slow
 def test_build_output_layout(output):
     config = json.loads((output / "config.json").read_text())
@@ -212,7 +209,6 @@ def test_build_output_layout(output):
     assert "maxDuration" not in json.loads(hello_config)
 
 
-# @lat: [[tests#Built function invocation]]
 @pytest.mark.slow
 def test_built_functions_handle_their_own_route(output):
     response = invoke(output, "api/items/[item_id]", "/api/items/42?q=1")
@@ -230,7 +226,6 @@ def test_built_functions_handle_their_own_route(output):
         assert json.loads(miss["body"]) == {"detail": "Not Found"}
 
 
-# @lat: [[tests#Prefixed build output]]
 @pytest.mark.slow
 def test_prefixed_build_output(prefixed_project, prefixed_output):
     output = prefixed_output
@@ -273,7 +268,6 @@ def test_prefixed_build_output(prefixed_project, prefixed_output):
     assert json.loads(miss["body"]) == {"detail": "Not Found"}
 
 
-# @lat: [[tests#Route module isolation]]
 def test_route_module_isolation(tmp_path, isolated_project_imports):
     for name in ["one", "two"]:
         write_project(
@@ -302,7 +296,6 @@ def test_route_module_isolation(tmp_path, isolated_project_imports):
     assert client("GET", "/v1+/~").json() == {"route": "tilde"}
 
 
-# @lat: [[tests#Symlinked app directory]]
 def test_symlinked_app_directory(tmp_path, isolated_project_imports):
     project = tmp_path / "linked"
     write_project(
@@ -328,7 +321,6 @@ def test_symlinked_app_directory(tmp_path, isolated_project_imports):
     assert [f.name for f in plan.functions] == ["api/users"]
 
 
-# @lat: [[tests#Prefixed build without public]]
 def test_prefixed_build_without_public(
     tmp_path, isolated_project_imports, stub_build_install
 ):
@@ -369,7 +361,6 @@ def test_prefixed_build_without_public(
     assert (static / "api" / "docs.html").is_file()
 
 
-# @lat: [[tests#Custom build output directory#Custom output directory]]
 def test_custom_build_output_directory(
     tmp_path, isolated_project_imports, monkeypatch, stub_build_install, capsys
 ):
@@ -425,7 +416,6 @@ def test_custom_build_output_directory(
     assert not (project / ".vercel").exists()
 
 
-# @lat: [[tests#Custom build output directory#Rejects overlapping output directory]]
 @pytest.mark.parametrize(
     "relative_output",
     [".", "..", "app", "app/out", "public", "public/out"],
@@ -450,7 +440,6 @@ def test_build_rejects_overlapping_output_directory(
     assert (project / "public" / "hello.txt").is_file()
 
 
-# @lat: [[tests#Locked lockfile]]
 @pytest.mark.slow
 def test_stale_lockfile_fails_build(tmp_path, isolated_project_imports):
     project = tmp_path / "stale"
@@ -482,7 +471,6 @@ def test_stale_lockfile_fails_build(tmp_path, isolated_project_imports):
         build(project, platform=None, output=tmp_path / "out2")
 
 
-# @lat: [[tests#Deterministic build output]]
 def test_deterministic_build_output(
     tmp_path, isolated_project_imports, stub_build_install
 ):
@@ -531,7 +519,6 @@ def test_deterministic_build_output(
         assert text == json.dumps(json.loads(text), indent=2, sort_keys=True)
 
 
-# @lat: [[tests#Workspace discovery]]
 def test_workspace_root_discovery(tmp_path, isolated_project_imports):
     # Non-workspace project falls back to project_dir, even under an ancestor
     # with pyproject.toml or [tool.uv.workspace] lacking uv.lock.
@@ -651,7 +638,6 @@ def test_workspace_root_discovery(tmp_path, isolated_project_imports):
         plan_build(virtual_root)
 
 
-# @lat: [[tests#Workspace build]]
 @pytest.mark.slow
 def test_workspace_build(tmp_path, isolated_project_imports, monkeypatch):
     repo_root = Path(__file__).parent.parent.resolve()
@@ -729,7 +715,6 @@ def test_workspace_build(tmp_path, isolated_project_imports, monkeypatch):
     assert json.loads(response["body"]) == {"greeting": "hello chano from core"}
 
 
-# @lat: [[tests#Full-stack example build]]
 @pytest.mark.slow
 def test_fullstack_example_build(tmp_path, isolated_project_imports):
     backend = FULLSTACK / "backend"
@@ -797,7 +782,6 @@ def test_fullstack_example_build(tmp_path, isolated_project_imports):
     assert json.loads(item_res["body"]) == {"item_id": 42}
 
 
-# @lat: [[tests#Dev requires uvicorn]]
 def test_dev_requires_uvicorn(monkeypatch):
     monkeypatch.setitem(sys.modules, "uvicorn", None)
     with pytest.raises(SystemExit) as exc_info:
@@ -807,7 +791,6 @@ def test_dev_requires_uvicorn(monkeypatch):
     assert "chano[dev]" in message
 
 
-# @lat: [[tests#Store index]]
 @pytest.mark.slow
 def test_store_index(tmp_path, output):
     from chano.build import index_store, normalize_dist_name
@@ -926,7 +909,6 @@ def test_store_index(tmp_path, output):
     assert real_index.by_import["vercel_runtime"] == ("vercel-runtime",)
 
 
-# @lat: [[tests#Build size report and limits]]
 def test_build_size_report_and_limits(
     tmp_path, isolated_project_imports, monkeypatch, stub_build_install, capsys
 ):
@@ -1032,7 +1014,6 @@ def test_build_size_report_and_limits(
     assert "Build output written to" in cli_out
 
 
-# @lat: [[tests#Root-only build ignores preserve nested public and tests]]
 @pytest.mark.parametrize(
     (
         "files",
@@ -1191,7 +1172,6 @@ def test_build_ignores_root_only_preserves_nested_public_and_tests(
     }
 
 
-# @lat: [[tests#Sibling dotted and dynamic format routes]]
 def test_sibling_dotted_and_dynamic_format_routes(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -1258,7 +1238,6 @@ def test_sibling_dotted_and_dynamic_format_routes(
     assert item_json_client("GET", "/items/42/json").json() == {"item_id": "42"}
 
 
-# @lat: [[tests#Opt-in bundling#Bundle plan, nesting, isolation, and rewrites]]
 def test_build_opt_in_bundling_plan_and_rewrites(
     tmp_path: Path, monkeypatch: Any, isolated_project_imports: None
 ):
@@ -1463,7 +1442,6 @@ def test_build_opt_in_bundling_plan_and_rewrites(
     } in pre_fs
 
 
-# @lat: [[tests#Opt-in bundling#Bundle config conflicts and output collisions]]
 @pytest.mark.parametrize(
     ("setting_line", "setting_name"),
     [
@@ -1501,7 +1479,6 @@ def test_build_bundle_route_config_conflict(
     assert "route.py" in msg
 
 
-# @lat: [[tests#Opt-in bundling#Bundle collision detection]]
 def test_build_bundle_output_collisions(
     tmp_path: Path, isolated_project_imports: None, stub_build_install: Any
 ):
@@ -1709,7 +1686,6 @@ def test_build_bundle_output_collisions(
     assert (fp_out / "functions" / "_bundles.func" / "foo.func" / "index.py").is_file()
 
 
-# @lat: [[tests#Opt-in bundling#Route-to-function map and deployed bundle app]]
 def test_build_bundle_route_map_and_deployed_app(
     tmp_path: Path,
     monkeypatch: Any,
@@ -1810,7 +1786,6 @@ def test_build_bundle_route_map_and_deployed_app(
     ]
 
 
-# @lat: [[tests#Build-resolved entrypoints#Built route entrypoints skip discovery]]
 def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
     tmp_path: Path,
     isolated_project_imports: None,
@@ -1889,7 +1864,6 @@ def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
     assert bundle_client("GET", "/good").status_code == 404
 
 
-# @lat: [[tests#Build-resolved entrypoints#Plan build avoids redundant discovery]]
 def test_plan_build_avoids_redundant_discovery_and_boundary_validation(
     tmp_path: Path, isolated_project_imports: None, monkeypatch: pytest.MonkeyPatch
 ):

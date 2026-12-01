@@ -30,7 +30,6 @@ from tests.helpers import (
 )
 
 
-# @lat: [[tests#Routes and parameters]]
 def test_routes_and_parameters(client):
     assert client("GET", "/").json() == {"message": "Hello from Chano"}
     assert client("GET", "/api/hello?name=jj").json() == {"hello": "jj"}
@@ -46,7 +45,6 @@ def test_routes_and_parameters(client):
     assert client("GET", "/nope").json() == {"detail": "Not Found"}
 
 
-# @lat: [[tests#Validation errors]]
 def test_validation_errors(client):
     response = client("GET", "/api/items/nope")
     assert response.status_code == 422
@@ -80,7 +78,6 @@ def test_validation_errors(client):
     assert response.json()["detail"] == [{"loc": ["body"], "msg": "Field required"}]
 
 
-# @lat: [[tests#Body and dependencies]]
 def test_body_and_dependencies(client):
     item = {"name": "x", "price": 1.5}
     assert client("PUT", "/api/items/7", json=item, headers=AUTH).json() == item
@@ -95,7 +92,6 @@ def test_body_and_dependencies(client):
     assert response.json() == {"detail": "Not authenticated"}
 
 
-# @lat: [[tests#Dev docs and static files]]
 def test_dev_docs_and_static_files(client, example_app):
     assert "static file" in client("GET", "/hello.txt").text
     assert raw_get(example_app, "/../pyproject.toml")[0] == 404
@@ -133,7 +129,6 @@ def test_dev_docs_and_static_files(client, example_app):
     }
 
 
-# @lat: [[tests#Project config#Defaults and keys]]
 def test_project_config_defaults_and_keys(tmp_path):
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text('[project]\nname = "x"\n')
@@ -156,7 +151,6 @@ def test_project_config_defaults_and_keys(tmp_path):
     assert normalize_base_path("/svc.funcs/x.func.d") == "/svc.funcs/x.func.d"
 
 
-# @lat: [[tests#Project config#Base path normalization]]
 @pytest.mark.parametrize(
     ("raw", "normalized"),
     [
@@ -172,7 +166,6 @@ def test_project_config_base_path_normalization(raw, normalized):
     assert ChanoConfig(base_path=raw).base_path == normalized
 
 
-# @lat: [[tests#Project config#Invalid tool.chano table]]
 @pytest.mark.parametrize(
     ("table", "error"),
     [
@@ -209,7 +202,6 @@ def test_project_config_invalid_chano_table(tmp_path, table, error):
         load_config(pyproject)
 
 
-# @lat: [[tests#Project config#Invalid tool table]]
 @pytest.mark.parametrize(
     ("toml", "error"),
     [
@@ -235,7 +227,6 @@ def test_swagger_html_escapes_title_and_url():
     assert json.loads(url) == '/x"y</script><!--'
 
 
-# @lat: [[tests#Prefixed dev routing]]
 def test_prefixed_dev_routing(prefixed_project, isolated_project_imports):
     # base_path comes from [tool.chano] beside app/, as in `chano dev`.
     app = create_app(prefixed_project / "app", public_dir=prefixed_project / "public")
@@ -265,7 +256,6 @@ def test_prefixed_dev_routing(prefixed_project, isolated_project_imports):
     assert plain("GET", "/users").json() == {"route": "users"}
 
 
-# @lat: [[tests#Root path reconstruction#Request path joining]]
 @pytest.mark.parametrize(
     ("scope", "full"),
     [
@@ -286,7 +276,6 @@ def test_request_path_reconstruction(scope, full):
     assert Request(scope, receive).path == full
 
 
-# @lat: [[tests#Root path reconstruction#Routing with root_path]]
 def test_root_path_reconstruction(prefixed_project, isolated_project_imports):
     app = create_app(prefixed_project / "app")
 
@@ -318,7 +307,6 @@ def test_root_path_reconstruction(prefixed_project, isolated_project_imports):
         assert response.json() == {"detail": "Not Found"}
 
 
-# @lat: [[tests#Dev routing priority]]
 def test_dev_routing_priority(tmp_path, isolated_project_imports):
     project = tmp_path / "catchall"
     write_project(
@@ -364,7 +352,6 @@ def test_dev_routing_priority(tmp_path, isolated_project_imports):
     assert raw_get(plain, "/hello.txt")[1] == b"static\n"
 
 
-# @lat: [[tests#Dev docs precedence]]
 def test_dev_docs_precedence(tmp_path, isolated_project_imports):
     project = tmp_path / "docsfiles"
     write_project(
@@ -411,7 +398,6 @@ def test_dev_docs_precedence(tmp_path, isolated_project_imports):
     assert bare("POST", "/api/a/b").json() == {"post": "a/b"}
 
 
-# @lat: [[tests#Route load cache]]
 def test_route_load_cache(tmp_path, isolated_project_imports):
     write_project(
         tmp_path,
@@ -434,7 +420,6 @@ def test_route_load_cache(tmp_path, isolated_project_imports):
         assert "app.bad.route" not in sys.modules
 
 
-# @lat: [[tests#Route segments]]
 def test_route_segments(tmp_path, isolated_project_imports):
     write_project(
         tmp_path,
@@ -477,7 +462,6 @@ def logging_segment(log: Path, name: str) -> str:
     )
 
 
-# @lat: [[tests#Ancestor segment loading]]
 def test_route_load_segments(tmp_path, isolated_project_imports):
     log = tmp_path / "runs.log"
     write_project(
@@ -510,7 +494,6 @@ def test_route_load_segments(tmp_path, isolated_project_imports):
     assert routes["/admin/users"].load_segments("middleware.py") == []
 
 
-# @lat: [[tests#Segment module loading]]
 def test_segment_module_loading(tmp_path, isolated_project_imports):
     write_project(
         tmp_path,
@@ -579,7 +562,6 @@ def test_annotated_query_meta_with_default():
 type _QueryTags = list[str]
 
 
-# @lat: [[tests#List query parameters with unions and aliases]]
 def test_list_query_unions_and_type_aliases():
     from typing import Optional
 
@@ -636,7 +618,6 @@ def test_list_query_unions_and_type_aliases():
     assert "/mixed" in openapi_resp.json()["paths"]
 
 
-# @lat: [[tests#Embedded body fields#Malformed or non-object JSON]]
 @pytest.mark.parametrize(
     "raw_body",
     [b"{bad", b"[1, 2]", b"null"],
@@ -666,7 +647,6 @@ def test_embedded_body_malformed_or_non_object_json(raw_body):
     assert detail[0]["loc"] == ["body"]
 
 
-# @lat: [[tests#Embedded body fields#Empty body reports missing fields]]
 def test_embedded_body_empty_reports_missing_fields():
     app = Chano()
 
@@ -687,7 +667,6 @@ def test_embedded_body_empty_reports_missing_fields():
     ]
 
 
-# @lat: [[tests#Load-time view type check#Rejects mismatched view parameter type]]
 def test_load_time_view_check_rejects_mismatched_view(
     tmp_path, isolated_project_imports
 ):
@@ -724,7 +703,6 @@ def test_load_time_view_check_rejects_mismatched_view(
     assert str(route_file) in str(route_exc_info.value)
 
 
-# @lat: [[tests#Load-time view type check#Checks union and generic payloads]]
 def test_load_time_view_check_union_annotated_and_generics(
     tmp_path, isolated_project_imports
 ):
@@ -809,7 +787,6 @@ def test_load_time_view_check_union_annotated_and_generics(
     assert "list[Other]" in str(gen_exc.value)
 
 
-# @lat: [[tests#Load-time view type check#Allows compatible and Any types]]
 def test_load_time_view_check_allows_compatible_any_and_unannotated(
     tmp_path, isolated_project_imports
 ):
@@ -880,7 +857,6 @@ def test_load_time_view_check_allows_compatible_any_and_unannotated(
     assert len(app.routes) == 2
 
 
-# @lat: [[tests#Load-time view type check#Handles recursive type aliases]]
 def test_load_time_view_check_recursive_type_alias(tmp_path, isolated_project_imports):
     ok_dir = tmp_path / "ok_case"
     write_project(
@@ -968,7 +944,6 @@ def test_load_time_view_check_recursive_type_alias(tmp_path, isolated_project_im
     assert "Node[int]" in param_msg
 
 
-# @lat: [[tests#Load-time view type check#Checks tuple against Sequence]]
 def test_load_time_view_check_tuple_against_sequence(
     tmp_path, isolated_project_imports
 ):
@@ -1038,7 +1013,6 @@ def test_load_time_view_check_tuple_against_sequence(
     assert "tuple[str, int]" in str(hetero_exc.value)
 
 
-# @lat: [[tests#Opt-in bundling#Bundle and Boundary validation]]
 def test_bundle_and_boundary_validation():
     from chano import Boundary, Bundle
 
@@ -1064,7 +1038,6 @@ def test_bundle_and_boundary_validation():
         Boundary(bundle="yes")  # ty: ignore[invalid-argument-type]
 
 
-# @lat: [[tests#Opt-in bundling#Bundle app factory]]
 def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
     from chano import CrossOrigin, create_bundle_app
     from chano.responses import ASSET_MANIFEST_FILE
@@ -1159,7 +1132,6 @@ def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
         create_bundle_app(app_dir, "v1/items/new")
 
 
-# @lat: [[tests#Colocated imports#Relative imports and shared identity]]
 def test_colocated_relative_imports(tmp_path, isolated_project_imports):
     import asyncio
 
@@ -1250,7 +1222,6 @@ def test_colocated_relative_imports(tmp_path, isolated_project_imports):
     assert asyncio.run(app.run_schedule("schedules-daily")) == {"summary": "daily-ok"}
 
 
-# @lat: [[tests#Colocated imports#Direct import after app loads]]
 def test_colocated_import_after_app_loads(
     tmp_path, isolated_project_imports, monkeypatch
 ):
@@ -1279,7 +1250,6 @@ def test_colocated_import_after_app_loads(
     assert client("GET", "/incidents").json() == {"title": "patched-after"}
 
 
-# @lat: [[tests#Colocated imports#Direct import before app loads]]
 def test_colocated_import_before_app_loads(
     tmp_path, isolated_project_imports, monkeypatch
 ):
@@ -1317,7 +1287,6 @@ def test_colocated_import_before_app_loads(
     assert client("GET", "/incidents").json() == {"title": "patched-before"}
 
 
-# @lat: [[tests#Colocated imports#User init files execute]]
 def test_colocated_user_init_py_runs(tmp_path, isolated_project_imports):
     log = tmp_path / "init.log"
     write_project(
@@ -1343,7 +1312,6 @@ def test_colocated_user_init_py_runs(tmp_path, isolated_project_imports):
     assert log.read_text().split() == ["root", "incidents"]
 
 
-# @lat: [[tests#Colocated imports#Second app evicts first]]
 def test_colocated_second_app_evicts_first(tmp_path, isolated_project_imports):
     proj1 = tmp_path / "proj1"
     proj2 = tmp_path / "proj2"
@@ -1379,7 +1347,6 @@ def test_colocated_second_app_evicts_first(tmp_path, isolated_project_imports):
     assert client1("GET", "/").json() == {"v": "one"}
 
 
-# @lat: [[tests#Colocated imports#Failed colocated import retries]]
 def test_colocated_failed_import_retries(tmp_path, isolated_project_imports):
     log = tmp_path / "attempts.log"
     flag = tmp_path / "allow"
@@ -1410,7 +1377,6 @@ def test_colocated_failed_import_retries(tmp_path, isolated_project_imports):
     assert len(log.read_text().splitlines()) == 3
 
 
-# @lat: [[tests#Colocated imports#Non-package sibling directory keeps relative imports]]
 def test_colocated_stem_non_package_dir_keeps_relative_imports(
     tmp_path, isolated_project_imports
 ):
@@ -1429,7 +1395,6 @@ def test_colocated_stem_non_package_dir_keeps_relative_imports(
     assert make_client(app)("GET", "/").json() == {"label": "from-views"}
 
 
-# @lat: [[tests#Build-resolved entrypoints#Resolved app parity with discovery]]
 def test_create_resolved_app_matches_discovered_route_and_bundle(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -1546,7 +1511,6 @@ def test_create_resolved_app_matches_discovered_route_and_bundle(
     assert bundle_client("GET", "/v1/outside").status_code == 404
 
 
-# @lat: [[tests#Build-resolved entrypoints#Resolved app skips discovery and siblings]]
 def test_create_resolved_app_skips_discovery_and_sibling_boundaries(
     tmp_path: Path, isolated_project_imports: None, monkeypatch: pytest.MonkeyPatch
 ):
@@ -1594,7 +1558,6 @@ def test_create_resolved_app_skips_discovery_and_sibling_boundaries(
     assert "app.broken.boundary" not in sys.modules
 
 
-# @lat: [[tests#Build-resolved entrypoints#Resolved app rejects invalid paths]]
 def test_create_resolved_app_rejects_invalid_paths(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -1623,7 +1586,6 @@ def test_create_resolved_app_rejects_invalid_paths(
             )
 
 
-# @lat: [[tests#Build-resolved entrypoints#Resolved app symlink manifest]]
 def test_create_resolved_app_reads_manifest_beside_symlinked_app_dir(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -1664,7 +1626,6 @@ def test_create_resolved_app_reads_manifest_beside_symlinked_app_dir(
     assert make_client(app)("GET", "/items").json() == {"css": "/app.css?v=12345678"}
 
 
-# @lat: [[tests#Colocated imports#Second app binds over prior regular package]]
 def test_colocated_second_app_binds_over_prior_regular_package(
     tmp_path, isolated_project_imports
 ):

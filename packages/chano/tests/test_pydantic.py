@@ -22,7 +22,6 @@ from tests.helpers import (
 )
 
 
-# @lat: [[tests#Lazy Pydantic model detection#Msgspec routes never import pydantic]]
 def test_msgspec_routes_do_not_import_pydantic():
     script = """
 import asyncio
@@ -89,7 +88,6 @@ assert "pydantic" not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
-# @lat: [[tests#Lazy Pydantic model detection#BaseModel parameter infers body source]]
 def test_pydantic_basemodel_infers_body_source(monkeypatch):
     fake_pydantic = types.ModuleType("pydantic")
 
@@ -137,7 +135,6 @@ def test_pydantic_basemodel_infers_body_source(monkeypatch):
         }
 
 
-# @lat: [[tests#Pydantic request validation#Body binding for BaseModel shapes]]
 def test_pydantic_body_validation_and_binding():
     from pydantic import AfterValidator, BaseModel
 
@@ -229,7 +226,6 @@ def test_pydantic_body_validation_and_binding():
     assert res.json() == {"names": ["a", "b"]}
 
 
-# @lat: [[tests#Pydantic request validation#Invalid payloads and malformed JSON]]
 def test_pydantic_validation_errors_and_malformed_json():
     from pydantic import BaseModel
     from pydantic import Field as PydanticField
@@ -313,7 +309,6 @@ def test_pydantic_validation_errors_and_malformed_json():
     assert malformed[0]["msg"]
 
 
-# @lat: [[tests#Pydantic request validation#Cached TypeAdapter and containers]]
 def test_pydantic_type_adapter_cached_and_containers(monkeypatch):
     import pydantic
     from pydantic import BaseModel, model_validator
@@ -381,7 +376,6 @@ def test_pydantic_type_adapter_cached_and_containers(monkeypatch):
     assert created == 2
 
 
-# @lat: [[tests#Pydantic request validation#Specialized TypeAliasType and strict JSON]]
 def test_pydantic_specialized_type_alias_and_strict_json_mode():
     from datetime import date
 
@@ -421,7 +415,6 @@ def test_pydantic_specialized_type_alias_and_strict_json_mode():
     assert res.json() == {"day": "2026-11-21"}
 
 
-# @lat: [[tests#Pydantic responses and OpenAPI#JSON and SSE serialization]]
 def test_pydantic_response_and_sse_serialization():
     from datetime import date
 
@@ -508,7 +501,6 @@ def test_pydantic_response_and_sse_serialization():
         JSONResponse(object())
 
 
-# @lat: [[tests#Pydantic responses and OpenAPI#Dev and build OpenAPI schemas]]
 def test_pydantic_openapi_dev_and_build(
     tmp_path, isolated_project_imports, stub_build_install
 ):
@@ -624,7 +616,6 @@ def GET() -> Pong:
     assert ping_resp == {"$ref": "#/components/schemas/Pong"}
 
 
-# @lat: [[tests#Pydantic responses and OpenAPI#Component name collisions]]
 def test_pydantic_openapi_component_collisions():
     from pydantic import BaseModel
 
@@ -745,7 +736,6 @@ def test_pydantic_openapi_component_collisions():
     ) == {"kind", "name"}
 
 
-# @lat: [[tests#Pydantic responses and OpenAPI#Response serialization schema mode]]
 def test_pydantic_openapi_response_serialization_mode():
     from pydantic import BaseModel, Field, field_serializer
 

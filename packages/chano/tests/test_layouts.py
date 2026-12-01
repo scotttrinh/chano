@@ -88,7 +88,6 @@ def item_md(item: Item) -> str:
     return f"# {item.name}"
 
 
-# @lat: [[tests#Layouts#Match matrix across three nested layouts]]
 def test_layout_match_matrix_three_levels():
     root = Layout(
         lambda body: f"<root>{body}</root>",
@@ -161,7 +160,6 @@ def test_layout_match_matrix_three_levels():
     assert res_partial.text == "<p>widget</p>"
 
 
-# @lat: [[tests#Layouts#Mixed FULL/PARTIAL and multiple SLOTs]]
 def test_layout_match_mixed_full_partial_and_multiple_slots():
     # Outer has default FULL; inner returns PARTIAL -> none apply.
     outer = Layout(lambda body: f"<outer>{body}</outer>")
@@ -223,7 +221,6 @@ def test_layout_match_mixed_full_partial_and_multiple_slots():
     assert calls == ["mid"]
 
 
-# @lat: [[tests#Layouts#Media type filtering]]
 def test_layout_media_type_filtering():
     html_layout = Layout(lambda body: f"<html>{body}</html>", media_type="text/html")
     md_layout = Layout(lambda body: f"---\n{body}\n---", media_type="text/markdown")
@@ -255,7 +252,6 @@ def test_layout_media_type_filtering():
     assert res_json.json() == {"id": 1, "name": "doc"}
 
 
-# @lat: [[tests#Layouts#Sync/async, SupportsHtml, Request, and shared Depends]]
 def test_layout_sync_async_supports_html_request_and_shared_depends():
     calls = 0
 
@@ -301,7 +297,6 @@ def test_layout_sync_async_supports_html_request_and_shared_depends():
     assert calls == 1
 
 
-# @lat: [[tests#Layouts#Vary headers for custom match]]
 def test_layout_vary_headers():
     default_layout = Layout(lambda body: f"<html>{body}</html>")
     custom_layout = Layout(
@@ -363,7 +358,6 @@ def test_layout_vary_headers():
     assert res_json.headers["vary"] == "Accept"
 
 
-# @lat: [[tests#Layouts#Preserves status, headers, cookies and skips non-views]]
 def test_layout_preserves_status_headers_cookies_and_skips_non_view_responses():
     shell = Layout(
         lambda body: f"<html>{body}</html>",
@@ -451,7 +445,6 @@ def test_layout_preserves_status_headers_cookies_and_skips_non_view_responses():
     assert client("GET", "/raw-json").json() == {"ok": True}
 
 
-# @lat: [[tests#Layouts#on_slot runs for innermost SLOT with metadata and Depends]]
 def test_layout_on_slot_runs_only_for_innermost_slot_with_meta_and_depends():
     dep_calls = 0
 
@@ -566,7 +559,6 @@ def test_layout_on_slot_runs_only_for_innermost_slot_with_meta_and_depends():
     assert res_partial.text == "<article>bolt-zoe</article>"
 
 
-# @lat: [[tests#Layouts#Required and optional Rendered metadata]]
 def test_layout_metadata_required_and_optional():
     def shell_req(content: str, meta: PageMeta) -> str:
         return f"<h1 data-sec='{meta.section}'>{meta.title}</h1>{content}"
@@ -639,7 +631,6 @@ def test_layout_metadata_required_and_optional():
     )
 
 
-# @lat: [[tests#Layouts#Load-time metadata check for views]]
 def test_load_time_metadata_check_accepts_valid_and_rejects_invalid(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -814,7 +805,6 @@ def test_load_time_metadata_check_accepts_valid_and_rejects_invalid(
     assert union_client("GET", "/items?kind=other").text == "<u label='c'>other</u>"
 
 
-# @lat: [[tests#Layouts#Load-time metadata check covers on_slot and error views]]
 def test_load_time_metadata_check_covers_on_slot_and_error_views(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -945,7 +935,6 @@ def test_load_time_metadata_check_covers_on_slot_and_error_views(
     assert err_res.text == "<title>404</title><p>missing</p>"
 
 
-# @lat: [[tests#Layouts#Recover responses follow layout rules]]
 def test_layout_applies_to_recover_html_and_skips_json():
     shell = Layout(
         lambda body, meta=None: (
@@ -1119,7 +1108,6 @@ def test_layout_applies_to_recover_html_and_skips_json():
     assert r_json_fail.json() == {"detail": "gone"}
 
 
-# @lat: [[tests#Layouts#Filesystem boundaries collect layouts root to leaf]]
 @pytest.mark.parametrize("factory", FACTORIES)
 def test_filesystem_boundaries_collect_layouts_root_to_leaf(
     tmp_path: Path, isolated_project_imports: None, factory: str

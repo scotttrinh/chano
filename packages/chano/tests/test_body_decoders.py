@@ -37,7 +37,6 @@ class CsvRowsDecoder:
         return msgspec.convert(rows, annotation, strict=False)
 
 
-# @lat: [[tests#Body decoders#Custom decoder decodes and appears in OpenAPI]]
 def test_custom_decoder_decodes_media_type_and_appears_in_openapi():
     decoder: BodyDecoder = CsvRowsDecoder()
     app = Chano(body_decoders=[decoder])
@@ -75,7 +74,6 @@ def test_custom_decoder_decodes_media_type_and_appears_in_openapi():
     ]
 
 
-# @lat: [[tests#Body decoders#Body media_types restricts allowed decoders]]
 def test_body_media_types_restricts_custom_and_default_decoders():
     app = Chano(body_decoders=[CsvRowsDecoder()])
 
@@ -149,7 +147,6 @@ def test_custom_decoder_overrides_default_media_type():
     assert res.json()["title"] == "custom:milk"
 
 
-# @lat: [[tests#Body decoders#Decoder streams request without pre-read]]
 def test_decoder_receives_request_and_streams_chunks():
     class ChunkListDecoder:
         media_type = "application/octet-stream"
@@ -203,7 +200,6 @@ def test_decoder_receives_request_and_streams_chunks():
     assert msgspec.json.decode(body) == ["one-", "two-", "three"]
 
 
-# @lat: [[tests#Body decoders#Missing Content-Type handling]]
 @pytest.mark.parametrize(
     "headers",
     [
