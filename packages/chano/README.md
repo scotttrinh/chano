@@ -8,20 +8,21 @@ A serverless-first Python web framework. Its handler API follows the shape FastA
 
 ## Usage
 
-Routes live in an `app/` directory, laid out like the Next.js App Router. Each
-`route.py` exports functions named after HTTP methods:
+Routes live in an `app/` directory where every folder is a valid Python
+identifier. Each `route.py` exports functions named after HTTP methods:
 
 ```
 app/route.py                      ->  /
 app/api/hello/route.py            ->  /api/hello
-app/api/items/[item_id]/route.py  ->  /api/items/{item_id}
-app/files/[...path]/route.py      ->  /files/{path:path}
-app/(group)/about/route.py        ->  /about
+app/api/items/item_id_/route.py   ->  /api/items/{item_id}
+app/files/path__/route.py         ->  /files/{path:path}
+app/_group/about/route.py         ->  /about
+Boundary(segment="status.json")   ->  /status.json (in app/status_json/boundary.py)
 public/                           ->  static files
 ```
 
 ```python
-# app/api/items/[item_id]/route.py
+# app/api/items/item_id_/route.py
 from typing import Annotated
 
 from chano import Depends, HTTPBearer
@@ -54,7 +55,7 @@ async def PUT(item_id: int, item: Item, user: str = Depends(current_user)) -> It
 A handler's signature declares its inputs, which are validated with
 [msgspec](https://jcristharif.com/msgspec/) (invalid requests get a `422`):
 
-- a parameter named after a `[segment]` comes from the path
+- a parameter named after a dynamic segment (`item_id_/` or `Boundary(segment="{item_id}")`) comes from the path
 - a model (a msgspec `Struct`, dataclass or attrs class) comes from the JSON
   body, decoded and validated in a single pass
 - `user: User = Depends(fn)` is the result of calling `fn`, whose own signature is resolved

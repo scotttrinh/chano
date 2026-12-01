@@ -26,7 +26,7 @@ A Chano application is a set of capabilities with several interfaces: an HTMX we
 ### 1.1 Declared representations
 
 ```python
-# app/(console)/incidents/route.py
+# app/_console/incidents/route.py
 from chano import represent_html, represent_json, represent_markdown
 from chano.status import OK, NotFound
 
@@ -142,7 +142,7 @@ The check is stateless and needs no tokens.
 A layout wraps a rendered representation in an outer document. Core owns the mechanism and knows nothing about HTMX.
 
 ```python
-# app/(console)/boundary.py
+# app/_console/boundary.py
 boundary = Boundary(
     guards=(require_console_auth,),
     layouts=(layout(console_shell, slot="#console-main", on_slot=console_updates),),   # chano_htmx.layout
@@ -191,18 +191,19 @@ Vercel's cache keys on the URL. `prerender = True` writes one static file per pa
 - The build requests that one representation explicitly when prerendering.
 - A cached route is not checked against `Accept` in production, because the cache answers before any code runs. Layouts on a cached route always render the full document.
 - All references to `allowHeader` are removed from warnings and docstrings.
-- Two build outputs that claim the same path are a build error. Today a prerendered JSON `/report` (written to `static/report.json`) and a route at `app/report.json/` both build silently.
+- Two build outputs that claim the same path are a build error. Today a prerendered JSON `/report` (written to `static/report.json`) and a route at `app/report_json/` with `Boundary(segment="report.json")` both build silently.
 - A prerendered route whose path already ends in the right extension is written without doubling it (`status.json`, not `status.json.json`).
 
 **Several formats for cached content** are sibling routes that share a capability function:
 
 ```text
-app/status/route.py         @represent_html(status_page); revalidate = 60
-app/status.json/route.py    JSON only; revalidate = 60
+app/status/route.py          @represent_html(status_page); revalidate = 60
+app/status_json/boundary.py  Boundary(segment="status.json")
+app/status_json/route.py     JSON only; revalidate = 60
 ```
 
-- Folder names may contain dots. A local spike confirmed that static dotted folders route, serve, and build (`status.json.func` with its prerender config). It was not deployed, so how Vercel serves a function with that name is unverified.
-- A dynamic segment cannot carry a suffix: `app/items/[item_id].json/` is a literal path, and `/items/42.json` reaches `[item_id]` with `item_id="42.json"`. For dynamic routes the sibling is a child folder, `app/items/[item_id]/json/route.py`.
+- Dotted URL segments use `Boundary(segment="status.json")` in a valid identifier directory (`status_json/`), producing `status.json.func` with its prerender config. It was not deployed, so how Vercel serves a function with that name is unverified.
+- A dynamic segment cannot carry a suffix (partial-segment templates like `"{item_id}.json"` are rejected). For dynamic routes the sibling is a child folder, `app/items/item_id_/json/route.py`.
 - This is a guide recipe, not a framework feature, so a framework-level answer can still be added later.
 
 ### 1.7 Asset manifest for `static_url`
@@ -219,7 +220,7 @@ app/status.json/route.py    JSON only; revalidate = 60
 By default each `route.py` is one function. A boundary can bundle its routes into one.
 
 ```python
-# app/(console)/boundary.py
+# app/_console/boundary.py
 boundary = Boundary(bundle=Bundle(max_duration=30, memory=1024))   # or bundle=True
 ```
 

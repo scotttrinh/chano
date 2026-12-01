@@ -491,11 +491,11 @@ def test_segment_files_are_trace_roots(
                 "boundary = Boundary(recover=[handle_error], wrap=[middleware])\n"
             ),
             "app/admin/route.py": route,
-            "app/admin/(team)/members/route.py": route,
-            "app/admin/settings/[id]/route.py": route,
+            "app/admin/_team/members/route.py": route,
+            "app/admin/settings/id_/route.py": route,
             "app/public/boundary.py": lazy_middleware("public_mw_pkg"),
             "app/public/route.py": route,
-            "app/(site)/about/route.py": route,
+            "app/_site/about/route.py": route,
         },
     )
     app = (project / "app").resolve()
@@ -1035,26 +1035,26 @@ def test_bundle_tree_shaking_unions_member_traces(
             "app/outside/route.py": (
                 "def GET():\n    import pkg_d\n    return {'d': pkg_d.NAME}\n"
             ),
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary\n"
                 "def _guard():\n    import pkg_bound\n    return pkg_bound.NAME\n"
                 "boundary = Boundary(bundle=True)\n"
             ),
-            "app/(console)/one/route.py": (
+            "app/_console/one/route.py": (
                 "include = ['Pkg_C']\n"
                 "def GET():\n    import pkg_a\n    return {'a': pkg_a.NAME}\n"
             ),
-            "app/(console)/two/route.py": (
+            "app/_console/two/route.py": (
                 "def GET():\n    import pkg_b\n    return {'b': pkg_b.NAME}\n"
             ),
-            "app/(console)/solo/route.py": (
+            "app/_console/solo/route.py": (
                 "isolate = True\n"
                 "def GET():\n    import pkg_e\n    return {'e': pkg_e.NAME}\n"
             ),
-            "app/(console)/sub/boundary.py": (
+            "app/_console/sub/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
-            "app/(console)/sub/page/route.py": (
+            "app/_console/sub/page/route.py": (
                 "def GET():\n    import pkg_f\n    return {'f': pkg_f.NAME}\n"
             ),
         },

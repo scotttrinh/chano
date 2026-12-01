@@ -22,7 +22,7 @@ my-app/
 │   ├── route.py
 │   └── api/
 │       └── items/
-│           └── [item_id]/
+│           └── item_id_/
 │               └── route.py
 └── public/
     └── hello.txt
@@ -63,10 +63,10 @@ def GET():
     return {"message": "Hello from Chano"}
 ```
 
-Add a dynamic route with typed validation in `app/api/items/[item_id]/route.py`:
+Add a dynamic route with typed validation in `app/api/items/item_id_/route.py`:
 
 ```python
-# app/api/items/[item_id]/route.py
+# app/api/items/item_id_/route.py
 from typing import Annotated
 
 from msgspec import Meta, Struct
@@ -97,7 +97,7 @@ async def PUT(
 
 Chano infers where each parameter comes from based on its name, type, and markers:
 
-- `item_id` matches the `[item_id]` folder, so it comes from the URL path.
+- `item_id` matches the `item_id_` folder, so it comes from the URL path.
 - `verbose` is a scalar not in the path, so it defaults to a query parameter.
 - `item` is a `msgspec.Struct`, so it is decoded and validated from the JSON body.
 - `x_trace_id` and `session` use explicit `Header()` and `Cookie()` markers.

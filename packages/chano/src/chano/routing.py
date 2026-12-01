@@ -1,12 +1,14 @@
 """File-system routing: ``app/**/route.py`` files become routes.
 
-Conventions borrowed from the Next.js App Router:
+Directory conventions (every directory under ``app/`` is a valid Python
+identifier):
 
 - ``app/route.py``                      -> ``/``
 - ``app/api/hello/route.py``            -> ``/api/hello``
-- ``app/api/items/[item_id]/route.py``  -> ``/api/items/{item_id}``
-- ``app/files/[...path]/route.py``      -> ``/files/{path:path}``
-- ``app/(group)/about/route.py``        -> ``/about``
+- ``app/api/items/item_id_/route.py``   -> ``/api/items/{item_id}``
+- ``app/files/path__/route.py``         -> ``/files/{path:path}``
+- ``app/_group/about/route.py``         -> ``/about``
+- ``Boundary(segment="status.json")``   -> ``/status.json`` (in ``boundary.py``)
 
 With ``base_path = "/v1"`` in ``[tool.chano]``, every URL and function path
 gains the prefix: ``app/route.py`` -> ``/v1`` (function ``v1``).
@@ -16,14 +18,17 @@ A route module exports functions named after HTTP methods (``GET``, ``POST``,
 model for the JSON body, and ``Depends`` (see ``chano.params``).
 
 Locally, every route is served by one app (``create_app``). When
-deployed, each route is its own function running a single-route app
-(``create_route_app``).
+deployed, each route or bundle function runs ``create_resolved_app`` with its
+build-resolved routes.
 """
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import re
+import unicodedata
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,9 +36,18 @@ from types import ModuleType
 from typing import Any, TypedDict
 
 from chano._primitives import (
+    SegmentSpec,
+    check_module_dir_collisions,
+    classify_directory_name,
     ensure_project_root_on_path,
+    is_ignored_app_path,
     load_module,
+    read_boundary_segment,
     resolve_app_relpath,
+    resolve_directory_segment,
+    validate_app_dir_name,
+    validate_boundary_files,
+    validate_root_boundary_segment,
 )
 from chano.app import AfterBackend, Boundary, Chano
 from chano.config import normalize_base_path, project_base_path, project_config
@@ -108,32 +122,145 @@ class Route:
         ]
 
 
-def _route(app_dir: Path, route_file: Path, base_path: str = "") -> Route:
+_NON_PATH_MARKERS = frozenset({"Body", "Cookie", "Depends", "Header", "Query"})
+
+
+def _call_name(node: ast.expr | None) -> str | None:
+    if not isinstance(node, ast.Call):
+        return None
+    func = node.func
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return None
+
+
+def _is_non_path_annotation(ann: ast.expr | None) -> bool:
+    if ann is None:
+        return False
+    if isinstance(ann, ast.Name) and ann.id == "Request":
+        return True
+    if isinstance(ann, ast.Attribute) and ann.attr == "Request":
+        return True
+    if (
+        isinstance(ann, ast.Subscript)
+        and (
+            (isinstance(ann.value, ast.Name) and ann.value.id == "Annotated")
+            or (isinstance(ann.value, ast.Attribute) and ann.value.attr == "Annotated")
+        )
+        and isinstance(ann.slice, ast.Tuple)
+    ):
+        return any(_call_name(elt) in _NON_PATH_MARKERS for elt in ann.slice.elts[1:])
+    return False
+
+
+def _handler_param_names(route_file: Path) -> set[str]:
+    """Statically collect candidate path-parameter names of top-level HTTP
+    handler functions (including ``METHOD = func`` aliases) in ``route_file``
+    without importing the module."""
+    try:
+        tree = ast.parse(route_file.read_bytes(), filename=str(route_file))
+    except (OSError, SyntaxError):
+        return set()
+    funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    aliases: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs[node.name] = node
+        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Name):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    aliases[target.id] = node.value.id
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and isinstance(node.value, ast.Name)
+        ):
+            aliases[node.target.id] = node.value.id
+
+    handlers: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for method in HTTP_METHODS:
+        name: str | None = method
+        seen: set[str] = set()
+        while name is not None and name not in funcs and name not in seen:
+            seen.add(name)
+            name = aliases.get(name)
+        if name is not None and name in funcs:
+            handlers.append(funcs[name])
+
+    names: set[str] = set()
+    for node in handlers:
+        positional = (*node.args.posonlyargs, *node.args.args)
+        pos_defaults: list[ast.expr | None] = [None] * (
+            len(positional) - len(node.args.defaults)
+        ) + list(node.args.defaults)
+        for arg, default in zip(positional, pos_defaults, strict=True):
+            if _call_name(default) == "Depends" or _is_non_path_annotation(
+                arg.annotation
+            ):
+                continue
+            names.add(arg.arg)
+        for arg, default in zip(
+            node.args.kwonlyargs, node.args.kw_defaults, strict=True
+        ):
+            if _call_name(default) == "Depends" or _is_non_path_annotation(
+                arg.annotation
+            ):
+                continue
+            names.add(arg.arg)
+    return names
+
+
+def _route(
+    app_dir: Path,
+    route_file: Path,
+    base_path: str = "",
+    *,
+    boundary_cache: dict[Path, str | None] | None = None,
+) -> tuple[Route, tuple[SegmentSpec, ...], list[tuple[Path, str]]]:
     """``base_path`` must already be normalized."""
-    url, function, regex, rank = [], [], [], []
+    url: list[str] = []
+    function: list[str] = []
+    regex: list[str] = []
+    rank: list[int] = []
     parts = route_file.parent.relative_to(app_dir).parts
     segments = [app_dir]
     for part in parts:
         segments.append(segments[-1] / part)
-    for part in parts:
-        if part.startswith("(") and part.endswith(")"):
-            continue  # route group: organizational only
-        function.append(part)
-        if part.startswith("[...") and part.endswith("]"):
-            url.append(f"{{{part[4:-1]}:path}}")
-            regex.append("(.+)")
-            rank.append(2)
-        elif part.startswith("[") and part.endswith("]"):
-            url.append(f"{{{part[1:-1]}}}")
-            regex.append("([^/]+)")
-            rank.append(1)
-        else:
-            url.append(part)
-            regex.append(re.escape(part))
-            rank.append(0)
+        classify_directory_name(part, context=segments[-1])
+
+    validate_root_boundary_segment(
+        app_dir,
+        boundary_segment=read_boundary_segment(app_dir, app_dir, boundary_cache),
+    )
+
+    resolved_specs: list[SegmentSpec] = []
+    unmarked_literals: list[tuple[Path, str]] = []
+    for segment_dir in segments[1:]:
+        boundary_seg = read_boundary_segment(app_dir, segment_dir, boundary_cache)
+        spec = resolve_directory_segment(
+            app_dir, segment_dir, boundary_segment=boundary_seg
+        )
+        resolved_specs.append(spec)
+        if spec.kind == "group":
+            continue
+        assert (
+            spec.url_segment is not None
+            and spec.function_segment is not None
+            and spec.regex is not None
+            and spec.rank is not None
+        )
+        url.append(spec.url_segment)
+        function.append(spec.function_segment)
+        regex.append(spec.regex)
+        rank.append(spec.rank)
+        if spec.kind == "literal" and boundary_seg is None:
+            unmarked_literals.append((segment_dir, segment_dir.name))
+
     url_path = "/".join([base_path, *url]) if url else base_path
     function = [*base_path.split("/")[1:], *function]
-    return Route(
+    route = Route(
         url_path=url_path or "/",
         file=route_file,
         function="/".join(function) or "index",
@@ -141,6 +268,7 @@ def _route(app_dir: Path, route_file: Path, base_path: str = "") -> Route:
         rank=tuple(rank),
         segments=tuple(segments),
     )
+    return route, tuple(resolved_specs), unmarked_literals
 
 
 def discover_routes(app_dir: str | Path, base_path: str = "") -> list[Route]:
@@ -154,11 +282,55 @@ def discover_routes(app_dir: str | Path, base_path: str = "") -> list[Route]:
     app_dir = Path(app_dir).resolve()
     if not app_dir.is_dir():
         raise FileNotFoundError(f"app directory not found: {app_dir}")
+    validate_app_dir_name(app_dir)
 
     # Let route modules import sibling packages from the project root.
     ensure_project_root_on_path(app_dir)
 
-    routes = [_route(app_dir, file, base_path) for file in app_dir.rglob(ROUTE_FILE)]
+    boundary_cache: dict[Path, str | None] = {}
+    validate_boundary_files(app_dir, boundary_cache)
+    routes: list[Route] = []
+    seen_urls: dict[tuple[tuple[str, str], ...], Route] = {}
+    for file in sorted(app_dir.rglob(ROUTE_FILE)):
+        parts = file.parent.relative_to(app_dir).parts
+        if is_ignored_app_path(parts):
+            continue
+        check_module_dir_collisions(app_dir, file)
+        route, specs, unmarked_literals = _route(
+            app_dir, file, base_path, boundary_cache=boundary_cache
+        )
+        canonical = tuple(
+            (spec.kind, spec.url_segment or "" if spec.kind == "literal" else "")
+            for spec in specs
+            if spec.kind != "group"
+        )
+        if canonical in seen_urls:
+            other = seen_urls[canonical]
+            raise ValueError(
+                f"duplicate route URL: {other.url_path!r} ({other.file}) and "
+                f"{route.url_path!r} ({route.file})"
+            )
+        seen_urls[canonical] = route
+
+        if unmarked_literals:
+            url_params = {
+                unicodedata.normalize("NFKC", spec.param_name)
+                for spec in specs
+                if spec.param_name is not None
+            }
+            handler_params = _handler_param_names(file)
+            for literal_dir, dir_name in unmarked_literals:
+                norm_dir = unicodedata.normalize("NFKC", dir_name)
+                if norm_dir in handler_params and norm_dir not in url_params:
+                    warnings.warn(
+                        f"literal directory {dir_name!r} ({literal_dir}) matches "
+                        f"handler parameter {dir_name!r} in {file} with no "
+                        f"{{{dir_name}}} in URL {route.url_path!r}; "
+                        f"did you mean {dir_name + '_'!r}?",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+        routes.append(route)
     return sorted(routes, key=lambda route: (route.rank, route.url_path, route.file))
 
 

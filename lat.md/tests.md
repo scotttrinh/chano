@@ -80,7 +80,7 @@ Verify [[packages/chano/src/chano/routing.py#Route#load]] returns one module for
 
 ## Route segments
 
-Verify `Route.segments` lists the directories from `app/` to the route's own directory, root to leaf, for the root route, nested routes, `(group)` directories, and `[id]` and `[...path]` segments, with and without `base_path`.
+Verify `Route.segments` lists the directories from `app/` to the route's own directory, root to leaf, for the root route, nested routes, `_group` directories, and `id_` and `path__` segments, with and without `base_path`.
 
 ## Segment module loading
 
@@ -96,7 +96,7 @@ Exercise `boundary.py` `wrap` chains ([[routing#Boundary]]); each request test r
 
 ### Runs outer to inner
 
-Root, `(group)` and leaf wrappers enter outermost first, the handler runs, and they exit in reverse; a sibling outside the group runs only the root's wrapper.
+Root, `_group` and leaf wrappers enter outermost first, the handler runs, and they exit in reverse; a sibling outside the group runs only the root's wrapper.
 
 ### Short-circuits
 
@@ -156,7 +156,7 @@ Verify an ancestor `boundary.py` applies `guards`, `recover`, and `wrap` to `rou
 
 ## Error boundaries
 
-Exercise `boundary.py` `recover` chains ([[routing#Boundary]]) with sync root and leaf handlers and an async `(group)` handler; request tests run against both factories to prove parity.
+Exercise `boundary.py` `recover` chains ([[routing#Boundary]]) with sync root and leaf handlers and an async `_group` handler; request tests run against both factories to prove parity.
 
 ### Nearest recover wins
 
@@ -496,7 +496,7 @@ Verify through the generated schema that a handler's outcome docstring beats its
 
 ## Inherited typed dependencies
 
-Verify `boundary.py` guards on a project with a protected `(group)`, a nested `admin` guard, a handler requesting the inherited callable, a newly added route and a public sibling.
+Verify `boundary.py` guards on a project with a protected `_group`, a nested `admin` guard, a handler requesting the inherited callable, a newly added route and a public sibling.
 
 ### Run root to leaf before the handler
 
@@ -722,7 +722,7 @@ Tests for `app/**/queue.py` discovery, validation, local/SDK delivery, tree-shak
 
 ### Discovery and OpenAPI isolation
 
-Verify [[packages/chano/src/chano/queues.py#discover_queues]] strips `(group)` segments, maps to `_queues/...`, and keeps queue consumers and dev triggers out of public routes, `openapi.json`, and `/docs`.
+Verify [[packages/chano/src/chano/queues.py#discover_queues]] strips `_group` segments, maps to `_queues/...`, and keeps queue consumers and dev triggers out of public routes, `openapi.json`, and `/docs`.
 
 ### Sync, async, validation, and Depends
 
@@ -778,7 +778,7 @@ Tests for `app/**/schedule.py` private jobs, cron/timezone/name validation, buil
 
 ### Discovery and OpenAPI isolation
 
-Verify [[packages/chano/src/chano/schedules.py#discover_schedules]] strips `(group)` segments, maps to `_schedules/...`, and keeps private schedules and dev triggers out of public routes and `openapi.json`.
+Verify [[packages/chano/src/chano/schedules.py#discover_schedules]] strips `_group` segments, maps to `_schedules/...`, and keeps private schedules and dev triggers out of public routes and `openapi.json`.
 
 ### Sync, async, Depends, and ASGI app
 
@@ -1338,7 +1338,7 @@ Verify string-backed HTML responses from `Boundary.recover` (`render_view_result
 
 ### Filesystem boundaries collect layouts root to leaf
 
-Verify `create_app` and `create_route_app` collect `Boundary(layouts=...)` root to leaf across nested folders and `(group)` directories without leaking to siblings.
+Verify `create_app` and `create_route_app` collect `Boundary(layouts=...)` root to leaf across nested folders and `_group` directories without leaking to siblings.
 
 ## Opt-in bundling
 
@@ -1404,29 +1404,17 @@ Verify a route that fails during package-based import leaves no entry in `sys.mo
 
 Verify `chano build` traces relative imports into colocated `views.py` files, vendors third-party dependencies only for functions that reach them, reports the chain in `--explain`, and serves the built route.
 
-### Module directory collision fallback
-
-Verify a sibling `.py` module beside a route directory (such as `app/items.py` beside `app/items/route.py`) falls back to flat loading instead of failing with a non-package import error while sibling colocated routes continue to work.
-
-### Bracket fallback evicts stale app
-
-Verify loading a bracket-segment route in a second app directory evicts a prior app's cached `app.*` modules from `sys.modules` before falling back to flat loading so absolute `from app.views` imports resolve from the second app.
-
 ### Package init build vendoring
 
 Verify `chano build` includes existing `app/__init__.py` and intermediate `__init__.py` files in `trace_roots` so third-party dependencies imported only by package `__init__.py` files are vendored into route, bundle, queue, and schedule functions.
-
-### File stem directory collision fallback
-
-Verify a route file whose stem matches a sibling package directory (such as `app/route.py` beside `app/route/__init__.py` and `app/route/route.py`) falls back to flat loading so both `/` and `/route` serve responses.
 
 ### Non-package sibling directory keeps relative imports
 
 Verify a route file beside a sibling directory without `__init__.py` (such as `app/route.py` beside `app/route/assets.txt`) still loads as a package module so relative imports like `from .views` resolve.
 
-### Bracket fallback binds current app
+### Second app binds over prior regular package
 
-Verify loading a bracket-only second project with no `app/__init__.py` binds `sys.modules["app"]` to the second project's directory so `from app.views` does not re-import an earlier project's regular `app/__init__.py` package from `sys.path`.
+Verify loading a second project with no `app/__init__.py` binds `sys.modules["app"]` to the second project's directory so `from app.views` does not re-import an earlier project's regular `app/__init__.py` package from `sys.path`.
 
 ## Build-resolved entrypoints
 
@@ -1448,10 +1436,74 @@ Verify `chano build` emits route and bundle `index.py` entrypoints that serve re
 
 Verify `chano build` emits queue and schedule `index.py` entrypoints that serve requests when `discover_queues` and `discover_schedules` are patched to fail.
 
-### Resolved app allows POSIX backslashes
+### Resolved app rejects invalid paths
 
-Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] loads relative POSIX route paths containing backslashes while rejecting empty, absolute, and `..`-escaping paths.
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] rejects empty, absolute, and `..`-escaping relative paths.
 
 ### Resolved app symlink manifest
 
 Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] loads `_chano_asset_manifest.json` from `Path(app_dir).parent` when `app_dir` is a symlink so `static_url()` returns fingerprinted URLs.
+
+## Directory conventions
+
+Verify identifier-only directory classification, `Boundary(segment=...)` grammar and agreement, and discovery error and warning checks.
+
+### Valid directory markers
+
+Verify `_group`, `name_`, `name__`, and literal folders with inner underscores resolve to the expected URL paths, function names, ranks, and regex patterns.
+
+### Rejected directory names
+
+Verify `_`, `__*`, `_x_`, `_x__`, `x___`, invalid marker names, Python keywords, and legacy names (`(group)`, `[param]`, `[...path]`, `status.json`, `sign-in`) raise `ValueError` with migration guidance.
+
+### App dir name and ignored directories
+
+Verify non-identifier or keyword `app_dir.name` raises `ValueError` and `.`-prefixed directories plus `__pycache__` are ignored by discovery.
+
+### Boundary segment grammar
+
+Verify `Boundary(segment=...)` accepts valid literal, dynamic (`{param}`), and catch-all (`{param:path}`) segment strings.
+
+### Boundary segment invalid grammar
+
+Verify `Boundary(segment=...)` rejects empty strings, `.`/`..`, invalid characters, partial-segment templates, unsupported converters, and invalid or keyword parameter names.
+
+### Boundary segment agreement
+
+Verify `Boundary(segment=...)` overrides literal folders with literals, dynamic, or catch-all segments and accepts exact-matching declarations on marked folders.
+
+### Boundary segment conflicts
+
+Verify conflicting `Boundary(segment=...)` values on marked folders, any `segment` on a route group, and any `segment` on the root `app/boundary.py` raise `ValueError`.
+
+### Boundary segment child inheritance and unused
+
+Verify child routes inherit a parent directory's `Boundary(segment=...)` without a parent `route.py`, `segment` is not inherited onto children, and unused `segment` folders do not fail discovery.
+
+### Duplicate URLs rejected
+
+Verify duplicate URLs across route groups, parameter-name-only dynamic/catch-all duplicates, and duplicate `Boundary(segment=...)` literals raise `ValueError` naming both files.
+
+### Module directory collisions rejected
+
+Verify `x.py` beside `x/` on discovered route, queue, or schedule paths and `route.py` beside `route/__init__.py` raise `ValueError`.
+
+### Queues and schedules conventions
+
+Verify `_group` omission, literal `Boundary(segment=...)` preservation of directory names, and rejection of dynamic/catch-all directories (by marker or `Boundary(segment=...)`) for queues and schedules.
+
+### Literal folder matching parameter warns
+
+Verify an unmarked literal directory matching a handler candidate path parameter with no such URL parameter emits `UserWarning` suggesting `name_`, while dynamic folders and explicit `segment` emit no warning.
+
+### Non-ASCII dynamic parameter identifiers
+
+Verify non-ASCII Python identifier segments (`a·b_`, `K_`) NFKC-normalize in `url_path`, OpenAPI, [[packages/chano/src/chano/app.py#_compile_path]], and [[packages/chano/src/chano/_primitives.py#load_module]] so dispatch and Python imports share module identity.
+
+### Orphan boundary directories validated
+
+Verify `boundary.py` files with no routes beneath them still have their directory names and `Boundary(segment=...)` agreement validated during discovery.
+
+### Literal folder warning follows method aliases
+
+Verify top-level `METHOD = func` and `METHOD: Any = func` aliases in `route.py` still trigger the literal-directory-matching-parameter warning.

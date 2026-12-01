@@ -34,8 +34,8 @@ def test_build_plan(tmp_path, isolated_project_imports):
         project,
         {
             "pyproject.toml": '[project]\nname = "shop"\nversion = "0"\n',
-            "app/(admin)/orders/route.py": "def GET():\n    return []\n",
-            "app/orders/[order_id]/route.py": (
+            "app/_admin/orders/route.py": "def GET():\n    return []\n",
+            "app/orders/order_id_/route.py": (
                 "max_duration = 30\nmemory = 1024\nregions = ['iad1']\n\n"
                 "def GET(order_id: int):\n    return {'id': order_id}\n"
             ),
@@ -64,7 +64,7 @@ def test_build_plan(tmp_path, isolated_project_imports):
     assert "create_resolved_app(" in order.entrypoint
     assert "\"url_path\": '/orders/{order_id}'," in order.entrypoint
     assert "\"function\": 'orders/[order_id]'," in order.entrypoint
-    assert "\"file\": 'orders/[order_id]/route.py'," in order.entrypoint
+    assert "\"file\": 'orders/order_id_/route.py'," in order.entrypoint
     assert '"boundaries": [],' in order.entrypoint
     assert "base_path='',\n    after_backend=\"wait_until\",\n)" in order.entrypoint
     assert order.vc_config == {
@@ -284,19 +284,22 @@ def test_route_module_isolation(tmp_path, isolated_project_imports):
         response = make_client(create_app(tmp_path / name / "app"))("GET", "/")
         assert response.json() == {"project": name}
 
-    # "v1+" and "v1+/!" functions: distinct files, distinct modules.
+    # "v1+" and "v1+/~" functions: distinct files, distinct modules.
     project = tmp_path / "punct"
     write_project(
         project,
         {
             "pyproject.toml": '[tool.chano]\nbase_path = "/v1+"\n',
             "app/route.py": "def GET():\n    return {'route': 'root'}\n",
-            "app/!/route.py": "def GET():\n    return {'route': 'bang'}\n",
+            "app/tilde/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(segment='~')\n"
+            ),
+            "app/tilde/route.py": "def GET():\n    return {'route': 'tilde'}\n",
         },
     )
     client = make_client(create_app(project / "app"))
     assert client("GET", "/v1+").json() == {"route": "root"}
-    assert client("GET", "/v1+/!").json() == {"route": "bang"}
+    assert client("GET", "/v1+/~").json() == {"route": "tilde"}
 
 
 # @lat: [[tests#Symlinked app directory]]
@@ -491,7 +494,7 @@ def test_deterministic_build_output(
             "pyproject.toml": '[project]\nname = "det"\nversion = "0"\n',
             "app/z/route.py": "def GET():\n    return {'z': 1}\n",
             "app/a/route.py": "def GET():\n    return {'a': 1}\n",
-            "app/items/[id]/route.py": (
+            "app/items/id_/route.py": (
                 "import msgspec\n\n"
                 "max_duration = 10\n"
                 "memory = 512\n"
@@ -1207,12 +1210,16 @@ def test_sibling_dotted_and_dynamic_format_routes(
                 "async def GET() -> OK[dict[str, str]]:\n"
                 "    return OK({'state': 'up'})\n"
             ),
-            "app/status.json/route.py": (
+            "app/status_json/boundary.py": (
+                "from chano import Boundary\n"
+                "boundary = Boundary(segment='status.json')\n"
+            ),
+            "app/status_json/route.py": (
                 "revalidate = 60\n\n"
                 "async def GET() -> dict[str, str]:\n"
                 "    return {'state': 'up'}\n"
             ),
-            "app/items/[item_id]/json/route.py": (
+            "app/items/item_id_/json/route.py": (
                 "revalidate = 60\n\n"
                 "async def GET(item_id: str) -> dict[str, str]:\n"
                 "    return {'item_id': item_id}\n"
@@ -1274,74 +1281,74 @@ def test_build_opt_in_bundling_plan_and_rewrites(
             "app/console/route.py": "def GET():\n    return {'public_console': True}\n",
             "app/health/route.py": "def GET():\n    return {'ok': True}\n",
             # Route-group bundle with explicit Bundle config.
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary, Bundle\n"
                 "boundary = Boundary(\n"
                 "    bundle=Bundle(max_duration=30, memory=1024, regions=['iad1'])\n"
                 ")\n"
             ),
-            "app/(console)/incidents/route.py": (
+            "app/_console/incidents/route.py": (
                 "def GET():\n    return {'incidents': []}\n"
             ),
-            "app/(console)/incidents/new/route.py": (
+            "app/_console/incidents/new/route.py": (
                 "def GET():\n    return {'new': True}\n"
             ),
-            "app/(console)/incidents/[id]/route.py": (
+            "app/_console/incidents/id_/route.py": (
                 "def GET(id: str):\n    return {'id': id}\n"
             ),
-            "app/(console)/incidents/[...rest]/route.py": (
+            "app/_console/incidents/rest__/route.py": (
                 "def GET(rest: str):\n    return {'rest': rest}\n"
             ),
             # Nested boundary with bundle=None inherits the enclosing bundle.
-            "app/(console)/team/boundary.py": (
+            "app/_console/team/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary()\n"
             ),
-            "app/(console)/team/route.py": "def GET():\n    return {'team': True}\n",
+            "app/_console/team/route.py": "def GET():\n    return {'team': True}\n",
             # Nested bundling boundary splits its sub-tree into a second function.
-            "app/(console)/admin/boundary.py": (
+            "app/_console/admin/boundary.py": (
                 "from chano import Boundary, Bundle\n"
                 "boundary = Boundary(bundle=Bundle(max_duration=60))\n"
             ),
-            "app/(console)/admin/users/route.py": (
+            "app/_console/admin/users/route.py": (
                 "def GET():\n    return {'users': []}\n"
             ),
             # Nested bundle=False opts out back to individual functions.
-            "app/(console)/optout/boundary.py": (
+            "app/_console/optout/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary(bundle=False)\n"
             ),
-            "app/(console)/optout/report/route.py": (
+            "app/_console/optout/report/route.py": (
                 "max_duration = 120\ndef GET():\n    return {'report': True}\n"
             ),
             # isolate = True deploys as its own function keeping module-level config.
-            "app/(console)/stream/route.py": (
+            "app/_console/stream/route.py": (
                 "isolate = True\n"
                 "max_duration = 300\n"
                 "memory = 512\n"
                 "def GET():\n    return {'stream': True}\n"
             ),
             # revalidate is always its own function even inside a bundle.
-            "app/(console)/status/route.py": (
+            "app/_console/status/route.py": (
                 "revalidate = 60\n"
                 "max_duration = 15\n"
                 "def GET():\n    return {'status': 'up'}\n"
             ),
             # GET-only prerender = True inside a bundle needs no function.
-            "app/(console)/about/route.py": (
+            "app/_console/about/route.py": (
                 "prerender = True\ndef GET():\n    return {'about': True}\n"
             ),
             # prerender = True with POST inside a bundle keeps POST in the bundle.
-            "app/(console)/contact/route.py": (
+            "app/_console/contact/route.py": (
                 "prerender = True\n"
                 "def GET():\n    return {'contact': True}\n"
                 "def POST():\n    return {'sent': True}\n"
             ),
             # Queue and schedule inside a bundling boundary are never bundled.
-            "app/(console)/jobs/queue.py": (
+            "app/_console/jobs/queue.py": (
                 "topic = 'jobs'\n"
                 "max_duration = 45\n"
                 "def CONSUME(payload: dict):\n    return payload\n"
             ),
-            "app/(console)/nightly/schedule.py": (
+            "app/_console/nightly/schedule.py": (
                 "schedule = '0 0 * * *'\n"
                 "max_duration = 90\n"
                 "def RUN():\n    return {'done': True}\n"
@@ -1476,10 +1483,10 @@ def test_build_bundle_route_config_conflict(
         project,
         {
             "pyproject.toml": '[project]\nname = "conflict"\nversion = "0"\n',
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
-            "app/(console)/bad/route.py": (
+            "app/_console/bad/route.py": (
                 f"{setting_line}\ndef GET():\n    return {{'ok': True}}\n"
             ),
         },
@@ -1507,10 +1514,14 @@ def test_build_bundle_output_collisions(
             "app/report/route.py": (
                 "prerender = True\ndef GET():\n    return {'ok': True}\n"
             ),
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
-            "app/(console)/report.json/route.py": (
+            "app/_console/report_json/boundary.py": (
+                "from chano import Boundary\n"
+                "boundary = Boundary(segment='report.json')\n"
+            ),
+            "app/_console/report_json/route.py": (
                 "def GET():\n    return {'dup': True}\n"
             ),
         },
@@ -1524,11 +1535,11 @@ def test_build_bundle_output_collisions(
         dup_project,
         {
             "pyproject.toml": '[project]\nname = "collide-dup"\nversion = "0"\n',
-            "app/(a)/boundary.py": (
+            "app/_a/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
-            "app/(a)/same/route.py": "def GET():\n    return {'a': 1}\n",
-            "app/(b)/same/route.py": "def GET():\n    return {'b': 2}\n",
+            "app/_a/same/route.py": "def GET():\n    return {'a': 1}\n",
+            "app/_b/same/route.py": "def GET():\n    return {'b': 2}\n",
         },
     )
     with pytest.raises(ValueError, match="same"):
@@ -1591,13 +1602,16 @@ def test_build_bundle_output_collisions(
             "app/index/items/route.py": (
                 "def GET():\n    return {'index_items': []}\n"
             ),
-            "app/_bundles/route.py": (
+            "app/user_bundles/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(segment='_bundles')\n"
+            ),
+            "app/user_bundles/route.py": (
                 "isolate = True\ndef GET():\n    return {'user_root_bundles': True}\n"
             ),
-            "app/_bundles/index/route.py": (
+            "app/user_bundles/index/route.py": (
                 "isolate = True\ndef GET():\n    return {'user_index_bundles': True}\n"
             ),
-            "app/_bundles/admin/route.py": (
+            "app/user_bundles/admin/route.py": (
                 "isolate = True\ndef GET():\n    return {'user_admin_bundles': True}\n"
             ),
             "app/admin/boundary.py": (
@@ -1664,7 +1678,11 @@ def test_build_bundle_output_collisions(
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
             "app/route.py": "def GET():\n    return {'root': True}\n",
-            "app/_bundles.func/foo/route.py": (
+            "app/bundles_func/boundary.py": (
+                "from chano import Boundary\n"
+                "boundary = Boundary(segment='_bundles.func')\n"
+            ),
+            "app/bundles_func/foo/route.py": (
                 "isolate = True\ndef GET():\n    return {'foo': True}\n"
             ),
         },
@@ -1705,16 +1723,16 @@ def test_build_bundle_route_map_and_deployed_app(
         {
             "pyproject.toml": '[project]\nname = "deploy-bundle"\nversion = "0"\n',
             "app/route.py": "def GET():\n    return {'root': True}\n",
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
-            "app/(console)/incidents/route.py": (
+            "app/_console/incidents/route.py": (
                 "def GET():\n    return {'list': True}\n"
             ),
-            "app/(console)/incidents/[id]/route.py": (
+            "app/_console/incidents/id_/route.py": (
                 "def GET(id: int):\n    return {'id': id}\n"
             ),
-            "app/(console)/about/route.py": (
+            "app/_console/about/route.py": (
                 "prerender = True\ndef GET():\n    return {'about': True}\n"
             ),
         },
@@ -1822,13 +1840,13 @@ def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
                 "boundary = Boundary(wrap=[add_root])\n"
             ),
             "app/good/route.py": 'def GET():\n    return {"good": True}\n',
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
-            "app/(console)/items/new/route.py": (
+            "app/_console/items/new/route.py": (
                 'def GET():\n    return {"item": "new"}\n'
             ),
-            "app/(console)/items/[item_id]/route.py": (
+            "app/_console/items/item_id_/route.py": (
                 'def GET(item_id: str):\n    return {"item": item_id}\n'
             ),
             "app/sibling/boundary.py": (
@@ -1845,7 +1863,7 @@ def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
 
     monkeypatch.setattr(routing_module, "discover_routes", fail_discover)
 
-    for func_rel in ("good", "_bundles/(console)"):
+    for func_rel in ("good", "_bundles/_console"):
         func_dir = out / "functions" / f"{func_rel}.func"
         # Simulate a sibling boundary whose dependency was tree-shaken out.
         sibling_boundary = func_dir / "app" / "sibling" / "boundary.py"
@@ -1864,7 +1882,7 @@ def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
     assert good_resp.headers["x-root"] == "1"
     assert good_resp.json() == {"good": True}
 
-    bundle_app = load_entrypoint("_bundles/(console)")
+    bundle_app = load_entrypoint("_bundles/_console")
     bundle_client = make_client(bundle_app)
     assert bundle_client("GET", "/items/new").json() == {"item": "new"}
     assert bundle_client("GET", "/items/42").json() == {"item": "42"}

@@ -103,7 +103,7 @@ def inherited_project(root: Path) -> None:
             "pyproject.toml": '[project]\nname = "inherited"\nversion = "0"\n',
             "deplog.py": "EVENTS = []\n",
             "checks.py": INHERITED_CHECKS,
-            "app/(group)/boundary.py": (
+            "app/_group/boundary.py": (
                 "from chano import Boundary\n"
                 "from checks import group_area, require_user\n\n"
                 + INHERITED_GROUP_ERROR
@@ -112,12 +112,12 @@ def inherited_project(root: Path) -> None:
                 "    recover=[handle_error],\n"
                 ")\n"
             ),
-            "app/(group)/admin/boundary.py": (
+            "app/_group/admin/boundary.py": (
                 "from chano import Boundary\n"
                 "from checks import admin_area, require_admin\n\n"
                 "boundary = Boundary(guards=(admin_area, require_admin))\n"
             ),
-            "app/(group)/admin/route.py": (
+            "app/_group/admin/route.py": (
                 "import deplog\n"
                 "from chano import Depends\n"
                 "from checks import require_admin\n\n"
@@ -128,7 +128,7 @@ def inherited_project(root: Path) -> None:
                 "    deplog.EVENTS.append('handler')\n"
                 "    return {'admin': admin, 'tenant': tenant}\n"
             ),
-            "app/(group)/admin/reports/route.py": (
+            "app/_group/admin/reports/route.py": (
                 "import deplog\n\n"
                 "def GET() -> list[str]:\n"
                 "    deplog.EVENTS.append('reports')\n"
@@ -408,7 +408,7 @@ def test_inherited_dependencies_trace_roots(
         project,
         {
             "pyproject.toml": '[project]\nname = "checks"\nversion = "0"\n',
-            "app/(group)/boundary.py": (
+            "app/_group/boundary.py": (
                 "from typing import Annotated\n"
                 "from chano import Boundary, Header\n"
                 "from chano.status import Forbidden\n\n"
@@ -417,7 +417,7 @@ def test_inherited_dependencies_trace_roots(
                 "    return x_key\n\n"
                 "boundary = Boundary(guards=[check])\n"
             ),
-            "app/(group)/admin/route.py": "def GET():\n    return {}\n",
+            "app/_group/admin/route.py": "def GET():\n    return {}\n",
             "app/public/route.py": "def GET():\n    return {}\n",
         },
     )
@@ -425,8 +425,8 @@ def test_inherited_dependencies_trace_roots(
     plan = plan_build(project, platform=None)
     by_name = {spec.name: spec for spec in plan.functions}
     assert by_name["admin"].trace_roots == (
-        app / "(group)" / "admin" / "route.py",
-        app / "(group)" / "boundary.py",
+        app / "_group" / "admin" / "route.py",
+        app / "_group" / "boundary.py",
     )
     assert by_name["public"].trace_roots == (app / "public" / "route.py",)
 

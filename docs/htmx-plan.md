@@ -221,10 +221,10 @@
   - A route with `prerender = True` or `revalidate` and two representations fails the build; the message names the route file and the representations.
   - A cached route with `@represent_html(view)` alone builds, and the prerendered file is HTML. The build requests that representation explicitly.
   - A cached JSON-only route builds as today.
-  - Sibling routes `app/status/route.py` and `app/status.json/route.py` both build and are both reachable.
-  - `prerender = True` on `app/status.json/route.py` writes `static/status.json`, not `status.json.json`.
-  - A prerendered JSON route at `/report` next to a route at `app/report.json/` fails the build, and the message names both sources of `/report.json`.
-  - `app/items/[item_id]/json/route.py` builds as the dynamic sibling. (A suffix on a dynamic segment stays unsupported; no test asserts it works.)
+  - Sibling routes `app/status/route.py` and `app/status_json/route.py` (with `Boundary(segment="status.json")`) both build and are both reachable.
+  - `prerender = True` on `app/status_json/route.py` (with `Boundary(segment="status.json")`) writes `static/status.json`, not `status.json.json`.
+  - A prerendered JSON route at `/report` next to a route at `app/report_json/` (`Boundary(segment="report.json")`) fails the build, and the message names both sources of `/report.json`.
+  - `app/items/item_id_/json/route.py` builds as the dynamic sibling. (A suffix on a dynamic segment stays unsupported; no test asserts it works.)
   - A layout with a non-default `match` on a cached route renders the full document.
 - [ ] **Step 2: Implement.** Remove the `negotiate` warning in `build()` and every `allowHeader` mention in `build.py` and `app.py`.
 - [ ] **Step 3:** Update `lat.md`, run the check list, squash.
@@ -287,8 +287,8 @@
   - Confirm `grep -rn "hx.request\|_targets_id" examples/htmx-incidents/app` finds nothing.
   - Replace the root and console `layout(...)` wraps with `Boundary(layouts=...)`; the console layout uses `slot="#console-main"`.
   - Define a `PageMeta` (title, active navigation item). Views return `Rendered[PageMeta]`; `console_shell` requires it; an `on_slot` function emits the `<title>` and the navigation update. `console_shell` stops re-reading the path to work out the active link.
-  - Make `/status` a cached route with `@represent_html` alone, and add `app/status.json/route.py` as the JSON sibling.
-  - Bundle the `(console)` group and set `isolate = True` on the SSE stream route.
+  - Make `/status` a cached route with `@represent_html` alone, and add `app/status_json/route.py` (with `Boundary(segment="status.json")`) as the JSON sibling.
+  - Bundle the `_console` group and set `isolate = True` on the SSE stream route.
   - Add `@represent_markdown` to one read route.
 - [ ] **Step 2: Guide.** Document representations, forms and the coercion contract, cross-origin protection, layouts, the cached-route rule with the sibling-route recipe, `static_url`, bundling with its tradeoffs, and the SSE limit.
 - [ ] **Step 3:** Run the example with `chano dev` and check, with `curl`: browser `Accept` returns a full document; `HX-Request: true` with `HX-Target: main#console-main` returns content without either layout, followed by a `<title>`; `Accept: application/json` returns JSON; `Accept: text/markdown` returns Markdown on the route that has it; `Accept: application/xml` returns `406`; a cross-site form `POST` returns `403`.

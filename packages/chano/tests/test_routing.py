@@ -325,9 +325,7 @@ def test_dev_routing_priority(tmp_path, isolated_project_imports):
         project,
         {
             "pyproject.toml": '[tool.chano]\nbase_path = "/api"\n',
-            "app/[...item]/route.py": (
-                "def GET(item: str):\n    return {'item': item}\n"
-            ),
+            "app/item__/route.py": ("def GET(item: str):\n    return {'item': item}\n"),
             "app/docs/route.py": "def POST():\n    return {'route': 'docs'}\n",
             "app/users/route.py": "def GET():\n    return {'route': 'users'}\n",
             "public/hello.txt": "static\n",
@@ -373,7 +371,7 @@ def test_dev_docs_precedence(tmp_path, isolated_project_imports):
         project,
         {
             "pyproject.toml": '[tool.chano]\nbase_path = "/api"\n',
-            "app/[...item]/route.py": (
+            "app/item__/route.py": (
                 "def GET(item: str):\n    return {'get': item}\n\n"
                 "def POST(item: str):\n    return {'post': item}\n"
             ),
@@ -445,9 +443,9 @@ def test_route_segments(tmp_path, isolated_project_imports):
             for name in [
                 "app/route.py",
                 "app/a/b/route.py",
-                "app/(admin)/users/route.py",
-                "app/items/[id]/route.py",
-                "app/files/[...path]/route.py",
+                "app/_admin/users/route.py",
+                "app/items/id_/route.py",
+                "app/files/path__/route.py",
             ]
         },
     )
@@ -460,12 +458,12 @@ def test_route_segments(tmp_path, isolated_project_imports):
         assert segments == {
             "route.py": (app,),
             "a/b/route.py": (app, app / "a", app / "a" / "b"),
-            "(admin)/users/route.py": (app, app / "(admin)", app / "(admin)" / "users"),
-            "items/[id]/route.py": (app, app / "items", app / "items" / "[id]"),
-            "files/[...path]/route.py": (
+            "_admin/users/route.py": (app, app / "_admin", app / "_admin" / "users"),
+            "items/id_/route.py": (app, app / "items", app / "items" / "id_"),
+            "files/path__/route.py": (
                 app,
                 app / "files",
-                app / "files" / "[...path]",
+                app / "files" / "path__",
             ),
         }
 
@@ -488,7 +486,7 @@ def test_route_load_segments(tmp_path, isolated_project_imports):
             "app/segment.py": logging_segment(log, "root"),
             "app/admin/segment.py": logging_segment(log, "admin"),
             "app/admin/users/route.py": "def GET():\n    return {}\n",
-            "app/admin/(group)/settings/route.py": "def GET():\n    return {}\n",
+            "app/admin/_group/settings/route.py": "def GET():\n    return {}\n",
             "app/public/segment.py": logging_segment(log, "public"),
             "app/public/route.py": "def GET():\n    return {}\n",
         },
@@ -1086,7 +1084,7 @@ def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
                 '[tool.chano]\nbase_path = "/v1"\n'
             ),
             ASSET_MANIFEST_FILE: json.dumps({"app.css": "abc12345"}),
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary, Bundle, CrossOrigin\n"
                 "async def add_header(request, call_next):\n"
                 "    resp = await call_next(request)\n"
@@ -1098,12 +1096,12 @@ def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
                 "    bundle=Bundle(memory=1024),\n"
                 ")\n"
             ),
-            "app/(console)/items/new/route.py": (
+            "app/_console/items/new/route.py": (
                 "from chano import static_url\n"
                 "def GET():\n"
                 "    return {'route': 'new', 'css': static_url('app.css')}\n"
             ),
-            "app/(console)/items/[item_id]/route.py": (
+            "app/_console/items/item_id_/route.py": (
                 "from typing import Annotated\n"
                 "from chano import Body\n"
                 "def GET(item_id: str):\n"
@@ -1412,78 +1410,6 @@ def test_colocated_failed_import_retries(tmp_path, isolated_project_imports):
     assert len(log.read_text().splitlines()) == 3
 
 
-# @lat: [[tests#Colocated imports#Module directory collision fallback]]
-def test_colocated_module_dir_collision_falls_back(tmp_path, isolated_project_imports):
-    write_project(
-        tmp_path,
-        {
-            "app/items.py": 'TAG = "module"\n',
-            "app/items/route.py": 'def GET():\n    return {"route": "items"}\n',
-            "app/items/sub/route.py": 'def GET():\n    return {"route": "sub"}\n',
-            "app/other/views.py": 'TITLE = "other"\n',
-            "app/other/route.py": (
-                'from .views import TITLE\n\ndef GET():\n    return {"title": TITLE}\n'
-            ),
-        },
-    )
-
-    app = create_app(tmp_path / "app")
-    client = make_client(app)
-    assert client("GET", "/items").json() == {"route": "items"}
-    assert client("GET", "/items/sub").json() == {"route": "sub"}
-    assert client("GET", "/other").json() == {"title": "other"}
-
-
-# @lat: [[tests#Colocated imports#Bracket fallback evicts stale app]]
-def test_colocated_bracket_fallback_evicts_stale_app(
-    tmp_path, isolated_project_imports
-):
-    proj1 = tmp_path / "proj1"
-    proj2 = tmp_path / "proj2"
-    write_project(
-        proj1,
-        {
-            "app/views.py": 'VERSION = "one"\n',
-            "app/route.py": (
-                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
-            ),
-        },
-    )
-    write_project(
-        proj2,
-        {
-            "app/views.py": 'VERSION = "two"\n',
-            "app/[key]/route.py": (
-                "from app.views import VERSION\n\n"
-                'def GET(key: str):\n    return {"key": key, "v": VERSION}\n'
-            ),
-        },
-    )
-
-    app1 = create_app(proj1 / "app")
-    assert make_client(app1)("GET", "/").json() == {"v": "one"}
-
-    app2 = create_app(proj2 / "app")
-    assert make_client(app2)("GET", "/abc").json() == {"key": "abc", "v": "two"}
-
-
-# @lat: [[tests#Colocated imports#File stem directory collision fallback]]
-def test_colocated_stem_dir_collision_falls_back(tmp_path, isolated_project_imports):
-    write_project(
-        tmp_path,
-        {
-            "app/route.py": 'def GET():\n    return {"route": "root"}\n',
-            "app/route/__init__.py": "",
-            "app/route/route.py": 'def GET():\n    return {"route": "nested"}\n',
-        },
-    )
-
-    app = create_app(tmp_path / "app")
-    client = make_client(app)
-    assert client("GET", "/").json() == {"route": "root"}
-    assert client("GET", "/route").json() == {"route": "nested"}
-
-
 # @lat: [[tests#Colocated imports#Non-package sibling directory keeps relative imports]]
 def test_colocated_stem_non_package_dir_keeps_relative_imports(
     tmp_path, isolated_project_imports
@@ -1527,7 +1453,7 @@ def test_create_resolved_app_matches_discovered_route_and_bundle(
                 "    return resp\n"
                 "boundary = Boundary(wrap=[add_root])\n"
             ),
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary\n"
                 "async def add_console(request, call_next):\n"
                 "    resp = await call_next(request)\n"
@@ -1535,18 +1461,18 @@ def test_create_resolved_app_matches_discovered_route_and_bundle(
                 "    return resp\n"
                 "boundary = Boundary(wrap=[add_console], bundle=True)\n"
             ),
-            "app/(console)/items/new/route.py": (
+            "app/_console/items/new/route.py": (
                 "from chano import static_url\n"
                 "def GET():\n"
                 '    return {"route": "new", "css": static_url("app.css")}\n'
             ),
-            "app/(console)/items/[item_id]/route.py": (
+            "app/_console/items/item_id_/route.py": (
                 "def GET(item_id: str):\n"
                 '    return {"item_id": item_id}\n'
                 "def POST(item_id: str):\n"
                 '    return {"updated": item_id}\n'
             ),
-            "app/(console)/files/[...path]/route.py": (
+            "app/_console/files/path__/route.py": (
                 'def GET(path: str):\n    return {"path": path}\n'
             ),
             "app/outside/route.py": 'def GET():\n    return {"outside": True}\n',
@@ -1566,8 +1492,8 @@ def test_create_resolved_app_matches_discovered_route_and_bundle(
             {
                 "url_path": "/v1/items/{item_id}",
                 "function": "v1/items/[item_id]",
-                "file": "(console)/items/[item_id]/route.py",
-                "boundaries": ["boundary.py", "(console)/boundary.py"],
+                "file": "_console/items/item_id_/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
             }
         ],
         base_path="/v1",
@@ -1592,20 +1518,20 @@ def test_create_resolved_app_matches_discovered_route_and_bundle(
             {
                 "url_path": "/v1/items/new",
                 "function": "v1/items/new",
-                "file": "(console)/items/new/route.py",
-                "boundaries": ["boundary.py", "(console)/boundary.py"],
+                "file": "_console/items/new/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
             },
             {
                 "url_path": "/v1/items/{item_id}",
                 "function": "v1/items/[item_id]",
-                "file": "(console)/items/[item_id]/route.py",
-                "boundaries": ["boundary.py", "(console)/boundary.py"],
+                "file": "_console/items/item_id_/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
             },
             {
                 "url_path": "/v1/files/{path:path}",
                 "function": "v1/files/[...path]",
-                "file": "(console)/files/[...path]/route.py",
-                "boundaries": ["boundary.py", "(console)/boundary.py"],
+                "file": "_console/files/path__/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
             },
         ],
         base_path="/v1",
@@ -1668,8 +1594,8 @@ def test_create_resolved_app_skips_discovery_and_sibling_boundaries(
     assert "app.broken.boundary" not in sys.modules
 
 
-# @lat: [[tests#Build-resolved entrypoints#Resolved app allows POSIX backslashes]]
-def test_create_resolved_app_allows_posix_backslash_path(
+# @lat: [[tests#Build-resolved entrypoints#Resolved app rejects invalid paths]]
+def test_create_resolved_app_rejects_invalid_paths(
     tmp_path: Path, isolated_project_imports: None
 ):
     from chano.routing import create_resolved_app
@@ -1677,23 +1603,9 @@ def test_create_resolved_app_allows_posix_backslash_path(
     write_project(
         tmp_path,
         {
-            "app/legacy\\path/route.py": 'def GET():\n    return {"ok": True}\n',
+            "app/ok/route.py": 'def GET():\n    return {"ok": True}\n',
         },
     )
-
-    app = create_resolved_app(
-        tmp_path / "app",
-        routes=[
-            {
-                "url_path": "/legacy\\path",
-                "function": "legacy\\path",
-                "file": "legacy\\path/route.py",
-                "boundaries": [],
-            }
-        ],
-        base_path="",
-    )
-    assert make_client(app)("GET", "/legacy\\path").json() == {"ok": True}
 
     for bad_file in ("", "/abs/route.py", "../escape/route.py"):
         with pytest.raises(ValueError, match="relative POSIX path"):
@@ -1752,8 +1664,8 @@ def test_create_resolved_app_reads_manifest_beside_symlinked_app_dir(
     assert make_client(app)("GET", "/items").json() == {"css": "/app.css?v=12345678"}
 
 
-# @lat: [[tests#Colocated imports#Bracket fallback binds current app]]
-def test_colocated_bracket_fallback_binds_app_over_prior_regular_package(
+# @lat: [[tests#Colocated imports#Second app binds over prior regular package]]
+def test_colocated_second_app_binds_over_prior_regular_package(
     tmp_path, isolated_project_imports
 ):
     proj1 = tmp_path / "proj1"
@@ -1772,7 +1684,7 @@ def test_colocated_bracket_fallback_binds_app_over_prior_regular_package(
         proj2,
         {
             "app/views.py": 'VERSION = "two"\n',
-            "app/[key]/route.py": (
+            "app/key_/route.py": (
                 "from app.views import VERSION\n\n"
                 'def GET(key: str):\n    return {"key": key, "v": VERSION}\n'
             ),

@@ -10,13 +10,21 @@ import re
 import sys
 import traceback
 import types
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
+import unicodedata
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Union, get_args, get_origin
 
-from chano._primitives import handle_noop_lifespan
+from chano._primitives import handle_noop_lifespan, parse_boundary_segment
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.layouts import (
     BoundLayout,
@@ -55,7 +63,7 @@ from chano.responses import (
 from chano.security import CrossOrigin
 from chano.status import MethodNotAllowed, NotAcceptable, NotFound
 
-_PATH_PARAM = re.compile(r"\{(\w+)(:path)?\}")
+_PATH_PARAM = re.compile(r"\{([^{}:]+)(?::(path))?\}")
 
 type CallNext = Callable[[Request], Awaitable[Response]]
 type Guard = Callable[..., object]
@@ -87,7 +95,8 @@ class Bundle:
 
 @dataclass(frozen=True)
 class Boundary:
-    """Folder-scoped guards, recover, wrap, layouts, cross-origin, and bundling."""
+    """Folder-scoped guards, recover, wrap, layouts, cross-origin, bundling,
+    and optional URL segment override."""
 
     guards: Sequence[Guard] = ()
     recover: Sequence[Recover] = ()
@@ -95,6 +104,7 @@ class Boundary:
     layouts: Sequence[Layout] = ()
     cross_origin: CrossOrigin | None = None
     bundle: bool | Bundle | None = None
+    segment: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "guards", tuple(self.guards))
@@ -106,6 +116,8 @@ class Boundary:
                 "invalid `bundle` in Boundary: expected bool, Bundle, or None, "
                 f"got {self.bundle!r}"
             )
+        if self.segment is not None:
+            parse_boundary_segment(self.segment)
 
 
 class _AfterState:
@@ -334,12 +346,21 @@ def _wrap(wrapper: Wrap, call_next: CallNext) -> CallNext:
     return call
 
 
+def _iter_path_params(path: str) -> Iterator[tuple[re.Match[str], str, bool]]:
+    for match in _PATH_PARAM.finditer(path):
+        raw_name = match[1]
+        if not raw_name.isidentifier():
+            continue
+        name = unicodedata.normalize("NFKC", raw_name)
+        yield match, name, match[2] is not None
+
+
 def _compile_path(path: str) -> re.Pattern[str]:
     """``/items/{item_id}`` -> regex; ``{name:path}`` also matches slashes."""
     regex, position = "", 0
-    for match in _PATH_PARAM.finditer(path):
+    for match, name, is_catchall in _iter_path_params(path):
         regex += re.escape(path[position : match.start()])
-        regex += f"(?P<{match[1]}>{'.+' if match[2] else '[^/]+'})"
+        regex += f"(?P<{name}>{'.+' if is_catchall else '[^/]+'})"
         position = match.end()
     return re.compile(regex + re.escape(path[position:]))
 
@@ -460,7 +481,7 @@ class Chano:
                 if info is None or info.include_in_schema is None
                 else info.include_in_schema
             )
-        path_params = {m[1] for m in _PATH_PARAM.finditer(path)}
+        path_params = {name for _, name, _ in _iter_path_params(path)}
         chain = tuple(boundaries)
         endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
         endpoint.cached = cached

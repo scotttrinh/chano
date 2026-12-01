@@ -71,7 +71,7 @@ def test_queue_discovery_and_openapi_isolation(
                 "def CONSUME(payload: dict):\n"
                 '    return {"consumed": payload}\n'
             ),
-            "app/(workers)/emails/queue.py": (
+            "app/_workers/emails/queue.py": (
                 'topic = "emails"\n'
                 'consumer = "mailer"\n'
                 "async def CONSUME(payload: dict):\n"
@@ -688,7 +688,7 @@ def test_queue_build_fails_when_vercel_queue_missing_from_store(
             "invalid `max_concurrency`",
         ),
         (
-            "app/[id]/queue.py",
+            "app/id_/queue.py",
             'topic = "t"\ndef CONSUME():\n    return 1\n',
             ValueError,
             "dynamic segment",
@@ -1008,7 +1008,7 @@ def test_schedule_discovery_and_openapi_isolation(
                 "def RUN():\n"
                 '    return {"cleaned": 10}\n'
             ),
-            "app/(jobs)/nightly/schedule.py": (
+            "app/_jobs/nightly/schedule.py": (
                 'schedule = "0 2 * * *"\n'
                 "async def RUN():\n"
                 '    return {"nightly": True}\n'
@@ -1294,7 +1294,7 @@ def test_schedule_build_output_and_tree_shaking(
             "invalid schedule name",
         ),
         (
-            "app/items/[id]/schedule.py",
+            "app/items/id_/schedule.py",
             'schedule = "0 * * * *"\ndef RUN():\n    return 1\n',
             ValueError,
             "dynamic segment",
@@ -1329,7 +1329,9 @@ def test_schedule_name_collision_rejected(
         {
             "pyproject.toml": '[project]\nname = "scollide"\nversion = "0.1.0"\n',
             "app/a/b/schedule.py": 'schedule = "0 * * * *"\ndef RUN():\n    return 1\n',
-            "app/a-b/schedule.py": 'schedule = "0 * * * *"\ndef RUN():\n    return 2\n',
+            "app/other/schedule.py": (
+                'name = "a-b"\nschedule = "0 * * * *"\ndef RUN():\n    return 2\n'
+            ),
         },
     )
     with pytest.raises(ValueError, match="duplicate schedule name 'a-b'"):
@@ -2593,12 +2595,7 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
     )
     private_app_dir = private_project / "app"
 
-    assert asyncio.run(invoke_queue(private_app_dir, "jobs", {"id": "j1"})) == {
-        "job": "j1"
-    }
-    assert asyncio.run(invoke_schedule(private_app_dir, "nightly")) == {"nightly": True}
-
-    # Deployed queue app via public create_queue_app with fake vercel.queue SDK.
+    # Deployed queue app via public create_queue_app (resolved) with fake SDK.
     registered: list[Any] = []
     fake_vq: Any = types.ModuleType("vercel.queue")
 
@@ -2620,7 +2617,9 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
     monkeypatch.setitem(sys.modules, "vercel.queue", fake_vq)
     monkeypatch.setitem(sys.modules, "vercel_runtime.workers", None)
 
-    deployed_q_app = create_queue_app(private_app_dir, "_queues/jobs")
+    deployed_q_app = create_queue_app(
+        private_app_dir, "_queues/jobs", file="jobs/queue.py"
+    )
     deployed_q_client = make_client(deployed_q_app)
     assert (
         deployed_q_client("POST", "/_queues/jobs", json={"id": "j2"}).status_code == 204
@@ -2634,13 +2633,20 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
 
     # Local fallback queue app and deployed schedule app also never import boundary.py.
     monkeypatch.setitem(sys.modules, "vercel.queue", None)
-    fallback_q_client = make_client(create_queue_app(private_app_dir, "_queues/jobs"))
+    fallback_q_client = make_client(
+        create_queue_app(private_app_dir, "_queues/jobs", file="jobs/queue.py")
+    )
     assert fallback_q_client("POST", "/_queues/jobs", json={"id": "j4"}).json() == {
         "job": "j4"
     }
 
     deployed_s_client = make_client(
-        create_schedule_app(private_app_dir, "_schedules/nightly")
+        create_schedule_app(
+            private_app_dir,
+            "_schedules/nightly",
+            file="nightly/schedule.py",
+            name="nightly",
+        )
     )
     assert deployed_s_client("POST", "/_schedules/nightly").json() == {"nightly": True}
 

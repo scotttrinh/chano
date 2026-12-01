@@ -14,7 +14,7 @@ For each parameter of a handler or dependency callable, Chano selects one of sev
 1. **`Depends(fn)`** as a default value (`user: User = Depends(fn)`): resolves `fn` recursively, checks the parameter type against `fn`'s non-`Response` return type, and injects its value (short-circuiting if `fn` returns a `Response`).
 2. **`Request` annotation**: injects the current `chano.Request`.
 3. **Explicit markers** (`Query()`, `Header()`, `Cookie()`, `Body()`) inside `Annotated[...]`: forces the named source.
-4. **Path parameter**: if the parameter name matches a `[segment]` in the route path, reads from URL path parameters.
+4. **Path parameter**: if the parameter name matches a dynamic or catch-all segment in the route path, reads from URL path parameters.
 5. **Body model**: if the type is a `msgspec.Struct`, `dataclass`, `attrs` class, or `pydantic.BaseModel`, decodes from the JSON request body.
 6. **Query parameter**: all other parameters default to query string values.
 
@@ -36,7 +36,7 @@ from chano import Body, Cookie, Header, Query
 
 
 def POST(
-    item_id: int,  # path parameter from [item_id]
+    item_id: int,  # path parameter from item_id_/
     q: Annotated[str | None, Query(alias="search")] = None,
     tags: Annotated[list[str], Query()] = [],
     x_trace_id: Annotated[str | None, Header()] = None,

@@ -70,14 +70,14 @@ def middleware_project(tmp_path, isolated_project_imports):
         {
             "mwlog.py": "EVENTS = []\n",
             "app/boundary.py": middleware_source("root"),
-            "app/(group)/boundary.py": middleware_source("group"),
-            "app/(group)/admin/boundary.py": middleware_source("admin"),
-            "app/(group)/admin/route.py": MIDDLEWARE_ROUTE,
+            "app/_group/boundary.py": middleware_source("group"),
+            "app/_group/admin/boundary.py": middleware_source("admin"),
+            "app/_group/admin/route.py": MIDDLEWARE_ROUTE,
             "app/public/route.py": MIDDLEWARE_ROUTE,
-            "app/items/[id]/boundary.py": middleware_source("id"),
-            "app/items/[id]/route.py": MIDDLEWARE_ROUTE,
-            "app/items/[...rest]/boundary.py": middleware_source("rest"),
-            "app/items/[...rest]/route.py": (
+            "app/items/id_/boundary.py": middleware_source("id"),
+            "app/items/id_/route.py": MIDDLEWARE_ROUTE,
+            "app/items/rest__/boundary.py": middleware_source("rest"),
+            "app/items/rest__/route.py": (
                 "def POST(rest: str):\n    return {'rest': rest}\n"
             ),
             "public/hello.txt": "static\n",
@@ -241,11 +241,11 @@ def test_invalid_boundary_file(tmp_path, isolated_project_imports, source):
     write_project(
         tmp_path,
         {
-            "app/(group)/boundary.py": source,
-            "app/(group)/a/route.py": "def GET():\n    return {}\n",
+            "app/_group/boundary.py": source,
+            "app/_group/a/route.py": "def GET():\n    return {}\n",
         },
     )
-    file = (tmp_path / "app" / "(group)" / "boundary.py").resolve()
+    file = (tmp_path / "app" / "_group" / "boundary.py").resolve()
     for make_app in [
         lambda: create_app(tmp_path / "app"),
         lambda: create_route_app(tmp_path / "app", "a"),
@@ -280,22 +280,21 @@ def test_middleware_non_response(tmp_path, isolated_project_imports, factory):
 
 
 # @lat: [[tests#Boundary#Conflicting boundaries for one path]]
-def test_boundary_conflicting_chains(tmp_path, isolated_project_imports):
-    boundary_src = (
-        "from chano import Boundary\n"
-        "async def w(request, call_next):\n    return await call_next(request)\n"
-        "boundary = Boundary(wrap=[w])\n"
-    )
-    write_project(
-        tmp_path,
-        {
-            "app/(a)/boundary.py": boundary_src,
-            "app/(a)/x/route.py": "def GET():\n    return {}\n",
-            "app/(b)/x/route.py": "def POST():\n    return {}\n",
-        },
+def test_boundary_conflicting_chains():
+    from chano import Boundary, Chano
+
+    async def w(request, call_next):
+        return await call_next(request)
+
+    app = Chano()
+    app.add_route(
+        "/x",
+        lambda: {},
+        methods=["GET"],
+        boundaries=(Boundary(wrap=[w]),),
     )
     with pytest.raises(ValueError, match="conflicting boundaries for route '/x'"):
-        create_app(tmp_path / "app")
+        app.add_route("/x", lambda: {}, methods=["POST"], boundaries=())
 
 
 def error_source(name: str, *, sync: bool, with_wrap: bool = False) -> str:
@@ -335,12 +334,10 @@ def error_project(tmp_path, isolated_project_imports):
         {
             "mwlog.py": "EVENTS = []\n",
             "app/boundary.py": error_source("root", sync=True, with_wrap=True),
-            "app/(group)/boundary.py": error_source(
-                "group", sync=False, with_wrap=True
-            ),
-            "app/(group)/admin/boundary.py": error_source("admin", sync=True),
-            "app/(group)/admin/route.py": MIDDLEWARE_ROUTE,
-            "app/(group)/other/route.py": MIDDLEWARE_ROUTE,
+            "app/_group/boundary.py": error_source("group", sync=False, with_wrap=True),
+            "app/_group/admin/boundary.py": error_source("admin", sync=True),
+            "app/_group/admin/route.py": MIDDLEWARE_ROUTE,
+            "app/_group/other/route.py": MIDDLEWARE_ROUTE,
             "app/plain/route.py": MIDDLEWARE_ROUTE,
         },
     )

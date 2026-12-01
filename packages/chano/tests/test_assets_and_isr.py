@@ -317,8 +317,8 @@ def test_prerender_with_base_path_and_validation_errors(
     (proj_bad / "pyproject.toml").write_text(
         '[project]\nname = "bad"\nversion = "0.1.0"\n'
     )
-    (proj_bad / "app" / "[item_id]").mkdir(parents=True)
-    (proj_bad / "app" / "[item_id]" / "route.py").write_text(
+    (proj_bad / "app" / "item_id_").mkdir(parents=True)
+    (proj_bad / "app" / "item_id_" / "route.py").write_text(
         "from chano.responses import HTMLResponse\n"
         "prerender = True\n"
         "async def GET(item_id: str) -> HTMLResponse:\n"
@@ -543,14 +543,20 @@ def test_prerender_does_not_double_matching_extension(
         '[project]\nname = "no-double-ext"\nversion = "0.1.0"\n'
     )
     app_dir = tmp_path / "app"
-    (app_dir / "status.json").mkdir(parents=True)
-    (app_dir / "status.json" / "route.py").write_text(
+    (app_dir / "status_json").mkdir(parents=True)
+    (app_dir / "status_json" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="status.json")\n'
+    )
+    (app_dir / "status_json" / "route.py").write_text(
         "prerender = True\n\n"
         "async def GET() -> dict[str, str]:\n"
         "    return {'status': 'ok'}\n"
     )
-    (app_dir / "about.html").mkdir(parents=True)
-    (app_dir / "about.html" / "route.py").write_text(
+    (app_dir / "about_html").mkdir(parents=True)
+    (app_dir / "about_html" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="about.html")\n'
+    )
+    (app_dir / "about_html" / "route.py").write_text(
         "from chano import represent_html\n"
         "from chano.status import OK\n\n"
         "prerender = True\n\n"
@@ -589,8 +595,11 @@ def test_build_rejects_output_path_collision(
     report_route.write_text(
         "prerender = True\n\nasync def GET() -> dict[str, int]:\n    return {'v': 1}\n"
     )
-    (app_dir / "report.json").mkdir(parents=True)
-    report_json_route = app_dir / "report.json" / "route.py"
+    (app_dir / "report_json").mkdir(parents=True)
+    (app_dir / "report_json" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="report.json")\n'
+    )
+    report_json_route = app_dir / "report_json" / "route.py"
     report_json_route.write_text(
         "async def GET() -> dict[str, int]:\n    return {'v': 2}\n"
     )
@@ -638,8 +647,11 @@ def test_build_rejects_public_and_prerender_url_collisions(
     url_json_route.write_text(
         "prerender = True\n\nasync def GET() -> dict[str, int]:\n    return {'v': 1}\n"
     )
-    (proj_url / "app" / "report.json").mkdir(parents=True)
-    url_html_route = proj_url / "app" / "report.json" / "route.py"
+    (proj_url / "app" / "report_json").mkdir(parents=True)
+    (proj_url / "app" / "report_json" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="report.json")\n'
+    )
+    url_html_route = proj_url / "app" / "report_json" / "route.py"
     url_html_route.write_text(
         "from chano import represent_html\n"
         "from chano.status import OK\n\n"
@@ -777,8 +789,11 @@ def test_cached_route_layout_always_renders_full_document(
         "    ]\n"
         ")\n"
     )
-    (app_dir / "static-page").mkdir()
-    (app_dir / "static-page" / "route.py").write_text(
+    (app_dir / "static_page").mkdir()
+    (app_dir / "static_page" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="static-page")\n'
+    )
+    (app_dir / "static_page" / "route.py").write_text(
         "from chano import represent_html\n"
         "from chano.status import OK\n\n"
         "prerender = True\n\n"
@@ -788,8 +803,11 @@ def test_cached_route_layout_always_renders_full_document(
         "async def GET() -> OK[dict[str, str]]:\n"
         "    return OK({'body': 'static'})\n"
     )
-    (app_dir / "isr-page").mkdir()
-    (app_dir / "isr-page" / "route.py").write_text(
+    (app_dir / "isr_page").mkdir()
+    (app_dir / "isr_page" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="isr-page")\n'
+    )
+    (app_dir / "isr_page" / "route.py").write_text(
         "from chano import represent_html\n"
         "from chano.status import OK\n\n"
         "revalidate = 60\n\n"
@@ -976,8 +994,11 @@ def test_prerendered_and_function_rendered_emit_same_static_url(
         "(p / 'site.css').write_text('h1{font-size:2rem}')\\\"\"\n"
     )
     app_dir = project / "app"
-    (app_dir / "static-page").mkdir(parents=True)
-    (app_dir / "static-page" / "route.py").write_text(
+    (app_dir / "static_page").mkdir(parents=True)
+    (app_dir / "static_page" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="static-page")\n'
+    )
+    (app_dir / "static_page" / "route.py").write_text(
         "from chano.responses import HTMLResponse, static_url\n"
         "prerender = True\n"
         'HREF = static_url("/site.css", base_path="/web")\n'
@@ -985,8 +1006,11 @@ def test_prerendered_and_function_rendered_emit_same_static_url(
         '    rt = static_url("/site.css", base_path="/web")\n'
         '    return HTMLResponse(f\'<link href="{HREF}" data-rt="{rt}">\')\n'
     )
-    (app_dir / "live-page").mkdir(parents=True)
-    (app_dir / "live-page" / "route.py").write_text(
+    (app_dir / "live_page").mkdir(parents=True)
+    (app_dir / "live_page" / "boundary.py").write_text(
+        'from chano import Boundary\nboundary = Boundary(segment="live-page")\n'
+    )
+    (app_dir / "live_page" / "route.py").write_text(
         "from chano.responses import HTMLResponse, static_url\n"
         'HREF = static_url("/site.css", base_path="/web")\n'
         "async def GET() -> HTMLResponse:\n"

@@ -1133,13 +1133,13 @@ def test_filesystem_boundaries_collect_layouts_root_to_leaf(
                 "    layouts=(Layout(lambda c: f'<root>{c}</root>'),)\n"
                 ")\n"
             ),
-            "app/(console)/boundary.py": (
+            "app/_console/boundary.py": (
                 "from chano import Boundary, Layout\n"
                 "boundary = Boundary(\n"
                 "    layouts=(Layout(lambda c: f'<console>{c}</console>'),)\n"
                 ")\n"
             ),
-            "app/(console)/incidents/route.py": (
+            "app/_console/incidents/route.py": (
                 "from chano import represent_html\n"
                 "from chano.status import OK\n"
                 "def page(data: str) -> str:\n"

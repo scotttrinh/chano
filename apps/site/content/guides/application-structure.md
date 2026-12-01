@@ -64,7 +64,7 @@ def GET(page: Pagination = Depends(pagination)):
 To share guards, error recovery, and HTTP wrappers across a subtree of HTTP routes (`route.py`) without repeating wiring in every handler, add a `boundary.py` file to any folder under `app/` exporting `boundary = Boundary(...)`. Ancestor `boundary.py` files apply to HTTP routes only, not `queue.py` or `schedule.py`:
 
 ```python
-# app/(admin)/boundary.py
+# app/_admin/boundary.py
 import time
 
 from chano import (
@@ -116,7 +116,7 @@ boundary = Boundary(
 )
 ```
 
-- **`guards`** run **root-to-leaf** before handler arguments resolve, sharing the per-request `Depends(...)` cache. A guard returning any `Response` short-circuits the request. Because `(admin)` is a route group, `app/(admin)/users/route.py` is served at `/users` without adding `/admin` to the URL.
+- **`guards`** run **root-to-leaf** before handler arguments resolve, sharing the per-request `Depends(...)` cache. A guard returning any `Response` short-circuits the request. Because `_admin` is a route group, `app/_admin/users/route.py` is served at `/users` without adding `/admin` to the URL.
 - **`recover`** functions are selected by their second parameter's type annotation (`C` matches `isinstance(error, C)`; `C[B]` on an `Outcome` also checks `isinstance(error.content, B)`), running **leaf-to-root** then in list order. Returning a `Response` is final; raising continues outward to remaining candidates or Chano's default error mapping.
 - **`wrap`** functions run **root-to-leaf** (outermost to innermost) on HTTP routes only. `call_next` always returns a `Response`, and returning without awaiting `call_next` short-circuits inner wrappers and the handler.
 

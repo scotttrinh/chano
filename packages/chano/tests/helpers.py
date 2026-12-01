@@ -31,7 +31,7 @@ PREFIXED_FILES = {
     ),
     "app/route.py": "def GET():\n    return {'route': 'root'}\n",
     "app/users/route.py": "def GET():\n    return {'route': 'users'}\n",
-    "app/users/[id]/route.py": (
+    "app/users/id_/route.py": (
         "from chano import Request\n\n"
         "def GET(id: int, request: Request):\n"
         "    return {'id': id, 'path': request.path}\n"
