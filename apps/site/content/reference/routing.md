@@ -41,6 +41,12 @@ Both `chano dev` and the generated Vercel Build Output `config.json` resolve pat
 
 First matching route wins. If a matched route does not define the requested HTTP method, Chano returns `405 Method Not Allowed` with a sorted `Allow` header rather than falling through to a less specific route.
 
+To inspect what your `app/` tree resolves to (URL path, discovery-time `Route.function` name before build-time bundling or prerendering, and project-relative file path, in match order, with any `[tool.chano]` `base_path` applied), run:
+
+```sh
+uv run chano routes [--app app]
+```
+
 ## HTTP method handlers
 
 Each `route.py` exports top-level functions named after supported HTTP methods:

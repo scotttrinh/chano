@@ -21,7 +21,7 @@ Each [[packages/chano/src/chano/routing.py#Route]] also records `segments`: the 
 
 [[packages/chano/src/chano/routing.py#Route#segment_files]] lists the existing named files across the segments, root to leaf (in the given name order within a segment); the build uses it for trace roots ([[build#Dependency Tree-Shaking and Size Reporting#Import Tracing, Closure, and Emit]]). [[packages/chano/src/chano/routing.py#Route#load_segments]] loads a named file from each segment directory that has one, root to leaf, via [[packages/chano/src/chano/_primitives.py#load_module]]. It reads only the route's own ancestors, never a sibling directory, and returns an empty list when no ancestor has the file. Both app factories use it to load `boundary.py` ([[routing#Boundary]]).
 
-Routes are sorted by `(route.rank, route.url_path)` so static paths (e.g. `/items/new`) match before dynamic ones (`/items/{item_id}`), and catch-alls match last. When discovering routes, [[packages/chano/src/chano/routing.py#discover_routes]] also prepends `app_dir.parent` to `sys.path` so route modules can import sibling project packages.
+Routes are sorted by `(route.rank, route.url_path)` so static paths (e.g. `/items/new`) match before dynamic ones (`/items/{item_id}`), and catch-alls match last. `chano routes` ([[packages/chano/src/chano/cli.py#_cmd_routes]]) prints each discovered route's URL, function name, and project-relative file path in this order, applying `base_path` from `pyproject.toml`. When discovering routes, [[packages/chano/src/chano/routing.py#discover_routes]] also prepends `app_dir.parent` to `sys.path` so route modules can import sibling project packages.
 
 ## Handler Registration
 

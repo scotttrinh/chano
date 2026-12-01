@@ -1012,6 +1012,14 @@ Verify `chano schedule run` prints nothing for `None` or empty `Response`, print
 
 Verify missing or unknown subcommands exit with code `2` and print `usage: chano` to stderr.
 
+### Routes command lists discovered routes in match order
+
+Verify `chano routes` prints one tab-separated line per route (`url`, `function`, project-relative `file`) in match order for an app mixing `param_`, `path__`, `Boundary(segment=...)`, and `_group`, with `--app`, `--app-dir`, or default `app`.
+
+### Routes command respects base_path and empty apps
+
+Verify `chano routes` applies `[tool.chano]` `base_path` from `pyproject.toml` and prints `(no routes)` when `app/` has no `route.py` files.
+
 ## Form body and media types
 
 Tests for [[packages/chano/src/chano/params.py#FormBodyDecoder]] form coercion contract, `Body(media_types=...)` filtering, and `406`/`415` exports.

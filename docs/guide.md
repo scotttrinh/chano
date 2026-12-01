@@ -123,6 +123,14 @@ Just like Vercel's production router, Chano resolves paths in a predictable orde
 
 This guarantees that `/items/new` always wins over `/items/{item_id}`, and a catch-all route never accidentally shadows `/docs` or a file in `public/`.
 
+To check what your `app/` tree resolves to—including URLs, discovery-time `Route.function` names (before build-time bundling or prerendering), and project-relative files in match order—run:
+
+```sh
+uv run chano routes
+```
+
+Pass `--app <dir>` (or `--app-dir <dir>`) to inspect a non-default app directory; any `base_path` configured in `[tool.chano]` is applied automatically.
+
 ### Defining HTTP Handlers in `route.py`
 
 Export top-level functions named after HTTP methods (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`). Handlers can be synchronous (`def`) or asynchronous (`async def`)—Chano automatically runs synchronous handlers in a worker thread (`asyncio.to_thread`) so they never block the event loop.

@@ -183,3 +183,92 @@ def test_cli_error_exits(argv: list[str], capsys: pytest.CaptureFixture[str]):
         cli_main(argv)
     assert exc_info.value.code == 2
     assert "usage: chano" in capsys.readouterr().err
+
+
+# @lat: [[tests#CLI#Routes command lists discovered routes in match order]]
+def test_cli_routes_lists_discovered_routes_in_match_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    isolated_project_imports: Any,
+):
+    project = write_project(
+        tmp_path / "routesproj",
+        {
+            "pyproject.toml": '[project]\nname = "routesproj"\nversion = "0.1.0"\n',
+            "app/route.py": "def GET():\n    return {'ok': True}\n",
+            "app/status_json/boundary.py": (
+                "from chano import Boundary\n"
+                'boundary = Boundary(segment="status.json")\n'
+            ),
+            "app/status_json/route.py": "def GET():\n    return {'status': 'ok'}\n",
+            "app/_console/items/new/route.py": "def GET():\n    return {'new': True}\n",
+            "app/_console/items/item_id_/route.py": (
+                "def GET(item_id: str):\n    return {'id': item_id}\n"
+            ),
+            "app/docs/detail/boundary.py": (
+                'from chano import Boundary\nboundary = Boundary(segment="{slug}")\n'
+            ),
+            "app/docs/detail/route.py": (
+                "def GET(slug: str):\n    return {'slug': slug}\n"
+            ),
+            "app/files/path__/route.py": (
+                "def GET(path: str):\n    return {'path': path}\n"
+            ),
+        },
+    )
+
+    expected = [
+        "/\tindex\tapp/route.py",
+        "/status.json\tstatus.json\tapp/status_json/route.py",
+        "/items/new\titems/new\tapp/_console/items/new/route.py",
+        "/docs/{slug}\tdocs/[slug]\tapp/docs/detail/route.py",
+        "/items/{item_id}\titems/[item_id]\tapp/_console/items/item_id_/route.py",
+        "/files/{path:path}\tfiles/[...path]\tapp/files/path__/route.py",
+    ]
+
+    cli_main(["routes", "--app", str(project / "app")])
+    assert capsys.readouterr().out.splitlines() == expected
+
+    cli_main(["routes", "--app-dir", str(project / "app")])
+    assert capsys.readouterr().out.splitlines() == expected
+
+    monkeypatch.chdir(project)
+    cli_main(["routes"])
+    assert capsys.readouterr().out.splitlines() == expected
+
+
+# @lat: [[tests#CLI#Routes command respects base_path and empty apps]]
+def test_cli_routes_respects_base_path_and_empty_app(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    isolated_project_imports: Any,
+):
+    prefixed = write_project(
+        tmp_path / "prefixed",
+        {
+            "pyproject.toml": (
+                '[project]\nname = "prefixed"\nversion = "0.1.0"\n'
+                '[tool.chano]\nbase_path = "/v1"\n'
+            ),
+            "app/route.py": "def GET():\n    return {'ok': True}\n",
+            "app/_admin/users/user_id_/route.py": (
+                "def GET(user_id: str):\n    return {'user_id': user_id}\n"
+            ),
+        },
+    )
+    cli_main(["routes", "--app", str(prefixed / "app")])
+    assert capsys.readouterr().out.splitlines() == [
+        "/v1\tv1\tapp/route.py",
+        "/v1/users/{user_id}\tv1/users/[user_id]\tapp/_admin/users/user_id_/route.py",
+    ]
+
+    empty = write_project(
+        tmp_path / "empty_routes",
+        {
+            "pyproject.toml": '[project]\nname = "empty_routes"\nversion = "0.1.0"\n',
+        },
+    )
+    (empty / "app").mkdir()
+    cli_main(["routes", "--app", str(empty / "app")])
+    assert capsys.readouterr().out == "(no routes)\n"

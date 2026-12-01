@@ -14,9 +14,10 @@ import msgspec
 
 from chano._pydantic import enc_hook as _pydantic_enc_hook
 from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, build
-from chano.config import PYPROJECT, ChanoConfig, load_config
+from chano.config import PYPROJECT, ChanoConfig, load_config, project_base_path
 from chano.queues import invoke_queue, load_all_queues
 from chano.responses import Response
+from chano.routing import discover_routes
 from chano.schedules import invoke_schedule, load_all_schedules
 
 
@@ -68,6 +69,17 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="FUNCTION",
         help="explain why each distribution was included or excluded for a function",
+    )
+
+    routes_cmd = commands.add_parser(
+        "routes", help="list discovered HTTP routes in match order"
+    )
+    routes_cmd.add_argument(
+        "--app",
+        "--app-dir",
+        dest="app",
+        default="app",
+        help="path to app directory",
     )
 
     queue_cmd = commands.add_parser("queue", help="inspect or invoke local queues")
@@ -200,6 +212,16 @@ def _cmd_build(args: argparse.Namespace) -> None:
     print("Deploy with: vercel deploy --prebuilt")
 
 
+def _cmd_routes(args: argparse.Namespace) -> None:
+    routes = discover_routes(args.app, base_path=project_base_path(args.app))
+    if not routes:
+        print("(no routes)")
+        return
+    for route in routes:
+        rel_file = route.file.relative_to(route.segments[0].parent).as_posix()
+        print(f"{route.url_path}\t{route.function}\t{rel_file}")
+
+
 def _cmd_queue(args: argparse.Namespace) -> None:
     if args.queue_command == "list":
         queues = load_all_queues(args.app)
@@ -243,6 +265,7 @@ def main(argv: list[str] | None = None) -> None:
     handlers = {
         "dev": _cmd_dev,
         "build": _cmd_build,
+        "routes": _cmd_routes,
         "queue": _cmd_queue,
         "schedule": _cmd_schedule,
     }

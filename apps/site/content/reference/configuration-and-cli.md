@@ -83,6 +83,18 @@ uv run chano build [--python 3.13] [--platform x86_64-manylinux_2_28] [--output 
 
 `chano build` exports locked dependencies with `uv export --locked --no-dev` (supporting `uv` workspaces automatically), hard-links shared payloads and tree-shaken `_vendor/` trees into each `.func` directory, pre-renders static `openapi.json` and `docs.html`, and reports uncompressed function sizes against Vercel's limits.
 
+### `chano routes`
+
+Prints one tab-separated line per discovered HTTP route (`<url>\t<function>\t<file>`) in match order, applying any `base_path` configured in `[tool.chano]`. The `<function>` column is the discovery-time `Route.function` name (before build-time bundling or static prerendering):
+
+```sh
+uv run chano routes [--app app]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--app`, `--app-dir` | `"app"` | Path to the `app/` directory |
+
 ### `chano queue`
 
 Inspect or deliver messages to local `app/**/queue.py` consumers:
