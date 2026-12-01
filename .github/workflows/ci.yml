@@ -37,7 +37,7 @@ jobs:
         run: uv run ruff check .
 
       - name: Format
-        run: uv run ruff format --check src tests examples site/build.py
+        run: uv run ruff format --check packages examples apps/site/build.py
 
       - name: Type check
         run: uv run ty check

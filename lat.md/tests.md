@@ -26,15 +26,15 @@ It also checks the hello `PUT`'s bearer `security` and declared `401`, with no `
 
 ## Project config
 
-Verify [[src/chano/config.py#load_config]] and [[src/chano/config.py#normalize_base_path]] parsing, normalization, and validation errors.
+Verify [[packages/chano/src/chano/config.py#load_config]] and [[packages/chano/src/chano/config.py#normalize_base_path]] parsing, normalization, and validation errors.
 
 ### Defaults and keys
 
-Verify default [[src/chano/config.py#ChanoConfig]] values, explicit `[tool.chano]` keys, NUL and `.func` rejection, and `.funcs` acceptance.
+Verify default [[packages/chano/src/chano/config.py#ChanoConfig]] values, explicit `[tool.chano]` keys, NUL and `.func` rejection, and `.funcs` acceptance.
 
 ### Base path normalization
 
-Verify [[src/chano/config.py#ChanoConfig]] normalizes empty, root, trailing-slash, nested, and punctuation-bearing `base_path` values.
+Verify [[packages/chano/src/chano/config.py#ChanoConfig]] normalizes empty, root, trailing-slash, nested, and punctuation-bearing `base_path` values.
 
 ### Invalid tool.chano table
 
@@ -52,7 +52,7 @@ Uses `isolated_project_imports`. Also checks raw-scope traversal rejection (http
 
 ## Root path reconstruction
 
-Verify [[src/chano/requests.py#Request#path]] joins `root_path + path` with the prefix-root exception and no `startswith` check, and that routing matches the reconstructed path.
+Verify [[packages/chano/src/chano/requests.py#Request#path]] joins `root_path + path` with the prefix-root exception and no `startswith` check, and that routing matches the reconstructed path.
 
 ### Request path joining
 
@@ -76,7 +76,7 @@ Non-`GET`/`HEAD` requests to those files get `405` with `Allow: GET, HEAD` befor
 
 ## Route load cache
 
-Verify [[src/chano/routing.py#Route#load]] returns one module for a file discovered under two prefixes, and that a failing import leaves `sys.modules` unchanged and raises again on retry.
+Verify [[packages/chano/src/chano/routing.py#Route#load]] returns one module for a file discovered under two prefixes, and that a failing import leaves `sys.modules` unchanged and raises again on retry.
 
 ## Route segments
 
@@ -84,15 +84,15 @@ Verify `Route.segments` lists the directories from `app/` to the route's own dir
 
 ## Segment module loading
 
-Verify [[src/chano/_primitives.py#load_module]] runs a segment file once when two sibling routes load it, shares the cache with [[src/chano/routing.py#Route#load]], and leaves `sys.modules` clean after a failing import that raises again on retry.
+Verify [[packages/chano/src/chano/_primitives.py#load_module]] runs a segment file once when two sibling routes load it, shares the cache with [[packages/chano/src/chano/routing.py#Route#load]], and leaves `sys.modules` clean after a failing import that raises again on retry.
 
 ## Ancestor segment loading
 
-Verify [[src/chano/routing.py#Route#load_segments]] loads only the route's own ancestor files, root to leaf, skipping a sibling directory's file and missing files, and that routes sharing an ancestor (including through a route group) reuse its module.
+Verify [[packages/chano/src/chano/routing.py#Route#load_segments]] loads only the route's own ancestor files, root to leaf, skipping a sibling directory's file and missing files, and that routes sharing an ancestor (including through a route group) reuse its module.
 
 ## Middleware
 
-Exercise `boundary.py` `wrap` chains ([[routing#Boundary]]); each request test runs against both [[src/chano/routing.py#create_app]] and [[src/chano/routing.py#create_route_app]] to prove parity.
+Exercise `boundary.py` `wrap` chains ([[routing#Boundary]]); each request test runs against both [[packages/chano/src/chano/routing.py#create_app]] and [[packages/chano/src/chano/routing.py#create_route_app]] to prove parity.
 
 ### Runs outer to inner
 
@@ -188,13 +188,13 @@ Verify a project whose `app` symlinks to `src/app` reads `base_path` from the ro
 
 ## Build plan
 
-Verify [[src/chano/build.py#plan_build]] on a temporary project without writing output: paths, functions, entrypoints, `.vc-config.json` overrides, generated docs, and `config.json` routes.
+Verify [[packages/chano/src/chano/build.py#plan_build]] on a temporary project without writing output: paths, functions, entrypoints, `.vc-config.json` overrides, generated docs, and `config.json` routes.
 
 The `isolated_project_imports` fixture restores `sys.path` and evicts non-installed modules added to `sys.modules` while keeping installed environment modules (stdlib, site-packages, built-in, and frozen). The test session never writes bytecode.
 
 ## Build emit
 
-Verify [[src/chano/build.py#emit_build]] (with vendoring stubbed) preserves `copytree` semantics for `public/` (symlinks, modes, late files/dirs) and clones route config safely.
+Verify [[packages/chano/src/chano/build.py#emit_build]] (with vendoring stubbed) preserves `copytree` semantics for `public/` (symlinks, modes, late files/dirs) and clones route config safely.
 
 Checks mutable `regions` isolation, mixed dict keys, and values whose `__deepcopy__` raises.
 
@@ -218,7 +218,7 @@ Verify a prefixed build with no `public/` writes only `static/api/` docs, and th
 
 ## Custom build output directory
 
-Verify [[src/chano/build.py#plan_build]], [[src/chano/build.py#build]], and [[src/chano/cli.py#main]] (`--output`) handle custom output paths and reject unsafe overlapping directories.
+Verify [[packages/chano/src/chano/build.py#plan_build]], [[packages/chano/src/chano/build.py#build]], and [[packages/chano/src/chano/cli.py#main]] (`--output`) handle custom output paths and reject unsafe overlapping directories.
 
 ### Custom output directory
 
@@ -226,11 +226,11 @@ Verify builds to paths outside or inside `project_dir` do not create `.vercel/ou
 
 ### Rejects overlapping output directory
 
-Verify [[src/chano/build.py#plan_build]] rejects output directories containing the project or overlapping `app/` or `public/` with `ValueError` before deleting files.
+Verify [[packages/chano/src/chano/build.py#plan_build]] rejects output directories containing the project or overlapping `app/` or `public/` with `ValueError` before deleting files.
 
 ## Locked lockfile
 
-Verify [[src/chano/build.py#build]] fails with `RuntimeError` when `uv.lock` is stale relative to `pyproject.toml` or missing, without modifying `uv.lock`.
+Verify [[packages/chano/src/chano/build.py#build]] fails with `RuntimeError` when `uv.lock` is stale relative to `pyproject.toml` or missing, without modifying `uv.lock`.
 
 ## Deterministic build output
 
@@ -238,13 +238,13 @@ Verify repeated builds of the same project into separate directories produce byt
 
 ## Workspace discovery
 
-Verify [[src/chano/build.py#plan_build]] finds the nearest `[tool.uv.workspace]` with `uv.lock`, stops at standalone `uv.lock` boundaries, sets `package` from `[project].name` in workspaces (`None` outside), and rejects unnamed workspace projects.
+Verify [[packages/chano/src/chano/build.py#plan_build]] finds the nearest `[tool.uv.workspace]` with `uv.lock`, stops at standalone `uv.lock` boundaries, sets `package` from `[project].name` in workspaces (`None` outside), and rejects unnamed workspace projects.
 
 Covers ancestors missing `uv.lock` or `[tool.uv.workspace]`, standalone projects or ancestors with their own `uv.lock` under a workspace root, nested workspaces where the nearest match wins, a non-virtual workspace root acting as a service, and `ValueError` rejection for unnamed workspace members or virtual roots.
 
 ## Workspace build
 
-Verify [[src/chano/build.py#build]] on a uv workspace with `apps/api`, `packages/core`, and an unrelated `apps/worker`/`packages/unused` sibling resolves `workspace_root`, vendors `core` non-editably, omits `api` and `unused`, and serves `core` via `vc_handler`.
+Verify [[packages/chano/src/chano/build.py#build]] on a uv workspace with `apps/api`, `packages/core`, and an unrelated `apps/worker`/`packages/unused` sibling resolves `workspace_root`, vendors `core` non-editably, omits `api` and `unused`, and serves `core` via `vc_handler`.
 
 ## Full-stack example build
 
@@ -252,61 +252,61 @@ Verify [[examples/fullstack]] declares the Vercel Services config and Python 3.1
 
 ## Dev requires uvicorn
 
-Verify [[src/chano/cli.py#main]] exits with a `SystemExit` message pointing to `chano[dev]` when `chano dev` cannot import `uvicorn`.
+Verify [[packages/chano/src/chano/cli.py#main]] exits with a `SystemExit` message pointing to `chano[dev]` when `chano dev` cannot import `uvicorn`.
 
 ## Store index
 
-Verify [[src/chano/_store.py#normalize_dist_name]] and [[src/chano/_store.py#index_store]] record PEP 503 names, in-store `RECORD` paths, top-level import names, `Requires-Dist` names, and byte sizes.
+Verify [[packages/chano/src/chano/_store.py#normalize_dist_name]] and [[packages/chano/src/chano/_store.py#index_store]] record PEP 503 names, in-store `RECORD` paths, top-level import names, `Requires-Dist` names, and byte sizes.
 
 Covers a synthetic store fixture (including `top_level.txt`, namespace packages, quoted CSV paths, escaped/absolute `RECORD` entries, excluded `*.dist-info`/`*.data`/`__pycache__`/`bin/`, and missing stores) and the real `_vendor/` from `examples/hello`.
 
 ## Build size report and limits
 
-Verify [[src/chano/_report.py#SIZE_WARN_BYTES]], [[src/chano/_report.py#SIZE_LIMIT_BYTES]], per-function size and distribution count reporting in [[src/chano/build.py#build]] and [[src/chano/cli.py#main]], warnings above the warn threshold, and `RuntimeError` failure above the limit.
+Verify [[packages/chano/src/chano/_report.py#SIZE_WARN_BYTES]], [[packages/chano/src/chano/_report.py#SIZE_LIMIT_BYTES]], per-function size and distribution count reporting in [[packages/chano/src/chano/build.py#build]] and [[packages/chano/src/chano/cli.py#main]], warnings above the warn threshold, and `RuntimeError` failure above the limit.
 
 Lowers thresholds via `monkeypatch` to confirm warning messages name the largest distributions in descending size order while letting the build succeed, and that exceeding the fail limit raises `RuntimeError` naming the oversized function and largest distributions.
 
 ## Per-function tree-shaking
 
-Verify [[src/chano/build.py#build]] on a multi-package uv workspace bundles only each route's traced dependencies plus `chano`, `vercel-runtime`, and their closures, invokes every built function standalone via `vc_handler`, and honors `include` and `tree_shake = false`.
+Verify [[packages/chano/src/chano/build.py#build]] on a multi-package uv workspace bundles only each route's traced dependencies plus `chano`, `vercel-runtime`, and their closures, invokes every built function standalone via `vc_handler`, and honors `include` and `tree_shake = false`.
 
 Covers recursive project helpers with relative imports and cycles, transitive `Requires-Dist`, lazy imports inside handlers, skipped `TYPE_CHECKING` blocks, `importlib.import_module` and `__import__` string literals, route and project `include`, hard-linking across functions, per-function reported distribution counts, and `tree_shake = false` restoring the full store.
 
 ## Import tracer and closure
 
-Verify [[src/chano/_trace.py#_trace_function_chains]], [[src/chano/_trace.py#_resolve_closure_with_reasons]], [[src/chano/_trace.py#ALWAYS_INCLUDED]], and [[src/chano/build.py#_read_module_include]] handle tracer, closure, size-report, and validation edge cases against a synthetic store.
+Verify [[packages/chano/src/chano/_trace.py#_trace_function_chains]], [[packages/chano/src/chano/_trace.py#_resolve_closure_with_reasons]], [[packages/chano/src/chano/_trace.py#ALWAYS_INCLUDED]], and [[packages/chano/src/chano/build.py#_read_module_include]] handle tracer, closure, size-report, and validation edge cases against a synthetic store.
 
 Covers `vercel` inclusion with its closure, cyclic `Requires-Dist`, namespace packages in the store and project helpers, package `__init__.py` tracing, `if TYPE_CHECKING:` `else` branches and `if not TYPE_CHECKING:`, aliased/relative `importlib.import_module`, unknown/stdlib ignores, per-function size warnings, and `ValueError` on invalid route `include`.
 
 ## Segment files as trace roots
 
-Verify [[src/chano/build.py#plan_build]] adds each route's ancestor `boundary.py` files to its `trace_roots`, so their dependencies are bundled only under that subtree.
+Verify [[packages/chano/src/chano/build.py#plan_build]] adds each route's ancestor `boundary.py` files to its `trace_roots`, so their dependencies are bundled only under that subtree.
 
 A dependency imported only by `app/admin/boundary.py` (directly or through a project helper) lands in every HTTP route function (`route.py`) under `app/admin/`, including route-group and dynamic descendants, but not in sibling routes, `queue.py`, or `schedule.py`; a sibling's own `boundary.py` never enters an admin function's roots. `--explain` names the segment file at the head of each reason chain.
 
 ## Build-time import check
 
-Verify [[src/chano/build.py#build]] with `platform=None` fails with a `RuntimeError` naming the function, missing module, and `include` when a route imports a workspace package by computed name, and succeeds once added to route or project `include`.
+Verify [[packages/chano/src/chano/build.py#build]] with `platform=None` fails with a `RuntimeError` naming the function, missing module, and `include` when a route imports a workspace package by computed name, and succeeds once added to route or project `include`.
 
 Also verifies `PYTHONPATH` is ignored by `-I` and no `__pycache__` directories are written into built functions.
 
 ## Import check platform matching
 
-Verify [[src/chano/_importcheck.py#_check_function_imports]] skips with a printed message (without invoking `uv python find`) when `plan.platform` does not match the host OS/architecture, and runs when it matches.
+Verify [[packages/chano/src/chano/_importcheck.py#_check_function_imports]] skips with a printed message (without invoking `uv python find`) when `plan.platform` does not match the host OS/architecture, and runs when it matches.
 
 ## Import check target interpreter
 
-Verify [[src/chano/_importcheck.py#_check_function_imports]] executes the interpreter returned by `uv python find <python>` with `-I` instead of `sys.executable`, and skips with a printed message when `uv python find` finds none.
+Verify [[packages/chano/src/chano/_importcheck.py#_check_function_imports]] executes the interpreter returned by `uv python find <python>` with `-I` instead of `sys.executable`, and skips with a printed message when `uv python find` finds none.
 
 ## Build explain
 
-Verify `chano build --explain <function>` (via [[src/chano/cli.py#main]] and [[src/chano/build.py#build]]) prints reason chains for included distributions and lists excluded ones.
+Verify `chano build --explain <function>` (via [[packages/chano/src/chano/cli.py#main]] and [[packages/chano/src/chano/build.py#build]]) prints reason chains for included distributions and lists excluded ones.
 
 Covers direct and helper-file traced imports, multi-hop transitive `Requires-Dist` chains, always-included packages and their dependencies, route and project `include`, excluded distributions omitted from `_vendor/`, `.func` suffix normalization, `tree_shake = false`, and `ValueError` on unknown function names without modifying an existing output directory.
 
 ## Streaming responses
 
-Verify [[src/chano/responses.py#StreamingResponse]] and [[src/chano/responses.py#SSEResponse]] streaming chunk order and `HEAD` handling.
+Verify [[packages/chano/src/chano/responses.py#StreamingResponse]] and [[packages/chano/src/chano/responses.py#SSEResponse]] streaming chunk order and `HEAD` handling.
 
 ### Streams chunks in order
 
@@ -322,7 +322,7 @@ Verify an `http.disconnect` from `receive` during an endless stream cancels the 
 
 ## SSE framing
 
-Verify [[src/chano/responses.py#SSEResponse]] headers and framing for `ServerSentEvent` fields, multi-line data, and `str`, dict and `msgspec.Struct` events.
+Verify [[packages/chano/src/chano/responses.py#SSEResponse]] headers and framing for `ServerSentEvent` fields, multi-line data, and `str`, dict and `msgspec.Struct` events.
 
 Also covers raw `None` as `data: null` versus data-less `ServerSentEvent`s, `: ping` lines while the source is idle, sync iterables, and `ValueError` for newlines in `event`/`id`.
 
@@ -340,7 +340,7 @@ Verify that cancelling the request while a disconnect is closing the producer wa
 
 ## SSE headers and ping validation
 
-Verify [[src/chano/responses.py#SSEResponse]] header enforcement and `ping` validation.
+Verify [[packages/chano/src/chano/responses.py#SSEResponse]] header enforcement and `ping` validation.
 
 ### Enforces SSE headers
 
@@ -352,7 +352,7 @@ Verify `SSEResponse` rejects zero, negative, and non-finite `ping` values with `
 
 ## Request body streaming
 
-Verify [[src/chano/requests.py#Request#stream]], [[src/chano/exceptions.py#ClientDisconnect]], and [[src/chano/requests.py#Request#_response_receive]] coordination through ASGI.
+Verify [[packages/chano/src/chano/requests.py#Request#stream]], [[packages/chano/src/chano/exceptions.py#ClientDisconnect]], and [[packages/chano/src/chano/requests.py#Request#_response_receive]] coordination through ASGI.
 
 ### Streams chunks incrementally
 
@@ -372,7 +372,7 @@ Verify reading a second time via `request.stream()` or `await request.body()` af
 
 ### Disconnect raises ClientDisconnect
 
-Verify an `http.disconnect` message during `request.stream()` or `await request.body()` raises [[src/chano/exceptions.py#ClientDisconnect]].
+Verify an `http.disconnect` message during `request.stream()` or `await request.body()` raises [[packages/chano/src/chano/exceptions.py#ClientDisconnect]].
 
 ### Unexpected ASGI message raises RuntimeError
 
@@ -412,7 +412,7 @@ Verify `StreamingResponse(request.stream())` does not drain upcoming `http.reque
 
 ## Request cookies
 
-Verify [[src/chano/requests.py#Request#cookies]] for a missing or empty header, several cookies, stray whitespace and `;`, `=` in values, quoted and escaped values, name-less pairs, several `cookie` headers, and first-wins repeats.
+Verify [[packages/chano/src/chano/requests.py#Request#cookies]] for a missing or empty header, several cookies, stray whitespace and `;`, `=` in values, quoted and escaped values, name-less pairs, several `cookie` headers, and first-wins repeats.
 
 ## Cookie parameters
 
@@ -420,7 +420,7 @@ Verify `Cookie()` binding in handlers and dependencies with defaults, `alias`, `
 
 ## Set-cookie headers
 
-Verify through the ASGI boundary that [[src/chano/responses.py#Response#set_cookie]] and `delete_cookie` send secure defaults and every attribute, each `set-cookie` as its own raw header tuple after the single-valued headers.
+Verify through the ASGI boundary that [[packages/chano/src/chano/responses.py#Response#set_cookie]] and `delete_cookie` send secure defaults and every attribute, each `set-cookie` as its own raw header tuple after the single-valued headers.
 
 Also covers `ValueError` for a bad name or `samesite`, and `TypeError` for `delete_cookie` keywords beyond the spec's `path` and `domain`.
 
@@ -442,7 +442,7 @@ Verify `request.id`, `request.ip` and `request.geo` read `x-vercel-id`, `x-real-
 
 ## Platform client IP sources
 
-Verify [[src/chano/requests.py#Request#ip]] prefers `x-real-ip`, then the first trimmed `x-forwarded-for` entry over the ASGI client, then the client host, and is `None` when `client` is missing or empty.
+Verify [[packages/chano/src/chano/requests.py#Request#ip]] prefers `x-real-ip`, then the first trimmed `x-forwarded-for` entry over the ASGI client, then the client host, and is `None` when `client` is missing or empty.
 
 ## Platform metadata dev fallbacks
 
@@ -454,7 +454,7 @@ Verify a `route.py` handler taking `Request` sees Vercel header metadata through
 
 ## Platform client IP from repeated forwarded headers
 
-Verify that with two raw `x-forwarded-for` header tuples [[src/chano/requests.py#Request#ip]] returns the first entry of the first line, while `request.headers` still keeps the last value.
+Verify that with two raw `x-forwarded-for` header tuples [[packages/chano/src/chano/requests.py#Request#ip]] returns the first entry of the first line, while `request.headers` still keeps the last value.
 
 ## Platform request id under concurrent reads
 
@@ -470,11 +470,11 @@ Verify that when every route handler is hidden via `@openapi(include_in_schema=F
 
 ## Invalid openapi metadata
 
-Verify invalid argument types passed to [[src/chano/openapi.py#openapi]] (such as non-`bool` `include_in_schema`/`deprecated`, non-`str` text fields, string or non-`str` `tags`, or non-mapping/non-`str`-key `openapi_extra`) raise `TypeError` naming the field at decoration time.
+Verify invalid argument types passed to [[packages/chano/src/chano/openapi.py#openapi]] (such as non-`bool` `include_in_schema`/`deprecated`, non-`str` text fields, string or non-`str` `tags`, or non-mapping/non-`str`-key `openapi_extra`) raise `TypeError` naming the field at decoration time.
 
 ## OpenAPI decorator metadata
 
-Verify [[src/chano/openapi.py#openapi]] sets `summary`, `description`, `operation_id`, `tags`, `deprecated`, `response_description`, and deep-merged `openapi_extra`, supports stacking with outer winning, and ignores module-level `include_in_schema`.
+Verify [[packages/chano/src/chano/openapi.py#openapi]] sets `summary`, `description`, `operation_id`, `tags`, `deprecated`, `response_description`, and deep-merged `openapi_extra`, supports stacking with outer winning, and ignores module-level `include_in_schema`.
 
 ## Explicit security and responses
 
@@ -584,7 +584,7 @@ Verify a group's `boundary.py` is a trace root of the functions beneath it, its 
 
 ## Lazy values
 
-Tests for [[src/chano/params.py#lazy]]: one creation per process for sync and async factories, retry after failure, and use as a dependency.
+Tests for [[packages/chano/src/chano/params.py#lazy]]: one creation per process for sync and async factories, retry after failure, and use as a dependency.
 
 ### Sync lazy creates once
 
@@ -634,7 +634,7 @@ Verify that when a cancelled caller's creation later fails, an active caller sti
 
 ## Lazy Pydantic model detection
 
-Tests for [[src/chano/_pydantic.py#is_pydantic_model]] and [[src/chano/params.py#_is_model]] body-source inference without importing `pydantic`.
+Tests for [[packages/chano/src/chano/_pydantic.py#is_pydantic_model]] and [[packages/chano/src/chano/params.py#_is_model]] body-source inference without importing `pydantic`.
 
 ### Msgspec routes never import pydantic
 
@@ -686,23 +686,23 @@ Verify that `BaseModel`s with `@field_serializer`, `Field(alias=...)`, and `Conf
 
 ## Background work with after()
 
-Tests for [[src/chano/app.py#after]], `after_backend` selection, and build wiring for `vercel.functions.wait_until`.
+Tests for [[packages/chano/src/chano/app.py#after]], `after_backend` selection, and build wiring for `vercel.functions.wait_until`.
 
 ### Runs after response body
 
-Verify over ASGI that sync and async tasks scheduled via [[src/chano/app.py#after]] (including a `fn` keyword argument) run after the final `http.response.body` (`more_body=False`) is sent, sync tasks run in a worker thread, and nested calls raise `RuntimeError`.
+Verify over ASGI that sync and async tasks scheduled via [[packages/chano/src/chano/app.py#after]] (including a `fn` keyword argument) run after the final `http.response.body` (`more_body=False`) is sent, sync tasks run in a worker thread, and nested calls raise `RuntimeError`.
 
 ### Logs exceptions safely
 
-Verify that exceptions and callback-raised `asyncio.CancelledError` in [[src/chano/app.py#after]] tasks are logged to `stderr`, never affect the client response, and do not stop subsequent scheduled tasks from running.
+Verify that exceptions and callback-raised `asyncio.CancelledError` in [[packages/chano/src/chano/app.py#after]] tasks are logged to `stderr`, never affect the client response, and do not stop subsequent scheduled tasks from running.
 
 ### Outside request raises RuntimeError
 
-Verify that calling [[src/chano/app.py#after]] outside an active request or from a detached task after request completion raises `RuntimeError`.
+Verify that calling [[packages/chano/src/chano/app.py#after]] outside an active request or from a detached task after request completion raises `RuntimeError`.
 
 ### Runs on disconnect and send error
 
-Verify that queued local [[src/chano/app.py#after]] tasks still run after a streaming `http.disconnect` and after a send-side `BrokenPipeError` while letting `BrokenPipeError` propagate.
+Verify that queued local [[packages/chano/src/chano/app.py#after]] tasks still run after a streaming `http.disconnect` and after a send-side `BrokenPipeError` while letting `BrokenPipeError` propagate.
 
 ### Cancellation and callback GC
 
@@ -714,7 +714,7 @@ Verify invalid `after_backend` values raise `ValueError`, `"local"` never import
 
 ### Build entrypoint and vercel install
 
-Verify [[src/chano/build.py#plan_build]] emits `after_backend="wait_until"` in `index.py`, [[src/chano/_vendor.py#_install_dependencies]] installs `vercel>=0.10.0`, and executing the emitted `index.py` schedules route `after()` work via `vercel.functions.wait_until`.
+Verify [[packages/chano/src/chano/build.py#plan_build]] emits `after_backend="wait_until"` in `index.py`, [[packages/chano/src/chano/_vendor.py#_install_dependencies]] installs `vercel>=0.10.0`, and executing the emitted `index.py` schedules route `after()` work via `vercel.functions.wait_until`.
 
 ## Vercel Queues
 
@@ -722,7 +722,7 @@ Tests for `app/**/queue.py` discovery, validation, local/SDK delivery, tree-shak
 
 ### Discovery and OpenAPI isolation
 
-Verify [[src/chano/queues.py#discover_queues]] strips `(group)` segments, maps to `_queues/...`, and keeps queue consumers and dev triggers out of public routes, `openapi.json`, and `/docs`.
+Verify [[packages/chano/src/chano/queues.py#discover_queues]] strips `(group)` segments, maps to `_queues/...`, and keeps queue consumers and dev triggers out of public routes, `openapi.json`, and `/docs`.
 
 ### Sync, async, validation, and Depends
 
@@ -730,11 +730,11 @@ Verify `CONSUME` supports sync/async handlers, `msgspec.Struct` body binding, `D
 
 ### Multi-consumer dev trigger and ASGI fallback
 
-Verify multiple consumer groups on one topic dispatch via [[src/chano/app.py#Chano#dispatch_queue]] and `/_chano/queues/{topic}`, and [[src/chano/queues.py#_LocalQueueASGIApp]] rejects CloudEvent deliveries with `500` when `vercel-queue` is absent.
+Verify multiple consumer groups on one topic dispatch via [[packages/chano/src/chano/app.py#Chano#dispatch_queue]] and `/_chano/queues/{topic}`, and [[packages/chano/src/chano/queues.py#_LocalQueueASGIApp]] rejects CloudEvent deliveries with `500` when `vercel-queue` is absent.
 
 ### Delivery lifecycle, ack, and retry
 
-Verify [[src/chano/queues.py#create_queue_app]] registers with `vercel.queue`, acknowledges successful runs, retries on exceptions or `>= 400` responses, and supports both `create_queue_service_app()` and `accept_and_handle`.
+Verify [[packages/chano/src/chano/queues.py#create_queue_app]] registers with `vercel.queue`, acknowledges successful runs, retries on exceptions or `>= 400` responses, and supports both `create_queue_service_app()` and `accept_and_handle`.
 
 ### Real vercel-queue SDK registration and delivery
 
@@ -742,7 +742,7 @@ Verify end-to-end registration and delivery with the real `vercel-queue` SDK, in
 
 ### Build requires vercel-queue in store
 
-Verify [[src/chano/build.py#emit_build]] raises `RuntimeError` when a project defines `queue.py` consumers but `vercel-queue` is missing from the dependency store.
+Verify [[packages/chano/src/chano/build.py#emit_build]] raises `RuntimeError` when a project defines `queue.py` consumers but `vercel-queue` is missing from the dependency store.
 
 ### Queue validation errors
 
@@ -750,19 +750,19 @@ Verify invalid `queue.py` files (dynamic segments, missing/non-callable/generato
 
 ### Duplicate topic and consumer rejected
 
-Verify [[src/chano/queues.py#load_all_queues]] raises `ValueError` when two `queue.py` modules register the same topic and consumer group.
+Verify [[packages/chano/src/chano/queues.py#load_all_queues]] raises `ValueError` when two `queue.py` modules register the same topic and consumer group.
 
 ### Wildcard dispatch and consumer sanitization
 
-Verify wildcard topic patterns (`prefix*` and `*`) and sanitized consumer names resolve deterministically in [[src/chano/queues.py#resolve_queues]], [[src/chano/app.py#Chano#dispatch_queue]], and `/_chano/queues/{topic}`.
+Verify wildcard topic patterns (`prefix*` and `*`) and sanitized consumer names resolve deterministically in [[packages/chano/src/chano/queues.py#resolve_queues]], [[packages/chano/src/chano/app.py#Chano#dispatch_queue]], and `/_chano/queues/{topic}`.
 
 ### Overlapping wildcard topics rejected
 
-Verify [[src/chano/queues.py#load_all_queues]] rejects overlapping wildcard/exact topics on the same consumer group while permitting distinct consumer groups on overlapping topics.
+Verify [[packages/chano/src/chano/queues.py#load_all_queues]] rejects overlapping wildcard/exact topics on the same consumer group while permitting distinct consumer groups on overlapping topics.
 
 ### Queue build output and tree-shaking
 
-Verify [[src/chano/build.py#emit_build]] emits `_queues/*.func` with `queue/v2beta` triggers, `max_duration`/`memory`/`regions`/`include`, `vercel-queue`, and per-function tree-shaking isolated from HTTP routes.
+Verify [[packages/chano/src/chano/build.py#emit_build]] emits `_queues/*.func` with `queue/v2beta` triggers, `max_duration`/`memory`/`regions`/`include`, `vercel-queue`, and per-function tree-shaking isolated from HTTP routes.
 
 ### Queue CLI list and send
 
@@ -770,7 +770,7 @@ Verify `chano queue list` and `chano queue send` (including `--consumer` and std
 
 ### Consumer lookup strips whitespace
 
-Verify [[src/chano/queues.py#resolve_queues]] strips whitespace from `consumer` before sanitizing so `" default "` matches `"default"` as in [[src/chano/queues.py#read_queue_trigger]].
+Verify [[packages/chano/src/chano/queues.py#resolve_queues]] strips whitespace from `consumer` before sanitizing so `" default "` matches `"default"` as in [[packages/chano/src/chano/queues.py#read_queue_trigger]].
 
 ## Vercel Schedules
 
@@ -778,15 +778,15 @@ Tests for `app/**/schedule.py` private jobs, cron/timezone/name validation, buil
 
 ### Discovery and OpenAPI isolation
 
-Verify [[src/chano/schedules.py#discover_schedules]] strips `(group)` segments, maps to `_schedules/...`, and keeps private schedules and dev triggers out of public routes and `openapi.json`.
+Verify [[packages/chano/src/chano/schedules.py#discover_schedules]] strips `(group)` segments, maps to `_schedules/...`, and keeps private schedules and dev triggers out of public routes and `openapi.json`.
 
 ### Sync, async, Depends, and ASGI app
 
-Verify `RUN` supports sync/async handlers, `Depends()`, `after()`, and [[src/chano/schedules.py#create_schedule_app]] accepts `POST`/`GET` and returns `405` on other methods.
+Verify `RUN` supports sync/async handlers, `Depends()`, `after()`, and [[packages/chano/src/chano/schedules.py#create_schedule_app]] accepts `POST`/`GET` and returns `405` on other methods.
 
 ### Schedule build output and tree-shaking
 
-Verify [[src/chano/build.py#emit_build]] emits `_schedules/*.func` with `schedule/v1beta` triggers, `config.json["schedules"]` (including optional `timezone` and custom `name`), no legacy `crons`, and isolated per-function tree-shaking.
+Verify [[packages/chano/src/chano/build.py#emit_build]] emits `_schedules/*.func` with `schedule/v1beta` triggers, `config.json["schedules"]` (including optional `timezone` and custom `name`), no legacy `crons`, and isolated per-function tree-shaking.
 
 ### Schedule validation errors
 
@@ -794,7 +794,7 @@ Verify invalid `schedule.py` modules (dynamic segments, missing/generator `RUN`,
 
 ### Schedule name collision rejected
 
-Verify [[src/chano/schedules.py#load_all_schedules]] raises `ValueError` when two `schedule.py` modules resolve to the same Vercel schedule name.
+Verify [[packages/chano/src/chano/schedules.py#load_all_schedules]] raises `ValueError` when two `schedule.py` modules resolve to the same Vercel schedule name.
 
 ### Schedule handler KeyError returns 500
 
@@ -810,7 +810,7 @@ Tests for `[[tool.vercel.workflows]]` config parsing, optional SDK behavior, liv
 
 ### Config parsing and optional dependency
 
-Verify Chano's `pyproject.toml` does not require `vercel-workflow`, and [[src/chano/config.py#load_config]] parses `[[tool.vercel.workflows]]` into [[src/chano/config.py#WorkflowConfig]] entries.
+Verify Chano's `pyproject.toml` does not require `vercel-workflow`, and [[packages/chano/src/chano/config.py#load_config]] parses `[[tool.vercel.workflows]]` into [[packages/chano/src/chano/config.py#WorkflowConfig]] entries.
 
 ### Config validation errors
 
@@ -818,7 +818,7 @@ Verify malformed `[tool.vercel]` / `[[tool.vercel.workflows]]` tables, invalid `
 
 ### Build output and sequential replays
 
-Verify [[src/chano/build.py#plan_build]] introspects live subscriptions to emit `.well-known/workflow/v1/flow.func` (and `step.func` only when step subscriptions exist), honoring `WORKFLOW_SEQUENTIAL_REPLAYS=1`.
+Verify [[packages/chano/src/chano/build.py#plan_build]] introspects live subscriptions to emit `.well-known/workflow/v1/flow.func` (and `step.func` only when step subscriptions exist), honoring `WORKFLOW_SEQUENTIAL_REPLAYS=1`.
 
 ### Build fails without SDK or subscriptions
 
@@ -826,11 +826,11 @@ Verify building `[[tool.vercel.workflows]]` fails with `RuntimeError` when `verc
 
 ### Local dev without SDK is graceful
 
-Verify [[src/chano/routing.py#create_app]] succeeds without mounting `/.well-known/workflow/v1/flow` (404) when `vercel-workflow` is not installed, while deployed workflow factories raise `RuntimeError`.
+Verify [[packages/chano/src/chano/routing.py#create_app]] succeeds without mounting `/.well-known/workflow/v1/flow` (404) when `vercel-workflow` is not installed, while deployed workflow factories raise `RuntimeError`.
 
 ### Partial SDK fallback to http_handler
 
-Verify [[src/chano/workflows.py#create_workflow_app]] falls back to the registry's `http_handler` when importing `vercel_runtime.workers` raises `ModuleNotFoundError` for another optional Vercel SDK package (such as `vercel_workflow.dependencies`).
+Verify [[packages/chano/src/chano/workflows.py#create_workflow_app]] falls back to the registry's `http_handler` when importing `vercel_runtime.workers` raises `ModuleNotFoundError` for another optional Vercel SDK package (such as `vercel_workflow.dependencies`).
 
 ### Real vercel-workflow SDK end-to-end run and build
 
@@ -838,7 +838,7 @@ Verify end-to-end workflow execution and build output against the real `vercel-w
 
 ### Ignores unrelated queue subscribers
 
-Verify [[src/chano/workflows.py#introspect_workflow_triggers]] attributes only subscriptions owned by the configured `Workflows` registry and ignores unrelated `@vercel.queue.subscribe` handlers on step topics.
+Verify [[packages/chano/src/chano/workflows.py#introspect_workflow_triggers]] attributes only subscriptions owned by the configured `Workflows` registry and ignores unrelated `@vercel.queue.subscribe` handlers on step topics.
 
 ### Real SDK shape local dev and build
 
@@ -846,31 +846,31 @@ Verify multi-namespace `Workflows` registries mount `/.well-known/workflow/v1/fl
 
 ### Multi-namespace step topic routing
 
-Verify [[src/chano/workflows.py#create_workflow_app]] routes step-prefixed `x-vqs-queue-name` headers to the matching namespace registry and raises `ValueError` on unexpected ASGI body messages.
+Verify [[packages/chano/src/chano/workflows.py#create_workflow_app]] routes step-prefixed `x-vqs-queue-name` headers to the matching namespace registry and raises `ValueError` on unexpected ASGI body messages.
 
 ### Namespace validation and prefix fallback
 
-Verify [[src/chano/workflows.py#validate_workflow_namespace]], [[src/chano/workflows.py#get_workflow_topic_prefix]], and [[src/chano/workflows.py#get_step_topic_prefix]] reject invalid namespaces with `ValueError`.
+Verify [[packages/chano/src/chano/workflows.py#validate_workflow_namespace]], [[packages/chano/src/chano/workflows.py#get_workflow_topic_prefix]], and [[packages/chano/src/chano/workflows.py#get_step_topic_prefix]] reject invalid namespaces with `ValueError`.
 
 ### Topic prefix fallback and concurrency
 
-Verify [[src/chano/workflows.py#get_workflow_topic_prefix]] falls back when `vercel.workflow` is absent and [[src/chano/workflows.py#workflow_flow_trigger]] emits `maxConcurrency`.
+Verify [[packages/chano/src/chano/workflows.py#get_workflow_topic_prefix]] falls back when `vercel.workflow` is absent and [[packages/chano/src/chano/workflows.py#workflow_flow_trigger]] emits `maxConcurrency`.
 
 ### Src trace roots and missing attribute
 
-Verify [[src/chano/workflows.py#resolve_workflow_trace_roots]] finds package `__init__.py` under `src/` and [[src/chano/workflows.py#load_workflow_entrypoint]] raises `AttributeError` on missing attributes.
+Verify [[packages/chano/src/chano/workflows.py#resolve_workflow_trace_roots]] finds package `__init__.py` under `src/` and [[packages/chano/src/chano/workflows.py#load_workflow_entrypoint]] raises `AttributeError` on missing attributes.
 
 ### Trigger introspection error paths
 
-Verify [[src/chano/workflows.py#introspect_workflow_triggers]] reports missing `get_subscriptions`, missing `vercel-workflow`, propagated user `ModuleNotFoundError`, non-string namespaces, and unregistered subscriptions.
+Verify [[packages/chano/src/chano/workflows.py#introspect_workflow_triggers]] reports missing `get_subscriptions`, missing `vercel-workflow`, propagated user `ModuleNotFoundError`, non-string namespaces, and unregistered subscriptions.
 
 ### ASGI adapter lifespan and chunking
 
-Verify [[src/chano/workflows.py#create_workflow_app]] handles ASGI `lifespan`, ignores non-HTTP scopes, chunks request bodies in `aiter_bytes(chunk_size=...)`, encodes `str` bodies, and stops on `http.disconnect`.
+Verify [[packages/chano/src/chano/workflows.py#create_workflow_app]] handles ASGI `lifespan`, ignores non-HTTP scopes, chunks request bodies in `aiter_bytes(chunk_size=...)`, encodes `str` bodies, and stops on `http.disconnect`.
 
 ### Dev mount edge cases
 
-Verify [[src/chano/workflows.py#mount_workflows]] returns `False` for empty configs or non-serving registries, propagates user `ModuleNotFoundError`, and mounts flow even when `manifest_handler` raises.
+Verify [[packages/chano/src/chano/workflows.py#mount_workflows]] returns `False` for empty configs or non-serving registries, propagates user `ModuleNotFoundError`, and mounts flow even when `manifest_handler` raises.
 
 ## Combined Vercel primitives
 
@@ -878,7 +878,7 @@ Verify a single project combining HTTP `route.py`, `queue.py`, `schedule.py`, an
 
 ## Outcomes
 
-Tests for [[src/chano/responses.py#Outcome]], [[src/chano/responses.py#Failure]], [[src/chano/status.py]], OpenAPI return-annotation schemas, queue retries, and static typing fixtures.
+Tests for [[packages/chano/src/chano/responses.py#Outcome]], [[packages/chano/src/chano/responses.py#Failure]], [[packages/chano/src/chano/status.py]], OpenAPI return-annotation schemas, queue retries, and static typing fixtures.
 
 ### Returned and raised outcomes
 
@@ -886,7 +886,7 @@ Verify status, body, headers, cookies, bodyless framing, and payload wrapping fo
 
 #### Base types require status
 
-Verify instantiating abstract [[src/chano/responses.py#Outcome]] or [[src/chano/responses.py#Failure]] directly raises `TypeError`.
+Verify instantiating abstract [[packages/chano/src/chano/responses.py#Outcome]] or [[packages/chano/src/chano/responses.py#Failure]] directly raises `TypeError`.
 
 #### Success outcomes
 
@@ -942,21 +942,21 @@ Verify a queue consumer returning or raising a `Failure` triggers a retry even w
 
 ### Static typing fixtures
 
-Verify `ty check` passes on [[tests/typing/ok.py]] and reports errors on the exact marked lines of [[tests/typing/bad.py]].
+Verify `ty check` passes on [[packages/chano/tests/typing/ok.py]] and reports errors on the exact marked lines of [[packages/chano/tests/typing/bad.py]].
 
 ### Outcome type aliases
 
-Verify routes returning PEP 695 `Outcome` aliases produce the expected HTTP response and OpenAPI schema, and [[src/chano/responses.py#resolve_outcome_content]] unwraps plain and generic aliases.
+Verify routes returning PEP 695 `Outcome` aliases produce the expected HTTP response and OpenAPI schema, and [[packages/chano/src/chano/responses.py#resolve_outcome_content]] unwraps plain and generic aliases.
 
 ## List query parameters with unions and aliases
 
-Verify [[src/chano/params.py#Field#is_list]] binds list-only unions and PEP 695 aliases as repeated query lists while keeping mixed scalar/list unions scalar.
+Verify [[packages/chano/src/chano/params.py#Field#is_list]] binds list-only unions and PEP 695 aliases as repeated query lists while keeping mixed scalar/list unions scalar.
 
 Covers `list[str] | None`, `Optional[list[str]]`, PEP 695 aliases, and a mixed `str | list[str]` query parameter paired with a scalar `Depends` (both request handling and `/openapi.json`).
 
 ## Embedded body fields
 
-Verify [[src/chano/params.py#Endpoint#_resolve]] behavior on routes with multiple embedded `Body()` fields for invalid and empty request bodies.
+Verify [[packages/chano/src/chano/params.py#Endpoint#_resolve]] behavior on routes with multiple embedded `Body()` fields for invalid and empty request bodies.
 
 ### Malformed or non-object JSON
 
@@ -968,13 +968,13 @@ Verify an empty request body reports `Field required` for each missing embedded 
 
 ## Root-only build ignores preserve nested public and tests
 
-Verify [[src/chano/build.py#_project_ignore]] ignores `public` and `tests` only at the project root while ignoring dotfiles, `__pycache__`, `*.pyc`, `node_modules`, and `uv.lock` at every depth.
+Verify [[packages/chano/src/chano/build.py#_project_ignore]] ignores `public` and `tests` only at the project root while ignoring dotfiles, `__pycache__`, `*.pyc`, `node_modules`, and `uv.lock` at every depth.
 
 Invokes built functions in a fresh interpreter after deleting the source tree to cover `app/public/` importing a nested `tests/` package alongside nested `node_modules`, a dangling symlink inside nested `subpkg/tests/fixtures/`, `public -> app/images`, and `public -> shared` with an imported `shared` package.
 
 ## Checked Depends
 
-Tests for default-value [[src/chano/params.py#Depends]] short-circuiting and caching.
+Tests for default-value [[packages/chano/src/chano/params.py#Depends]] short-circuiting and caching.
 
 ### Short-circuiting and caching
 
@@ -982,11 +982,11 @@ Verify a dependency or inherited check returning a `Failure` or `SeeOther` short
 
 ## CLI
 
-Tests for [[src/chano/cli.py#main]] and [[src/chano/cli.py#dev_app]].
+Tests for [[packages/chano/src/chano/cli.py#main]] and [[packages/chano/src/chano/cli.py#dev_app]].
 
 ### Dev app factory
 
-Verify [[src/chano/cli.py#dev_app]] loads routes from `app/` and static files from `public/` in the current working directory.
+Verify [[packages/chano/src/chano/cli.py#dev_app]] loads routes from `app/` and static files from `public/` in the current working directory.
 
 ### Dev command delegates to uvicorn
 

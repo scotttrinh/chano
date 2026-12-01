@@ -1,0 +1,26 @@
+[project]
+name = "chano"
+version = "1.0.0a2"
+description = "A serverless-first Python web framework"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "msgspec>=0.22.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "uvicorn>=0.30",
+]
+
+[project.scripts]
+chano = "chano.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.uv]
+# Rebuild when sources change, so apps depending on a local checkout by path
+# (like examples/hello) don't vendor a stale cached wheel.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]

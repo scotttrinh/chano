@@ -1,24 +1,7 @@
-[project]
-name = "chano"
-version = "1.0.0a2"
-description = "A serverless-first Python web framework"
-readme = "README.md"
-requires-python = ">=3.13"
-dependencies = [
-    "msgspec>=0.22.0",
-]
-
-[project.optional-dependencies]
-dev = [
-    "uvicorn>=0.30",
-]
-
-[project.scripts]
-chano = "chano.cli:main"
-
 [dependency-groups]
 dev = [
     "chano[dev]",
+    "chano-docs",
     "httpx>=0.27",
     "pydantic>=2.14.4",
     "pytest>=8",
@@ -29,12 +12,19 @@ dev = [
     "vercel-workflow>=0.13.0",
 ]
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+[tool.uv]
+package = false
+exclude-newer = "2 days"
+
+[tool.uv.workspace]
+members = ["packages/*", "apps/*"]
+
+[tool.uv.sources]
+chano = { workspace = true }
+chano-docs = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["packages/chano/tests"]
 markers = [
     "slow: tests that invoke real uv or full example/workspace builds",
 ]
@@ -42,6 +32,7 @@ markers = [
 [tool.ruff]
 line-length = 88
 target-version = "py313"
+src = ["packages/chano/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
@@ -50,10 +41,4 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 extend-immutable-calls = ["chano.Depends", "chano.params.Depends"]
 
 [tool.ty.src]
-exclude = ["site", "tests/typing/bad.py"]
-
-[tool.uv]
-exclude-newer = "2 days"
-# Rebuild when sources change, so apps depending on a local checkout by path
-# (like examples/hello) don't vendor a stale cached wheel.
-cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
+exclude = ["apps/site", "packages/chano/tests/typing/bad.py"]

@@ -12,4 +12,4 @@ exclude-newer = "2 days"
 package = false
 
 [tool.uv.sources]
-chano = { path = "../..", editable = true }
+chano = { path = "../../packages/chano", editable = true }

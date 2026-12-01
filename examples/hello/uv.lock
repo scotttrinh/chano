@@ -9,7 +9,7 @@ exclude-newer-span = "P2D"
 [[package]]
 name = "chano"
 version = "1.0.0a2"
-source = { editable = "../../" }
+source = { editable = "../../packages/chano" }
 dependencies = [
     { name = "msgspec" },
 ]
@@ -25,19 +25,6 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.30" },
 ]
 provides-extras = ["dev"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "chano", extras = ["dev"] },
-    { name = "httpx", specifier = ">=0.27" },
-    { name = "pydantic", specifier = ">=2.14.4" },
-    { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.17.5" },
-    { name = "ty", specifier = ">=0.0.104" },
-    { name = "vercel-queue", specifier = ">=0.11.0" },
-    { name = "vercel-runtime" },
-    { name = "vercel-workflow", specifier = ">=0.13.0" },
-]
 
 [[package]]
 name = "click"
@@ -71,10 +58,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "chano", editable = "../../" }]
+requires-dist = [{ name = "chano", editable = "../../packages/chano" }]
 
 [package.metadata.requires-dev]
-dev = [{ name = "chano", extras = ["dev"], editable = "../../" }]
+dev = [{ name = "chano", extras = ["dev"], editable = "../../packages/chano" }]
 
 [[package]]
 name = "msgspec"
