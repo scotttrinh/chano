@@ -1,4 +1,4 @@
-"""Console route-group Boundary (``app/(console)/``).
+"""Console route-group Boundary (``app/_console/``).
 
 - ``require_console_auth`` redirects unauthenticated HTML/HTMX requests to
   ``/login`` and returns ``401`` for JSON API clients.

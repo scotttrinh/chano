@@ -76,7 +76,7 @@ def current_user(
 
 
 def require_console_auth(request: Request) -> Response | SeeOther | Unauthorized | None:
-    """Boundary guard for ``app/(console)/`` routes."""
+    """Boundary guard for ``app/_console/`` routes."""
     token = request.cookies.get(SESSION_COOKIE)
     if verify_session(token) is not None:
         return None

@@ -1,4 +1,4 @@
-"""Post a War Room timeline update (``POST /incidents/[incident_id]/updates``).
+"""Post a War Room timeline update (``POST /incidents/{incident_id}/updates``).
 
 Demonstrates:
 - Form-urlencoded + JSON ``Body`` decoding into ``CreateUpdateForm``
@@ -14,17 +14,14 @@ import logging
 from auth import current_user
 from models import CreateUpdateForm, NotificationJob, TimelineUpdate, User
 from store import store
-from ui.components import (
-    incident_header_card,
-    open_incident_badge,
-    timeline_item,
-    toast,
-)
+from ui.components import open_incident_badge, toast
 from ui.meta import PageMeta
 
 from chano import Depends, Rendered, after, represent_html, represent_json
 from chano.status import Created, NotFound
 from chano_htmx import Fragment, Partial
+
+from ..views import incident_header_card, timeline_item
 
 log = logging.getLogger("pulse.updates")
 

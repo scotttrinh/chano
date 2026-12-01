@@ -1,21 +1,13 @@
 """Incident War Room detail, inline updates, and deletion.
 
-Route: ``/incidents/[incident_id]``.
+Route: ``/incidents/{incident_id}``.
 """
 
 from __future__ import annotations
 
 from models import DeletedIncident, Incident, IncidentDetail, PatchIncidentForm
 from store import store
-from ui.components import (
-    incident_detail_view,
-    incident_header_card,
-    incident_row,
-    open_incident_badge,
-    stats_strip,
-    toast,
-)
-from ui.markdown import incident_detail_markdown
+from ui.components import open_incident_badge, toast
 from ui.meta import PageMeta
 
 from chano import (
@@ -27,6 +19,13 @@ from chano import (
 )
 from chano.status import OK, NotFound
 from chano_htmx import Fragment, Htmx, HxHeaders, Partial, get_htmx
+
+from ..views import incident_row, stats_strip
+from .views import (
+    incident_detail_markdown,
+    incident_detail_view,
+    incident_header_card,
+)
 
 
 def _incident_detail_html_view(detail: IncidentDetail) -> Rendered[PageMeta]:

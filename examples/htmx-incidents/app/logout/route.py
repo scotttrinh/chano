@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from auth import session_cookie_header
 from models import LogoutResult
-from ui.components import logout_success_view
 
 from chano import represent_html, represent_json
 from chano.status import OK
+
+from .views import logout_success_view
 
 
 @represent_html(logout_success_view)

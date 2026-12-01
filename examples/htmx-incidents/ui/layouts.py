@@ -3,7 +3,7 @@
 
 - ``root_shell`` lives in ``app/boundary.py`` (outermost ``<html>`` document)
   and reads optional ``PageMeta`` for ``<title>``.
-- ``console_shell`` lives in ``app/(console)/boundary.py`` with
+- ``console_shell`` lives in ``app/_console/boundary.py`` with
   ``slot="#console-main"`` and ``on_slot=console_updates``:
   - Direct navigations and ``HX-Boosted`` requests wrap in ``console_shell``
     and ``root_shell``.

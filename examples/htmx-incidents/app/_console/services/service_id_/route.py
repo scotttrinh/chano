@@ -1,4 +1,4 @@
-"""Update service health status (``PATCH /services/[service_id]``).
+"""Update service health status (``PATCH /services/{service_id}``).
 
 Schedules on-demand ISR revalidation for ``/status`` and ``/status.json`` in
 ``chano.after()`` using the shared ``x-prerender-revalidate`` bypass token so
@@ -13,12 +13,14 @@ import os
 
 from models import PatchServiceForm, Service
 from store import store
-from ui.components import service_card, toast
+from ui.components import toast
 from ui.meta import PageMeta
 
 from chano import Rendered, after, represent_html, represent_json
 from chano.status import OK, NotFound
 from chano_htmx import Fragment, HxHeaders, Partial
+
+from ..views import service_card
 
 log = logging.getLogger("pulse.services")
 

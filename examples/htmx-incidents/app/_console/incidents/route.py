@@ -5,15 +5,7 @@ from __future__ import annotations
 from auth import current_user
 from models import CreateIncidentForm, Incident, IncidentListPage, User
 from store import store
-from ui.components import (
-    incident_row,
-    incidents_page,
-    incidents_table,
-    open_incident_badge,
-    stats_strip,
-    toast,
-)
-from ui.markdown import incidents_markdown
+from ui.components import open_incident_badge, toast
 from ui.meta import PageMeta
 
 from chano import (
@@ -25,6 +17,14 @@ from chano import (
 )
 from chano.status import OK, BadRequest, Created
 from chano_htmx import Fragment, Htmx, HxHeaders, Partial, get_htmx
+
+from .views import (
+    incident_row,
+    incidents_markdown,
+    incidents_page,
+    incidents_table,
+    stats_strip,
+)
 
 
 def _incidents_html_view(

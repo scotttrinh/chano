@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from models import CreateServiceForm, Service, ServiceCatalog
 from store import store
-from ui.components import service_card, service_catalog_view, toast
+from ui.components import toast
 from ui.meta import PageMeta
 
 from chano import Rendered, represent_html, represent_json
 from chano.status import OK, Conflict, Created
 from chano_htmx import Fragment, Partial
+
+from .views import service_card, service_catalog_view
 
 
 def _services_html_view(catalog: ServiceCatalog) -> Rendered[PageMeta]:

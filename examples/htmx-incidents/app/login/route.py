@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from auth import authenticate, session_cookie_header, sign_session
 from models import LoginForm, LoginPage, LoginResult
-from ui.components import login_page_view, login_success_view
 
 from chano import represent_html, represent_json
 from chano.status import OK, Unauthorized
+
+from .views import login_page_view, login_success_view
 
 
 @represent_html(login_page_view)

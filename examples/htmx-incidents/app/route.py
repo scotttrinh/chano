@@ -9,10 +9,11 @@ serverless function generated for ``/``.
 from __future__ import annotations
 
 from models import LandingPage
-from ui.components import landing_view
 
 from chano import represent_html
 from chano.status import OK
+
+from .views import landing_view
 
 prerender = True
 

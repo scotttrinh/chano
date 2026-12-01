@@ -1,1 +1,1 @@
-"""UI package: htpy + DaisyUI components, layouts, page metadata, and Markdown views."""
+"""Shared UI package: htpy + DaisyUI components, layouts, and page metadata."""
