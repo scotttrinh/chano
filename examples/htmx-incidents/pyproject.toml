@@ -7,7 +7,9 @@ dependencies = [
     "chano",
     "chano-htmx",
     "htpy>=25.1",
-    "sqlstruct",
+    "markupsafe",
+    "sqlalchemy",
+    "sqlstruct>=0.1.0",
 ]
 
 [dependency-groups]
@@ -22,8 +24,6 @@ package = false
 [tool.uv.sources]
 chano = { path = "../../packages/chano", editable = true }
 chano-htmx = { path = "../../packages/chano-htmx", editable = true }
-# Local sibling checkout of sqlstruct (relative to .workspaces/htmx/examples/htmx-incidents).
-sqlstruct = { path = "../../../../../sqlstruct", editable = true }
 
 # General build/dev asset hooks: compile Tailwind CSS v4 + DaisyUI v5 into public/app.css
 # before `chano build` copies `public/` to `.vercel/output/static/`.

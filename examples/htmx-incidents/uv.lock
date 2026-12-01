@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 
 [options]
@@ -63,6 +63,8 @@ dependencies = [
     { name = "chano" },
     { name = "chano-htmx" },
     { name = "htpy" },
+    { name = "markupsafe" },
+    { name = "sqlalchemy" },
     { name = "sqlstruct" },
 ]
 
@@ -76,7 +78,9 @@ requires-dist = [
     { name = "chano", editable = "../../packages/chano" },
     { name = "chano-htmx", editable = "../../packages/chano-htmx" },
     { name = "htpy", specifier = ">=25.1" },
-    { name = "sqlstruct", editable = "../../../../../sqlstruct" },
+    { name = "markupsafe" },
+    { name = "sqlalchemy" },
+    { name = "sqlstruct", specifier = ">=0.1.0" },
 ]
 
 [package.metadata.requires-dev]
@@ -316,23 +320,14 @@ wheels = [
 [[package]]
 name = "sqlstruct"
 version = "0.1.0"
-source = { editable = "../../../../../sqlstruct" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgspec" },
     { name = "sqlalchemy" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "msgspec", specifier = ">=0.22.0" },
-    { name = "sqlalchemy", specifier = ">=2.0" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "pytest", specifier = ">=8" },
-    { name = "ruff", specifier = ">=0.17.5" },
-    { name = "ty", specifier = ">=0.0.104" },
+sdist = { url = "https://files.pythonhosted.org/packages/aa/a9/b4e895d7561716051fe541d34d2a043845b761625684b6397db6fee21dd2/sqlstruct-0.1.0.tar.gz", hash = "sha256:3403476495ef203d8ce9893cb41bdc56db67e14628708f29c30580067a0f66c4", size = 35040, upload-time = "2026-11-24T13:56:14.946Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8c/c0/4f047e09897597f75ac48d3fd11bbbea6504d84c0898b76d3a4a5bb52c65/sqlstruct-0.1.0-py3-none-any.whl", hash = "sha256:371be6a6cfc9e06afd29cbd50d19d91e86d4cdaf7415013a9772d3f0c4e9f8e6", size = 6202, upload-time = "2026-11-24T13:56:13.693Z" },
 ]
 
 [[package]]
