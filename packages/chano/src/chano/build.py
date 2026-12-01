@@ -397,11 +397,14 @@ def _read_isolate(module: ModuleType, file: Path) -> bool:
 def _resolve_route_bundle(route: Route) -> tuple[Path, Bundle] | None:
     """Return the nearest enclosing ``(bundle_dir, Bundle)`` for ``route``, or None."""
     active: tuple[Path, Bundle] | None = None
+    app_dir = route.segments[0]
     for segment in route.segments:
         boundary_file = segment / BOUNDARY_FILE
         if not boundary_file.is_file():
             continue
-        boundary = load_segment_boundaries((load_module(boundary_file),))[0]
+        boundary = load_segment_boundaries(
+            (load_module(boundary_file, app_dir=app_dir),)
+        )[0]
         if boundary.bundle is None:
             continue
         if boundary.bundle is False:
@@ -456,6 +459,31 @@ def _bundle_vc_config(python: str, bundle: Bundle) -> dict[str, object]:
     return config
 
 
+INIT_FILE = "__init__.py"
+
+
+def _package_init_files(file: Path, app_dir: Path | None) -> tuple[Path, ...]:
+    """Return existing ``__init__.py`` files from ``app_dir`` down to
+    ``file.parent``, root to leaf."""
+    if app_dir is None:
+        return ()
+    resolved_app = app_dir.resolve()
+    resolved_file = file.resolve()
+    try:
+        rel = resolved_file.relative_to(resolved_app)
+    except ValueError:
+        return ()
+    inits: list[Path] = []
+    current = resolved_app
+    if (current / INIT_FILE).is_file():
+        inits.append(current / INIT_FILE)
+    for part in rel.parent.parts:
+        current = current / part
+        if (current / INIT_FILE).is_file():
+            inits.append(current / INIT_FILE)
+    return tuple(inits)
+
+
 def _plan_function(
     route: Route,
     python: str,
@@ -473,9 +501,14 @@ def _plan_function(
             function=route.function, base_path=base_path
         ),
         vc_config=config,
-        trace_roots=(
-            route.file,
-            *route.segment_files(BOUNDARY_FILE),
+        trace_roots=tuple(
+            dict.fromkeys(
+                (
+                    route.file,
+                    *route.segment_files(BOUNDARY_FILE),
+                    *_package_init_files(route.file, route.segments[0]),
+                )
+            )
         ),
         include=_read_module_include(module, route.file),
         source_file=route.file,
@@ -497,7 +530,11 @@ def _plan_bundle_function(
         dict.fromkeys(
             path
             for route in routes_tuple
-            for path in (route.file, *route.segment_files(BOUNDARY_FILE))
+            for path in (
+                route.file,
+                *route.segment_files(BOUNDARY_FILE),
+                *_package_init_files(route.file, route.segments[0]),
+            )
         )
     )
     return FunctionSpec(
@@ -526,7 +563,14 @@ def _plan_queue_function(loaded: LoadedQueue, python: str) -> FunctionSpec:
         route=None,
         entrypoint=QUEUE_ENTRYPOINT_SOURCE.format(function=loaded.spec.function),
         vc_config=config,
-        trace_roots=(loaded.spec.file,),
+        trace_roots=tuple(
+            dict.fromkeys(
+                (
+                    loaded.spec.file,
+                    *_package_init_files(loaded.spec.file, loaded.spec.app_dir),
+                )
+            )
+        ),
         include=include,
         required_distributions=(vercel_queue,),
         source_file=loaded.spec.file,
@@ -541,7 +585,14 @@ def _plan_schedule_function(loaded: LoadedSchedule, python: str) -> FunctionSpec
         route=None,
         entrypoint=SCHEDULE_ENTRYPOINT_SOURCE.format(function=loaded.spec.function),
         vc_config=config,
-        trace_roots=(loaded.spec.file,),
+        trace_roots=tuple(
+            dict.fromkeys(
+                (
+                    loaded.spec.file,
+                    *_package_init_files(loaded.spec.file, loaded.spec.app_dir),
+                )
+            )
+        ),
         include=_read_module_include(loaded.module, loaded.spec.file),
         source_file=loaded.spec.file,
     )

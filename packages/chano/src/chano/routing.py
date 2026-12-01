@@ -83,7 +83,7 @@ class Route:
 
     def load(self) -> ModuleType:
         """Import the route module via ``load_module``."""
-        return load_module(self.file)
+        return load_module(self.file, app_dir=self.segments[0])
 
     def segment_files(self, *filenames: str) -> list[Path]:
         """Existing ``filenames`` in this route's segments, root to leaf and in
@@ -99,7 +99,10 @@ class Route:
     def load_segments(self, filename: str) -> list[ModuleType]:
         """Load ``filename`` from each of this route's segments that has one,
         root to leaf, via ``load_module``."""
-        return [load_module(path) for path in self.segment_files(filename)]
+        app_dir = self.segments[0]
+        return [
+            load_module(path, app_dir=app_dir) for path in self.segment_files(filename)
+        ]
 
 
 def _route(app_dir: Path, route_file: Path, base_path: str = "") -> Route:

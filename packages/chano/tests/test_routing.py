@@ -430,11 +430,10 @@ def test_route_load_cache(tmp_path, isolated_project_imports):
     assert plain["/"].function != prefixed["/v1"].function
     assert plain["/"].load() is prefixed["/v1"].load()
 
-    before = set(sys.modules)
     for _ in range(2):  # retried, not served from a partial cache entry
         with pytest.raises(RuntimeError, match="boom"):
             prefixed["/v1/bad"].load()
-        assert set(sys.modules) == before
+        assert "app.bad.route" not in sys.modules
 
 
 # @lat: [[tests#Route segments]]
@@ -524,21 +523,24 @@ def test_segment_module_loading(tmp_path, isolated_project_imports):
             "app/two/route.py": "def GET():\n    return {}\n",
         },
     )
-    routes = discover_routes(tmp_path / "app")
+    app_dir = tmp_path / "app"
+    routes = discover_routes(app_dir)
     assert len(routes) == 2
     # Sibling routes share their root segment, so its file loads once.
-    modules = {load_module(r.segments[0] / "segment.py") for r in routes}
+    modules = {
+        load_module(r.segments[0] / "segment.py", app_dir=app_dir) for r in routes
+    }
     assert len(modules) == 1
-    assert load_module(tmp_path / "app" / "segment.py") in modules
+    assert load_module(app_dir / "segment.py", app_dir=app_dir) in modules
     assert (tmp_path / "runs.log").read_text().split() == ["root"]
 
     # A route file and its module share the cache.
-    assert load_module(routes[0].file) is routes[0].load()
+    assert load_module(routes[0].file, app_dir=app_dir) is routes[0].load()
 
     before = set(sys.modules)
     for _ in range(2):  # retried, not served from a partial cache entry
         with pytest.raises(RuntimeError, match="boom"):
-            load_module(routes[0].segments[0] / "bad.py")
+            load_module(routes[0].segments[0] / "bad.py", app_dir=app_dir)
         assert set(sys.modules) == before
 
 
@@ -1157,3 +1159,379 @@ def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
         create_bundle_app(app_dir, ())
     with pytest.raises(TypeError):
         create_bundle_app(app_dir, "v1/items/new")
+
+
+# @lat: [[tests#Colocated imports#Relative imports and shared identity]]
+def test_colocated_relative_imports(tmp_path, isolated_project_imports):
+    import asyncio
+
+    write_project(
+        tmp_path,
+        {
+            "app/incidents/views.py": (
+                "SHARED = object()\n\n"
+                "def badge(label: str) -> str:\n"
+                '    return f"badge:{label}"\n\n'
+                "def format_incident(name: str) -> str:\n"
+                '    return f"incident:{name}"\n'
+            ),
+            "app/incidents/boundary.py": (
+                "from chano import Boundary\n"
+                "from .views import badge\n\n"
+                "async def add_badge(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-badge"] = badge("incidents")\n'
+                "    return resp\n\n"
+                "boundary = Boundary(wrap=[add_badge])\n"
+            ),
+            "app/incidents/route.py": (
+                "from .views import SHARED, format_incident\n\n"
+                "def GET():\n"
+                "    return {\n"
+                '        "text": format_incident("outage"),\n'
+                '        "shared_id": id(SHARED),\n'
+                "    }\n"
+            ),
+            "app/incidents/detail/helper.py": (
+                "from ..views import SHARED, format_incident\n\n"
+                "def render_detail():\n"
+                "    return {\n"
+                '        "text": format_incident("detail"),\n'
+                '        "helper_id": id(SHARED),\n'
+                "    }\n"
+            ),
+            "app/incidents/detail/route.py": (
+                "from ..views import SHARED\n"
+                "from .helper import render_detail\n\n"
+                "def GET():\n"
+                '    return {**render_detail(), "direct_id": id(SHARED)}\n'
+            ),
+            "app/queues/notify/helpers.py": (
+                'def tag(msg: str) -> str:\n    return f"q:{msg}"\n'
+            ),
+            "app/queues/notify/queue.py": (
+                "from .helpers import tag\n\n"
+                'topic = "alerts"\n\n'
+                "def CONSUME(payload: dict):\n"
+                '    return {"tagged": tag(payload["msg"])}\n'
+            ),
+            "app/schedules/daily/helpers.py": (
+                'def summary() -> str:\n    return "daily-ok"\n'
+            ),
+            "app/schedules/daily/schedule.py": (
+                "from .helpers import summary\n\n"
+                'schedule = "0 9 * * *"\n\n'
+                "def RUN():\n"
+                '    return {"summary": summary()}\n'
+            ),
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    client = make_client(app)
+
+    r_list = client("GET", "/incidents")
+    assert r_list.status_code == 200
+    assert r_list.headers["x-badge"] == "badge:incidents"
+    list_body = r_list.json()
+    assert list_body["text"] == "incident:outage"
+
+    r_detail = client("GET", "/incidents/detail")
+    assert r_detail.status_code == 200
+    assert r_detail.headers["x-badge"] == "badge:incidents"
+    detail_body = r_detail.json()
+    assert detail_body["text"] == "incident:detail"
+
+    # Both routes and the colocated helper share one views module object.
+    assert list_body["shared_id"] == detail_body["helper_id"]
+    assert list_body["shared_id"] == detail_body["direct_id"]
+
+    assert asyncio.run(app.dispatch_queue("alerts", {"msg": "hi"})) == {
+        "tagged": "q:hi"
+    }
+    assert asyncio.run(app.run_schedule("schedules-daily")) == {"summary": "daily-ok"}
+
+
+# @lat: [[tests#Colocated imports#Direct import after app loads]]
+def test_colocated_import_after_app_loads(
+    tmp_path, isolated_project_imports, monkeypatch
+):
+    import importlib
+
+    project = tmp_path / "proj"
+    write_project(
+        project,
+        {
+            "app/incidents/views.py": (
+                'LABEL = "original"\n\ndef title() -> str:\n    return LABEL\n'
+            ),
+            "app/incidents/route.py": (
+                "from .views import title\n\n"
+                'def GET():\n    return {"title": title()}\n'
+            ),
+        },
+    )
+
+    app = create_app(project / "app")
+    client = make_client(app)
+    assert client("GET", "/incidents").json() == {"title": "original"}
+
+    views = importlib.import_module("app.incidents.views")
+    monkeypatch.setattr(views, "LABEL", "patched-after")
+    assert client("GET", "/incidents").json() == {"title": "patched-after"}
+
+
+# @lat: [[tests#Colocated imports#Direct import before app loads]]
+def test_colocated_import_before_app_loads(
+    tmp_path, isolated_project_imports, monkeypatch
+):
+    import importlib
+
+    project = tmp_path / "proj"
+    write_project(
+        project,
+        {
+            "app/incidents/views.py": (
+                'LABEL = "original"\n\ndef title() -> str:\n    return LABEL\n'
+            ),
+            "app/incidents/route.py": (
+                "from .views import title\n\n"
+                'def GET():\n    return {"title": title()}\n'
+            ),
+        },
+    )
+
+    for name in [k for k in sys.modules if k == "app" or k.startswith("app.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [str(project), *(p for p in sys.path if not (Path(p) / "app").is_dir())],
+    )
+    views = importlib.import_module("app.incidents.views")
+
+    app = create_app(project / "app")
+    client = make_client(app)
+    assert sys.modules["app.incidents.views"] is views
+    assert client("GET", "/incidents").json() == {"title": "original"}
+
+    monkeypatch.setattr(views, "LABEL", "patched-before")
+    assert client("GET", "/incidents").json() == {"title": "patched-before"}
+
+
+# @lat: [[tests#Colocated imports#User init files execute]]
+def test_colocated_user_init_py_runs(tmp_path, isolated_project_imports):
+    log = tmp_path / "init.log"
+    write_project(
+        tmp_path,
+        {
+            "app/__init__.py": logging_segment(log, "root"),
+            "app/incidents/__init__.py": logging_segment(log, "incidents"),
+            "app/incidents/views.py": 'VALUE = "ok"\n',
+            "app/incidents/route.py": (
+                'from .views import VALUE\n\ndef GET():\n    return {"value": VALUE}\n'
+            ),
+            "app/incidents/detail/route.py": (
+                "from ..views import VALUE\n\n"
+                'def GET():\n    return {"detail": VALUE}\n'
+            ),
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    client = make_client(app)
+    assert client("GET", "/incidents").json() == {"value": "ok"}
+    assert client("GET", "/incidents/detail").json() == {"detail": "ok"}
+    assert log.read_text().split() == ["root", "incidents"]
+
+
+# @lat: [[tests#Colocated imports#Second app evicts first]]
+def test_colocated_second_app_evicts_first(tmp_path, isolated_project_imports):
+    proj1 = tmp_path / "proj1"
+    proj2 = tmp_path / "proj2"
+    write_project(
+        proj1,
+        {
+            "app/views.py": 'VERSION = "one"\n',
+            "app/route.py": (
+                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
+            ),
+        },
+    )
+    write_project(
+        proj2,
+        {
+            "app/views.py": 'VERSION = "two"\n',
+            "app/route.py": (
+                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
+            ),
+        },
+    )
+
+    app1 = create_app(proj1 / "app")
+    client1 = make_client(app1)
+    assert client1("GET", "/").json() == {"v": "one"}
+    assert sys.modules["app.views"].VERSION == "one"
+
+    app2 = create_app(proj2 / "app")
+    client2 = make_client(app2)
+    assert client2("GET", "/").json() == {"v": "two"}
+    assert sys.modules["app.views"].VERSION == "two"
+    # The already-created first app keeps serving requests.
+    assert client1("GET", "/").json() == {"v": "one"}
+
+
+# @lat: [[tests#Colocated imports#Failed colocated import retries]]
+def test_colocated_failed_import_retries(tmp_path, isolated_project_imports):
+    log = tmp_path / "attempts.log"
+    flag = tmp_path / "allow"
+    write_project(
+        tmp_path,
+        {
+            "app/flaky/route.py": (
+                "from pathlib import Path\n\n"
+                f"with Path({str(log)!r}).open('a') as f:\n"
+                "    f.write('attempt\\n')\n"
+                f"if not Path({str(flag)!r}).exists():\n"
+                "    raise RuntimeError('flaky boom')\n\n"
+                'def GET():\n    return {"ok": True}\n'
+            ),
+        },
+    )
+
+    for expected_attempts in (1, 2):
+        with pytest.raises(RuntimeError, match="flaky boom"):
+            create_app(tmp_path / "app")
+        assert "app.flaky.route" not in sys.modules
+        assert len(log.read_text().splitlines()) == expected_attempts
+
+    flag.write_text("go")
+    app = create_app(tmp_path / "app")
+    assert make_client(app)("GET", "/flaky").json() == {"ok": True}
+    assert "app.flaky.route" in sys.modules
+    assert len(log.read_text().splitlines()) == 3
+
+
+# @lat: [[tests#Colocated imports#Module directory collision fallback]]
+def test_colocated_module_dir_collision_falls_back(tmp_path, isolated_project_imports):
+    write_project(
+        tmp_path,
+        {
+            "app/items.py": 'TAG = "module"\n',
+            "app/items/route.py": 'def GET():\n    return {"route": "items"}\n',
+            "app/items/sub/route.py": 'def GET():\n    return {"route": "sub"}\n',
+            "app/other/views.py": 'TITLE = "other"\n',
+            "app/other/route.py": (
+                'from .views import TITLE\n\ndef GET():\n    return {"title": TITLE}\n'
+            ),
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    client = make_client(app)
+    assert client("GET", "/items").json() == {"route": "items"}
+    assert client("GET", "/items/sub").json() == {"route": "sub"}
+    assert client("GET", "/other").json() == {"title": "other"}
+
+
+# @lat: [[tests#Colocated imports#Bracket fallback evicts stale app]]
+def test_colocated_bracket_fallback_evicts_stale_app(
+    tmp_path, isolated_project_imports
+):
+    proj1 = tmp_path / "proj1"
+    proj2 = tmp_path / "proj2"
+    write_project(
+        proj1,
+        {
+            "app/views.py": 'VERSION = "one"\n',
+            "app/route.py": (
+                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
+            ),
+        },
+    )
+    write_project(
+        proj2,
+        {
+            "app/views.py": 'VERSION = "two"\n',
+            "app/[key]/route.py": (
+                "from app.views import VERSION\n\n"
+                'def GET(key: str):\n    return {"key": key, "v": VERSION}\n'
+            ),
+        },
+    )
+
+    app1 = create_app(proj1 / "app")
+    assert make_client(app1)("GET", "/").json() == {"v": "one"}
+
+    app2 = create_app(proj2 / "app")
+    assert make_client(app2)("GET", "/abc").json() == {"key": "abc", "v": "two"}
+
+
+# @lat: [[tests#Colocated imports#File stem directory collision fallback]]
+def test_colocated_stem_dir_collision_falls_back(tmp_path, isolated_project_imports):
+    write_project(
+        tmp_path,
+        {
+            "app/route.py": 'def GET():\n    return {"route": "root"}\n',
+            "app/route/__init__.py": "",
+            "app/route/route.py": 'def GET():\n    return {"route": "nested"}\n',
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    client = make_client(app)
+    assert client("GET", "/").json() == {"route": "root"}
+    assert client("GET", "/route").json() == {"route": "nested"}
+
+
+# @lat: [[tests#Colocated imports#Non-package sibling directory keeps relative imports]]
+def test_colocated_stem_non_package_dir_keeps_relative_imports(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/views.py": 'LABEL = "from-views"\n',
+            "app/route.py": (
+                'from .views import LABEL\n\ndef GET():\n    return {"label": LABEL}\n'
+            ),
+            "app/route/assets.txt": "not a package\n",
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    assert make_client(app)("GET", "/").json() == {"label": "from-views"}
+
+
+# @lat: [[tests#Colocated imports#Bracket fallback binds current app]]
+def test_colocated_bracket_fallback_binds_app_over_prior_regular_package(
+    tmp_path, isolated_project_imports
+):
+    proj1 = tmp_path / "proj1"
+    proj2 = tmp_path / "proj2"
+    write_project(
+        proj1,
+        {
+            "app/__init__.py": "",
+            "app/views.py": 'VERSION = "one"\n',
+            "app/route.py": (
+                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
+            ),
+        },
+    )
+    write_project(
+        proj2,
+        {
+            "app/views.py": 'VERSION = "two"\n',
+            "app/[key]/route.py": (
+                "from app.views import VERSION\n\n"
+                'def GET(key: str):\n    return {"key": key, "v": VERSION}\n'
+            ),
+        },
+    )
+
+    app1 = create_app(proj1 / "app")
+    assert make_client(app1)("GET", "/").json() == {"v": "one"}
+
+    app2 = create_app(proj2 / "app")
+    assert make_client(app2)("GET", "/abc").json() == {"key": "abc", "v": "two"}

@@ -76,7 +76,7 @@ Non-`GET`/`HEAD` requests to those files get `405` with `Allow: GET, HEAD` befor
 
 ## Route load cache
 
-Verify [[packages/chano/src/chano/routing.py#Route#load]] returns one module for a file discovered under two prefixes, and that a failing import leaves `sys.modules` unchanged and raises again on retry.
+Verify [[packages/chano/src/chano/routing.py#Route#load]] returns one module for a file discovered under two prefixes, and that a failing import removes the failing route entry from `sys.modules` and raises again on retry.
 
 ## Route segments
 
@@ -1371,3 +1371,59 @@ Verify `chano build` prints the `Routes:` map and the emitted bundle function se
 ### Bundled tree-shaking union
 
 Verify a bundled function vendors the union of its member routes' traced imports, `include` lists, and ancestor boundaries without leaking across nested bundles, isolated routes, or unbundled routes, and supports `--explain`.
+
+## Colocated imports
+
+Verify [[packages/chano/src/chano/_primitives.py#load_module]] loads identifier-named app files under their real package name (`app.<...>`) for relative imports, shared module identity, user `__init__.py`, eviction, retries, and build vendoring.
+
+### Relative imports and shared identity
+
+Verify `from .views` in `route.py` and `boundary.py`, `from ..views` from child routes and colocated helpers, `from .helpers` in `queue.py` and `schedule.py`, and shared module identity across routes importing the same module.
+
+### Direct import after app loads
+
+Verify `import app.<...>.views` after [[packages/chano/src/chano/routing.py#create_app]] returns the running app's module object so monkeypatching it changes responses.
+
+### Direct import before app loads
+
+Verify importing `app.<...>.views` before [[packages/chano/src/chano/routing.py#create_app]] reuses the existing namespace package and module object so monkeypatching it changes responses.
+
+### User init files execute
+
+Verify user-provided `app/__init__.py` and nested `__init__.py` files execute once when loading routes beneath them.
+
+### Second app evicts first
+
+Verify loading a second app directory with the same package name evicts the first project's `app.*` modules from `sys.modules` while keeping the earlier app instance serving requests.
+
+### Failed colocated import retries
+
+Verify a route that fails during package-based import leaves no entry in `sys.modules`, re-runs on retry, and succeeds once the failure clears.
+
+### Colocated views build vendoring
+
+Verify `chano build` traces relative imports into colocated `views.py` files, vendors third-party dependencies only for functions that reach them, reports the chain in `--explain`, and serves the built route.
+
+### Module directory collision fallback
+
+Verify a sibling `.py` module beside a route directory (such as `app/items.py` beside `app/items/route.py`) falls back to flat loading instead of failing with a non-package import error while sibling colocated routes continue to work.
+
+### Bracket fallback evicts stale app
+
+Verify loading a bracket-segment route in a second app directory evicts a prior app's cached `app.*` modules from `sys.modules` before falling back to flat loading so absolute `from app.views` imports resolve from the second app.
+
+### Package init build vendoring
+
+Verify `chano build` includes existing `app/__init__.py` and intermediate `__init__.py` files in `trace_roots` so third-party dependencies imported only by package `__init__.py` files are vendored into route, bundle, queue, and schedule functions.
+
+### File stem directory collision fallback
+
+Verify a route file whose stem matches a sibling package directory (such as `app/route.py` beside `app/route/__init__.py` and `app/route/route.py`) falls back to flat loading so both `/` and `/route` serve responses.
+
+### Non-package sibling directory keeps relative imports
+
+Verify a route file beside a sibling directory without `__init__.py` (such as `app/route.py` beside `app/route/assets.txt`) still loads as a package module so relative imports like `from .views` resolve.
+
+### Bracket fallback binds current app
+
+Verify loading a bracket-only second project with no `app/__init__.py` binds `sys.modules["app"]` to the second project's directory so `from app.views` does not re-import an earlier project's regular `app/__init__.py` package from `sys.path`.

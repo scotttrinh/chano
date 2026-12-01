@@ -1109,3 +1109,136 @@ def test_bundle_tree_shaking_unions_member_traces(
     assert "pkg-a" in explain_out
     assert "pkg-b" in explain_out
     assert "pkg-c" in explain_out
+
+
+# @lat: [[tests#Colocated imports#Colocated views build vendoring]]
+def test_colocated_views_dependency_is_vendored(
+    tmp_path, isolated_project_imports, stub_build_install, capsys
+):
+    from chano import create_route_app
+    from tests.helpers import make_client
+
+    store_files: dict[str, str] = {}
+    for dist in (
+        make_dist("chano", "chano"),
+        make_dist("vercel-runtime", "vercel_runtime"),
+        make_dist("views-only-pkg", "views_only_pkg"),
+    ):
+        store_files.update(dist)
+
+    stub_build_install(store_files)
+
+    project = tmp_path / "colocated"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "colocated"\nversion = "0"\n',
+            "app/incidents/views.py": (
+                "def render(use_pkg: bool = False):\n"
+                "    if use_pkg:\n"
+                "        import views_only_pkg\n"
+                '        return {"pkg": views_only_pkg.__name__}\n'
+                '    return {"view": "incidents"}\n'
+            ),
+            "app/incidents/route.py": (
+                "from .views import render\n\ndef GET():\n    return render()\n"
+            ),
+            "app/incidents/detail/route.py": (
+                "from ..views import render\n\ndef GET():\n    return render()\n"
+            ),
+            "app/health/route.py": 'def GET():\n    return {"ok": True}\n',
+        },
+    )
+
+    out = build(
+        project,
+        platform=None,
+        output=tmp_path / "out",
+        explain="incidents",
+    )
+    explain_out = capsys.readouterr().out
+
+    def bundled(function: str) -> set[str]:
+        vendor = out / "functions" / f"{function}.func" / "_vendor"
+        return set(build_module.index_store(vendor).distributions)
+
+    base = {"chano", "vercel-runtime"}
+    assert bundled("incidents") == base | {"views-only-pkg"}
+    assert bundled("incidents/detail") == base | {"views-only-pkg"}
+    assert bundled("health") == base
+    assert "traced from app/incidents/route.py -> app/incidents/views.py" in explain_out
+
+    built_app = create_route_app(
+        out / "functions" / "incidents.func" / "app", "incidents"
+    )
+    assert make_client(built_app)("GET", "/incidents").json() == {"view": "incidents"}
+
+
+# @lat: [[tests#Colocated imports#Package init build vendoring]]
+def test_init_py_dependencies_are_vendored(
+    tmp_path, isolated_project_imports, stub_build_install, capsys
+):
+    store_files: dict[str, str] = {}
+    for dist in (
+        make_dist("chano", "chano"),
+        make_dist("vercel-runtime", "vercel_runtime"),
+        make_dist("vercel-queue", "vercel_queue"),
+        make_dist("root-init-pkg", "root_init_pkg"),
+        make_dist("items-init-pkg", "items_init_pkg"),
+        make_dist("bundle-init-pkg", "bundle_init_pkg"),
+        make_dist("queue-init-pkg", "queue_init_pkg"),
+        make_dist("schedule-init-pkg", "schedule_init_pkg"),
+    ):
+        store_files.update(dist)
+
+    stub_build_install(store_files)
+
+    def lazy_init(pkg: str) -> str:
+        return f"def _load():\n    import {pkg}\n    return {pkg}\n"
+
+    project = tmp_path / "init-trace"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "init-trace"\nversion = "0"\n',
+            "app/__init__.py": lazy_init("root_init_pkg"),
+            "app/health/route.py": 'def GET():\n    return {"ok": True}\n',
+            "app/items/__init__.py": lazy_init("items_init_pkg"),
+            "app/items/route.py": 'def GET():\n    return {"items": []}\n',
+            "app/grouped/__init__.py": lazy_init("bundle_init_pkg"),
+            "app/grouped/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/grouped/one/route.py": 'def GET():\n    return {"one": 1}\n',
+            "app/queues/jobs/__init__.py": lazy_init("queue_init_pkg"),
+            "app/queues/jobs/queue.py": (
+                'topic = "jobs"\n\ndef CONSUME(payload: dict):\n    return payload\n'
+            ),
+            "app/schedules/nightly/__init__.py": lazy_init("schedule_init_pkg"),
+            "app/schedules/nightly/schedule.py": (
+                'schedule = "0 0 * * *"\n\ndef RUN():\n    return {"ok": True}\n'
+            ),
+        },
+    )
+
+    plan = plan_build(project, platform=None, output=tmp_path / "out")
+    bundle_spec = next(
+        spec
+        for spec in plan.functions
+        if any(r.url_path == "/grouped/one" for r in spec.routes)
+    )
+
+    out = build(project, platform=None, output=tmp_path / "out", explain="items")
+    explain_out = capsys.readouterr().out
+
+    def bundled(function: str) -> set[str]:
+        vendor = out / "functions" / f"{function}.func" / "_vendor"
+        return set(build_module.index_store(vendor).distributions)
+
+    base = {"chano", "vercel-runtime", "root-init-pkg"}
+    assert bundled("items") == base | {"items-init-pkg"}
+    assert bundled("health") == base
+    assert bundled(bundle_spec.name) == base | {"bundle-init-pkg"}
+    assert bundled("_queues/queues/jobs") == base | {"vercel-queue", "queue-init-pkg"}
+    assert bundled("_schedules/schedules/nightly") == base | {"schedule-init-pkg"}
+    assert "traced from app/items/__init__.py" in explain_out

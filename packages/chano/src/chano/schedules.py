@@ -63,9 +63,10 @@ class ScheduleJob:
     file: Path
     function: str
     """Function path in the build output, e.g. ``_schedules/cleanup``."""
+    app_dir: Path | None = None
 
     def load(self) -> ModuleType:
-        return load_module(self.file)
+        return load_module(self.file, app_dir=self.app_dir)
 
 
 @dataclass(frozen=True)
@@ -216,9 +217,17 @@ def validate_schedule_name(name: object, file: Path) -> str:
 
 def discover_schedules(app_dir: str | Path) -> list[ScheduleJob]:
     """Find all ``schedule.py`` jobs under ``app_dir``, sorted deterministically."""
+    resolved_app = Path(app_dir).resolve()
     return [
-        ScheduleJob(name=name, file=file, function=f"{SCHEDULE_FUNCTION_PREFIX}/{name}")
-        for name, file in discover_app_files(app_dir, SCHEDULE_FILE, label="schedule")
+        ScheduleJob(
+            name=name,
+            file=file,
+            function=f"{SCHEDULE_FUNCTION_PREFIX}/{name}",
+            app_dir=resolved_app,
+        )
+        for name, file in discover_app_files(
+            resolved_app, SCHEDULE_FILE, label="schedule"
+        )
     ]
 
 

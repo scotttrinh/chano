@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.util
+import keyword
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -13,13 +15,21 @@ from chano.params import is_generator_callable
 from chano.requests import Message, Receive, Request, Scope, Send
 
 
-def load_module(path: Path) -> ModuleType:
-    """Import a route or segment file once per process, keyed only by its
-    resolved path: files from different projects never share a
-    ``sys.modules`` entry, and one file reached from several routes or
-    prefixes reuses its module. A failed import leaves no partial module
-    behind, so a retry runs the file again."""
-    digest = hashlib.sha1(str(path.resolve()).encode()).hexdigest()[:12]
+def _is_valid_module_part(part: str) -> bool:
+    return part.isidentifier() and not keyword.iskeyword(part)
+
+
+def _has_module_dir_collision(app_dir: Path, rel_parent_parts: tuple[str, ...]) -> bool:
+    current = app_dir
+    for part in rel_parent_parts:
+        current = current / part
+        if current.with_suffix(".py").is_file():
+            return True
+    return False
+
+
+def _load_flat_module(path: Path) -> ModuleType:
+    digest = hashlib.sha1(str(path).encode()).hexdigest()[:12]
     name = f"chano_routes._{digest}"
     if name in sys.modules:
         return sys.modules[name]
@@ -33,6 +43,101 @@ def load_module(path: Path) -> ModuleType:
         sys.modules.pop(name, None)
         raise
     return module
+
+
+def _root_matches_app_dir(module: ModuleType | None, app_dir: Path) -> bool:
+    if module is None:
+        return False
+    raw_path = getattr(module, "__path__", None)
+    if raw_path is None:
+        return False
+    try:
+        entries = list(raw_path)
+    except TypeError:
+        return False
+    return len(entries) == 1 and Path(entries[0]).resolve() == app_dir
+
+
+def _evict_package(pkg_name: str) -> None:
+    prefix = f"{pkg_name}."
+    for key in [k for k in sys.modules if k == pkg_name or k.startswith(prefix)]:
+        sys.modules.pop(key, None)
+
+
+def _ensure_app_package(pkg_name: str, app_dir: Path) -> None:
+    if _root_matches_app_dir(sys.modules.get(pkg_name), app_dir):
+        return
+    _evict_package(pkg_name)
+    importlib.invalidate_caches()
+    init_file = app_dir / "__init__.py"
+    if init_file.is_file():
+        spec = importlib.util.spec_from_file_location(
+            pkg_name,
+            init_file,
+            submodule_search_locations=[str(app_dir)],
+        )
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[pkg_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            _evict_package(pkg_name)
+            raise
+    else:
+        spec = importlib.machinery.ModuleSpec(pkg_name, None, is_package=True)
+        spec.submodule_search_locations = [str(app_dir)]
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[pkg_name] = module
+
+
+def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
+    """Import a route, boundary, queue, or schedule file under its real
+    package name (``<app_dir.name>.<dotted relative path>``) so relative
+    imports resolve and tests share module identity with the running app.
+
+    Falls back to flat hashed loading when ``app_dir`` is ``None``, when any
+    path component is not a valid non-keyword Python identifier, or when a
+    module path collides with a sibling directory or ``.py`` file. Whenever
+    ``app_dir`` is provided with a valid package name, ``sys.modules[<name>]``
+    is bound to ``app_dir`` (evicting any stale entries from another app
+    directory) even when falling back to flat hashed loading. A failed import
+    leaves no partial module behind, so a retry runs the file again."""
+    resolved = path.resolve()
+    if app_dir is None:
+        return _load_flat_module(resolved)
+
+    resolved_app = app_dir.resolve()
+    pkg_name = resolved_app.name
+    valid_pkg_name = _is_valid_module_part(pkg_name)
+    if valid_pkg_name:
+        _ensure_app_package(pkg_name, resolved_app)
+
+    if resolved.suffix != ".py" or not valid_pkg_name:
+        return _load_flat_module(resolved)
+
+    try:
+        rel = resolved.relative_to(resolved_app)
+    except ValueError:
+        return _load_flat_module(resolved)
+
+    rel_parts = (*rel.parent.parts, rel.stem)
+    if (
+        not all(_is_valid_module_part(part) for part in rel_parts)
+        or _has_module_dir_collision(resolved_app, rel.parent.parts)
+        or (resolved.with_suffix("") / "__init__.py").is_file()
+    ):
+        return _load_flat_module(resolved)
+
+    full_name = ".".join((pkg_name, *rel_parts))
+    if full_name in sys.modules:
+        return sys.modules[full_name]
+    importlib.invalidate_caches()
+    try:
+        return importlib.import_module(full_name)
+    except BaseException:
+        sys.modules.pop(full_name, None)
+        raise
 
 
 def discover_app_files(

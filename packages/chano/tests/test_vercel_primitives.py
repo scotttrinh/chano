@@ -2461,7 +2461,10 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
 
     from chano.routing import load_module
 
-    boundary_mod = load_module((project / "app" / "boundary.py").resolve())
+    boundary_mod = load_module(
+        (project / "app" / "boundary.py").resolve(),
+        app_dir=project / "app",
+    )
     boundary_mod.events.clear()
 
     # 2. Queue ignores ancestor boundary.py (local & deployed), keeps Depends/after.

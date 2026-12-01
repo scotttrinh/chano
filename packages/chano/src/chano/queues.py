@@ -75,9 +75,10 @@ class QueueConsumer:
     file: Path
     function: str
     """Function path in the build output, e.g. ``_queues/orders``."""
+    app_dir: Path | None = None
 
     def load(self) -> ModuleType:
-        return load_module(self.file)
+        return load_module(self.file, app_dir=self.app_dir)
 
 
 @dataclass(frozen=True)
@@ -117,9 +118,14 @@ class LoadedQueue:
 
 def discover_queues(app_dir: str | Path) -> list[QueueConsumer]:
     """Find all ``queue.py`` consumers under ``app_dir``, sorted deterministically."""
+    resolved_app = Path(app_dir).resolve()
     return [
-        QueueConsumer(file=file, function=f"{QUEUE_FUNCTION_PREFIX}/{suffix}")
-        for suffix, file in discover_app_files(app_dir, QUEUE_FILE, label="queue")
+        QueueConsumer(
+            file=file,
+            function=f"{QUEUE_FUNCTION_PREFIX}/{suffix}",
+            app_dir=resolved_app,
+        )
+        for suffix, file in discover_app_files(resolved_app, QUEUE_FILE, label="queue")
     ]
 
 

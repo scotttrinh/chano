@@ -341,6 +341,36 @@ boundary = Boundary(
 - **`recover`** functions are matched by their second parameter's type annotation, running nearest-to-leaf first then in list order. Returning a `Response` is final; raising continues outward to remaining candidates or Chano's default error mapping.
 - **`wrap`** functions run root-to-leaf (outermost to innermost) on HTTP routes only.
 
+### 4. Colocating Views, Schemas, and Helpers
+
+When every folder along a route's path is a valid Python identifier, Chano loads `route.py`, `boundary.py`, `queue.py`, and `schedule.py` under their real package name (`app.<dotted path>`). You can place views, schemas, and helpers beside your routes and import them with standard relative imports—with no `__init__.py` required (and if you add an `__init__.py`, it runs normally):
+
+```python
+# app/incidents/route.py
+from .views import render_incidents
+
+
+def GET():
+    return render_incidents()
+```
+
+```python
+# app/incidents/detail/route.py
+from ..views import render_incident_row
+```
+
+- **Shared module identity**: Sibling and child routes importing the same colocated module share one module object, and importing `app.incidents.views` in a test or script returns that same object—so monkeypatching it affects the running app.
+- **Tree-shaking**: `chano build` statically traces relative imports into colocated modules and vendors their third-party dependencies only for functions that import them.
+
+#### Tooling Settings for Colocated Modules
+
+| Tool | Configuration |
+|------|---------------|
+| **ty**, **pyright** | None required. |
+| **mypy** | Set `explicit_package_bases = true` (namespace packages are enabled by default). |
+| **pytest** | For tests colocated under `app/`, pass `--import-mode=importlib` and set `consider_namespace_packages = true`. Tests outside `app/` that import `app.…` need the project root on `pythonpath`. |
+| **ruff** | Clean by default. If you enable `INP` rules, ignore `INP001` for `app/` or add `__init__.py` files—both work. |
+
 ---
 
 ## 7. Responses, Streaming, and Background Work
