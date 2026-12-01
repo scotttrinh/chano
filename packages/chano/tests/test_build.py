@@ -1887,3 +1887,98 @@ def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
     assert bundle_client("GET", "/items/new").json() == {"item": "new"}
     assert bundle_client("GET", "/items/42").json() == {"item": "42"}
     assert bundle_client("GET", "/good").status_code == 404
+
+
+# @lat: [[tests#Build-resolved entrypoints#Plan build avoids redundant discovery]]
+def test_plan_build_avoids_redundant_discovery_and_boundary_validation(
+    tmp_path: Path, isolated_project_imports: None, monkeypatch: pytest.MonkeyPatch
+):
+    import chano._primitives as primitives_module
+    import chano.build as build_module
+    import chano.queues as queues_module
+    import chano.routing as routing_module
+    import chano.schedules as schedules_module
+
+    project = tmp_path / "single-pass"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "single-pass"\nversion = "0"\n',
+            "app/boundary.py": "from chano import Boundary\nboundary = Boundary()\n",
+            "app/items/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary()\n"
+            ),
+            "app/items/route.py": 'def GET():\n    return {"items": []}\n',
+            "app/jobs/queue.py": (
+                'topic = "events"\ndef CONSUME(payload: dict):\n    return payload\n'
+            ),
+            "app/cleanup/schedule.py": (
+                'schedule = "0 * * * *"\ndef RUN():\n    return {"ok": True}\n'
+            ),
+        },
+    )
+
+    counts = {
+        "discover_routes": 0,
+        "load_all_queues": 0,
+        "load_all_schedules": 0,
+        "boundary_reads": 0,
+    }
+
+    orig_discover_routes = routing_module.discover_routes
+    orig_load_all_queues = queues_module.load_all_queues
+    orig_load_all_schedules = schedules_module.load_all_schedules
+    orig_read_boundary_segment = primitives_module.read_boundary_segment
+
+    def spy_discover_routes(*args: Any, **kwargs: Any) -> Any:
+        counts["discover_routes"] += 1
+        return orig_discover_routes(*args, **kwargs)
+
+    def spy_load_all_queues(*args: Any, **kwargs: Any) -> Any:
+        counts["load_all_queues"] += 1
+        return orig_load_all_queues(*args, **kwargs)
+
+    def spy_load_all_schedules(*args: Any, **kwargs: Any) -> Any:
+        counts["load_all_schedules"] += 1
+        return orig_load_all_schedules(*args, **kwargs)
+
+    def spy_read_boundary_segment(
+        app_dir: Path, directory: Path, cache: Any = None, **kwargs: Any
+    ) -> str | None:
+        if cache is None or directory not in cache:
+            counts["boundary_reads"] += 1
+        return orig_read_boundary_segment(app_dir, directory, cache, **kwargs)
+
+    monkeypatch.setattr(build_module, "discover_routes", spy_discover_routes)
+    monkeypatch.setattr(routing_module, "discover_routes", spy_discover_routes)
+    monkeypatch.setattr(build_module, "load_all_queues", spy_load_all_queues)
+    monkeypatch.setattr(routing_module, "load_all_queues", spy_load_all_queues)
+    monkeypatch.setattr(build_module, "load_all_schedules", spy_load_all_schedules)
+    monkeypatch.setattr(routing_module, "load_all_schedules", spy_load_all_schedules)
+    monkeypatch.setattr(
+        primitives_module, "read_boundary_segment", spy_read_boundary_segment
+    )
+    monkeypatch.setattr(
+        routing_module, "read_boundary_segment", spy_read_boundary_segment
+    )
+
+    plan = plan_build(project, platform=None)
+    assert [spec.name for spec in plan.functions] == [
+        "items",
+        "_queues/jobs",
+        "_schedules/cleanup",
+    ]
+    assert counts["discover_routes"] == 1
+    assert counts["load_all_queues"] == 1
+    assert counts["load_all_schedules"] == 1
+    # Only the visited directories (app/, app/items/, app/jobs/, app/cleanup/)
+    # are checked once each — never re-validated across routes/queues/schedules.
+    assert counts["boundary_reads"] <= 4
+
+    # A subsequent plan_build on the same project sees filesystem changes
+    # (proving the cache is per-build, not process-global).
+    new_route = project / "app" / "health" / "route.py"
+    new_route.parent.mkdir(parents=True, exist_ok=True)
+    new_route.write_text('def GET():\n    return {"ok": True}\n')
+    plan2 = plan_build(project, platform=None)
+    assert "health" in {spec.name for spec in plan2.functions}

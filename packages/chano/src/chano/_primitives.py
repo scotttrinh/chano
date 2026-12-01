@@ -5,11 +5,12 @@ import importlib
 import importlib.machinery
 import importlib.util
 import keyword
+import os
 import re
 import sys
 import unicodedata
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, Literal
@@ -120,25 +121,156 @@ def is_ignored_app_path(rel_parent_parts: tuple[str, ...]) -> bool:
     )
 
 
-def check_module_dir_collisions(app_dir: Path, file: Path) -> None:
-    """Reject a discovered path when any ancestor directory ``x/`` has a
-    sibling ``x.py``, or when ``file`` is shadowed by a sibling regular package."""
+@dataclass
+class AppDiscoveryCache:
+    """Per-operation cache of directory listings, discovered files, and
+    validated boundaries for one resolved ``app_dir``.
+
+    Created fresh per discovery, ``create_app``, or ``plan_build`` call —
+    never shared globally across calls.
+    """
+
+    app_dir: Path
+    dir_entries: dict[Path, tuple[tuple[str, bool, bool], ...]] = field(
+        default_factory=dict
+    )
+    boundary_segments: dict[Path, str | None] = field(default_factory=dict)
+    files_by_name: dict[str, tuple[Path, ...]] = field(default_factory=dict)
+    boundaries_validated: bool = False
+    scanned_tree: bool = False
+
+    def scan_tree(self) -> None:
+        if self.scanned_tree:
+            return
+        by_name: dict[str, list[Path]] = {}
+        stack: list[Path] = [self.app_dir]
+        while stack:
+            current = stack.pop()
+            entries: list[tuple[str, bool, bool]] = []
+            subdirs: list[Path] = []
+            try:
+                with os.scandir(current) as it:
+                    raw_entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                raw_entries = []
+            for entry in raw_entries:
+                name = entry.name
+                if name.startswith(".") or name == "__pycache__":
+                    continue
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=True)
+                    is_file = False if is_dir else entry.is_file(follow_symlinks=True)
+                except OSError:
+                    continue
+                entries.append((name, is_dir, is_file))
+                if is_dir:
+                    try:
+                        recurse = not entry.is_symlink()
+                    except OSError:
+                        recurse = False
+                    if recurse:
+                        subdirs.append(current / name)
+                elif is_file and name.endswith(".py"):
+                    by_name.setdefault(name, []).append(current / name)
+            self.dir_entries[current] = tuple(entries)
+            stack.extend(reversed(subdirs))
+        for name, paths in by_name.items():
+            paths.sort()
+            self.files_by_name[name] = tuple(paths)
+        self.scanned_tree = True
+
+    def find_files(self, filename: str) -> tuple[Path, ...]:
+        self.scan_tree()
+        if filename.endswith(".py"):
+            return self.files_by_name.get(filename, ())
+        return tuple(sorted(self.app_dir.rglob(filename)))
+
+    def list_dir(self, directory: Path) -> tuple[tuple[str, bool, bool], ...]:
+        cached = self.dir_entries.get(directory)
+        if cached is not None:
+            return cached
+        entries: list[tuple[str, bool, bool]] = []
+        try:
+            with os.scandir(directory) as it:
+                raw_entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            raw_entries = []
+        for entry in raw_entries:
+            name = entry.name
+            if name.startswith(".") or name == "__pycache__":
+                continue
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+                is_file = False if is_dir else entry.is_file(follow_symlinks=True)
+            except OSError:
+                continue
+            entries.append((name, is_dir, is_file))
+        result = tuple(entries)
+        self.dir_entries[directory] = result
+        return result
+
+
+def _list_dir_entries(
+    directory: Path,
+    cache: AppDiscoveryCache | None = None,
+) -> tuple[tuple[str, bool, bool], ...]:
+    if cache is not None:
+        return cache.list_dir(directory)
+    return AppDiscoveryCache(directory).list_dir(directory)
+
+
+def check_module_dir_collisions(
+    app_dir: Path,
+    file: Path,
+    *,
+    cache: AppDiscoveryCache | None = None,
+) -> None:
+    """Reject a discovered path when any ancestor directory ``x/`` has an
+    exact or NFKC-equivalent sibling directory or ``.py`` module, or when
+    ``file`` collides with an exact or NFKC-equivalent sibling regular package
+    or ``.py`` module."""
     rel = file.relative_to(app_dir)
     current = app_dir
     for part in rel.parent.parts:
-        current = current / part
-        sibling_py = current.with_suffix(".py")
-        if sibling_py.is_file():
+        parent = current
+        current = parent / part
+        norm_part = unicodedata.normalize("NFKC", part)
+        for name, is_dir, is_file in _list_dir_entries(parent, cache):
+            if is_dir:
+                if name != part and unicodedata.normalize("NFKC", name) == norm_part:
+                    raise ValueError(
+                        f"NFKC-colliding sibling directories: both {current} and "
+                        f"{parent / name} normalize to Python module name "
+                        f"{norm_part!r} on discovered path {file}"
+                    )
+            elif is_file and name.endswith(".py"):
+                stem = name[:-3]
+                if unicodedata.normalize("NFKC", stem) == norm_part:
+                    raise ValueError(
+                        f"module/directory collision: both {parent / name} and "
+                        f"{current} exist on discovered path {file}"
+                    )
+
+    file_norm_stem = unicodedata.normalize("NFKC", file.stem)
+    for name, is_dir, is_file in _list_dir_entries(file.parent, cache):
+        if is_dir and unicodedata.normalize("NFKC", name) == file_norm_stem:
+            sibling_dir = file.parent / name
+            if (sibling_dir / "__init__.py").is_file():
+                raise ValueError(
+                    f"module/directory collision: both {file} and {sibling_dir} "
+                    f"exist on discovered path {file}"
+                )
+        elif (
+            is_file
+            and name.endswith(".py")
+            and name != file.name
+            and unicodedata.normalize("NFKC", name[:-3]) == file_norm_stem
+        ):
             raise ValueError(
-                f"module/directory collision: both {sibling_py} and {current} "
-                f"exist on discovered path {file}"
+                f"NFKC-colliding sibling modules: both {file} and "
+                f"{file.parent / name} normalize to Python module name "
+                f"{file_norm_stem!r}"
             )
-    sibling_pkg_init = file.with_suffix("") / "__init__.py"
-    if sibling_pkg_init.is_file():
-        raise ValueError(
-            f"module/directory collision: both {file} and {file.with_suffix('')} "
-            f"exist on discovered path {file}"
-        )
 
 
 def classify_directory_name(
@@ -249,9 +381,13 @@ def read_boundary_segment(
     app_dir: Path,
     directory: Path,
     cache: dict[Path, str | None] | None = None,
+    *,
+    discovery_cache: AppDiscoveryCache | None = None,
 ) -> str | None:
     """Import ``directory / 'boundary.py'`` (if present) and return its
     declared ``Boundary.segment``."""
+    if cache is None and discovery_cache is not None:
+        cache = discovery_cache.boundary_segments
     if cache is not None and directory in cache:
         return cache[directory]
     boundary_file = directory / _BOUNDARY_FILE
@@ -259,7 +395,7 @@ def read_boundary_segment(
         if cache is not None:
             cache[directory] = None
         return None
-    check_module_dir_collisions(app_dir, boundary_file)
+    check_module_dir_collisions(app_dir, boundary_file, cache=discovery_cache)
     module = load_module(boundary_file, app_dir=app_dir)
     from chano.app import Boundary
 
@@ -320,22 +456,33 @@ def validate_root_boundary_segment(
 def validate_boundary_files(
     app_dir: Path,
     boundary_cache: dict[Path, str | None],
+    *,
+    discovery_cache: AppDiscoveryCache | None = None,
 ) -> None:
     """Validate every ``boundary.py`` under ``app_dir`` (ignoring ``.``-prefixed
     directories and ``__pycache__``): directory names, module/directory
     collisions, and ``Boundary(segment=...)`` grammar and agreement."""
-    for boundary_file in sorted(app_dir.rglob(_BOUNDARY_FILE)):
+    if discovery_cache is not None and discovery_cache.boundaries_validated:
+        return
+    boundary_files = (
+        discovery_cache.find_files(_BOUNDARY_FILE)
+        if discovery_cache is not None
+        else tuple(sorted(app_dir.rglob(_BOUNDARY_FILE)))
+    )
+    for boundary_file in boundary_files:
         parts = boundary_file.parent.relative_to(app_dir).parts
         if is_ignored_app_path(parts):
             continue
-        check_module_dir_collisions(app_dir, boundary_file)
+        check_module_dir_collisions(app_dir, boundary_file, cache=discovery_cache)
         current = app_dir
         for part in parts:
             current = current / part
             classify_directory_name(part, context=current)
         validate_root_boundary_segment(
             app_dir,
-            boundary_segment=read_boundary_segment(app_dir, app_dir, boundary_cache),
+            boundary_segment=read_boundary_segment(
+                app_dir, app_dir, boundary_cache, discovery_cache=discovery_cache
+            ),
         )
         current = app_dir
         for part in parts:
@@ -344,9 +491,11 @@ def validate_boundary_files(
                 app_dir,
                 current,
                 boundary_segment=read_boundary_segment(
-                    app_dir, current, boundary_cache
+                    app_dir, current, boundary_cache, discovery_cache=discovery_cache
                 ),
             )
+    if discovery_cache is not None:
+        discovery_cache.boundaries_validated = True
 
 
 def ensure_project_root_on_path(app_dir: Path) -> None:
@@ -397,7 +546,7 @@ def _load_flat_module(path: Path) -> ModuleType:
     return module
 
 
-def _root_matches_app_dir(module: ModuleType | None, app_dir: Path) -> bool:
+def _package_matches_dir(module: ModuleType | None, directory: Path) -> bool:
     if module is None:
         return False
     raw_path = getattr(module, "__path__", None)
@@ -407,7 +556,29 @@ def _root_matches_app_dir(module: ModuleType | None, app_dir: Path) -> bool:
         entries = list(raw_path)
     except TypeError:
         return False
-    return len(entries) == 1 and Path(entries[0]).resolve() == app_dir
+    return len(entries) == 1 and Path(entries[0]).resolve() == directory.resolve()
+
+
+def _module_matches_file(module: ModuleType | None, file: Path) -> bool:
+    if module is None:
+        return False
+    raw_file = getattr(module, "__file__", None)
+    if not isinstance(raw_file, str):
+        return False
+    return Path(raw_file).resolve() == file.resolve()
+
+
+def _module_location(module: ModuleType) -> object:
+    raw_file = getattr(module, "__file__", None)
+    if raw_file is not None:
+        return raw_file
+    raw_path = getattr(module, "__path__", None)
+    if raw_path is not None:
+        try:
+            return list(raw_path)
+        except TypeError:
+            pass
+    return module
 
 
 def _evict_package(pkg_name: str) -> None:
@@ -441,7 +612,7 @@ def _register_package_module(pkg_name: str, directory: Path) -> ModuleType:
 
 
 def _ensure_app_package(pkg_name: str, app_dir: Path) -> None:
-    if _root_matches_app_dir(sys.modules.get(pkg_name), app_dir):
+    if _package_matches_dir(sys.modules.get(pkg_name), app_dir):
         return
     _evict_package(pkg_name)
     importlib.invalidate_caches()
@@ -451,19 +622,36 @@ def _ensure_app_package(pkg_name: str, app_dir: Path) -> None:
 def _ensure_subpackage_chain(
     root_pkg: str, app_dir: Path, raw_parent_parts: tuple[str, ...]
 ) -> tuple[str, ...]:
-    """Ensure any non-NFKC intermediate directories are bound in ``sys.modules``
-    under their NFKC-normalized package names so Python ``import`` statements
-    and ``importlib.import_module`` share the same module objects."""
+    """Ensure intermediate packages under ``root_pkg`` match their expected
+    directories and bind any non-NFKC intermediate directories in
+    ``sys.modules`` under their NFKC-normalized package names so Python
+    ``import`` statements and ``importlib.import_module`` share the same
+    module objects."""
     parent_name = root_pkg
     current_dir = app_dir
     norm_parts: list[str] = []
     for raw_part in raw_parent_parts:
+        parent_dir = current_dir
         current_dir = current_dir / raw_part
         norm_part = unicodedata.normalize("NFKC", raw_part)
         sub_name = f"{parent_name}.{norm_part}"
-        if raw_part != norm_part and sub_name not in sys.modules:
+        existing = sys.modules.get(sub_name)
+        if existing is not None:
+            if not _package_matches_dir(existing, current_dir):
+                raise ValueError(
+                    f"module/directory collision for package {sub_name!r}: "
+                    f"already loaded from {_module_location(existing)!r}, "
+                    f"cannot also load from {current_dir}"
+                )
+        elif raw_part != norm_part:
             importlib.invalidate_caches()
             parent_mod = importlib.import_module(parent_name)
+            if not _package_matches_dir(parent_mod, parent_dir):
+                raise ValueError(
+                    f"module/directory collision for package {parent_name!r}: "
+                    f"loaded from {_module_location(parent_mod)!r}, "
+                    f"expected {parent_dir}"
+                )
             sub_mod = _register_package_module(sub_name, current_dir)
             setattr(parent_mod, norm_part, sub_mod)
         parent_name = sub_name
@@ -506,17 +694,36 @@ def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
     )
     norm_stem = unicodedata.normalize("NFKC", rel.stem)
     full_name = ".".join((pkg_name, *norm_parent_parts, norm_stem))
-    if full_name in sys.modules:
-        return sys.modules[full_name]
+    existing = sys.modules.get(full_name)
+    if existing is not None:
+        if not _module_matches_file(existing, resolved):
+            raise ValueError(
+                f"module collision for {full_name!r}: already loaded from "
+                f"{_module_location(existing)!r}, cannot also load {resolved}"
+            )
+        return existing
     importlib.invalidate_caches()
     if rel.stem == norm_stem:
         try:
-            return importlib.import_module(full_name)
+            module = importlib.import_module(full_name)
         except BaseException:
             sys.modules.pop(full_name, None)
             raise
+        if not _module_matches_file(module, resolved):
+            sys.modules.pop(full_name, None)
+            raise ValueError(
+                f"module collision for {full_name!r}: imported "
+                f"{_module_location(module)!r}, expected {resolved}"
+            )
+        return module
     parent_name = ".".join((pkg_name, *norm_parent_parts))
     parent_mod = importlib.import_module(parent_name)
+    if not _package_matches_dir(parent_mod, resolved.parent):
+        raise ValueError(
+            f"module/directory collision for package {parent_name!r}: "
+            f"loaded from {_module_location(parent_mod)!r}, "
+            f"expected {resolved.parent}"
+        )
     spec = importlib.util.spec_from_file_location(full_name, resolved)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
@@ -535,6 +742,7 @@ def discover_app_files(
     filename: str,
     *,
     label: str,
+    _cache: AppDiscoveryCache | None = None,
 ) -> list[tuple[str, Path]]:
     app_path = Path(app_dir).resolve()
     if not app_path.is_dir():
@@ -542,15 +750,16 @@ def discover_app_files(
     validate_app_dir_name(app_path)
     ensure_project_root_on_path(app_path)
 
-    boundary_cache: dict[Path, str | None] = {}
-    validate_boundary_files(app_path, boundary_cache)
+    cache = _cache if _cache is not None else AppDiscoveryCache(app_path)
+    boundary_cache = cache.boundary_segments
+    validate_boundary_files(app_path, boundary_cache, discovery_cache=cache)
     root_checked = False
     discovered: list[tuple[str, Path]] = []
-    for file in sorted(app_path.rglob(filename)):
+    for file in cache.find_files(filename):
         parts = file.parent.relative_to(app_path).parts
         if is_ignored_app_path(parts):
             continue
-        check_module_dir_collisions(app_path, file)
+        check_module_dir_collisions(app_path, file, cache=cache)
         current = app_path
         for part in parts:
             current = current / part
@@ -559,7 +768,7 @@ def discover_app_files(
             validate_root_boundary_segment(
                 app_path,
                 boundary_segment=read_boundary_segment(
-                    app_path, app_path, boundary_cache
+                    app_path, app_path, boundary_cache, discovery_cache=cache
                 ),
             )
             root_checked = True
@@ -571,7 +780,7 @@ def discover_app_files(
                 app_path,
                 current,
                 boundary_segment=read_boundary_segment(
-                    app_path, current, boundary_cache
+                    app_path, current, boundary_cache, discovery_cache=cache
                 ),
             )
             if spec.kind == "group":

@@ -607,3 +607,135 @@ def test_literal_directory_warning_follows_method_aliases(
     )
     with pytest.warns(UserWarning, match="incident_id_"):
         discover_routes(ann_proj / "app")
+
+
+# @lat: [[tests#Directory conventions#NFKC-colliding sibling names rejected]]
+def test_nfkc_colliding_sibling_names_rejected(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano._primitives import load_module
+
+    # NFKC-equivalent sibling directories (ASCII K vs fullwidth Ｋ) collide on
+    # Python module name `app.K.route` and must fail at discovery rather than
+    # silently serving the first handler for both URLs.
+    dir_proj = tmp_path / "nfkc_dirs"
+    write_project(
+        dir_proj,
+        {
+            "app/K/route.py": 'def GET():\n    return {"dir": "ascii"}\n',
+            "app/\uff2b/route.py": 'def GET():\n    return {"dir": "fullwidth"}\n',
+        },
+    )
+    with pytest.raises(ValueError, match="NFKC"):
+        discover_routes(dir_proj / "app")
+    with pytest.raises(ValueError, match="NFKC"):
+        create_app(dir_proj / "app")
+
+    # Direct load_module calls (bypassing discovery) must also refuse to reuse
+    # a subpackage or module loaded from a different NFKC-colliding directory.
+    first = load_module(dir_proj / "app" / "K" / "route.py", app_dir=dir_proj / "app")
+    assert first.GET() == {"dir": "ascii"}
+    with pytest.raises(ValueError, match="collision"):
+        load_module(
+            dir_proj / "app" / "\uff2b" / "route.py",
+            app_dir=dir_proj / "app",
+        )
+
+    # Reverse order: loading fullwidth first, then ASCII second.
+    rev_proj = tmp_path / "nfkc_dirs_rev"
+    write_project(
+        rev_proj,
+        {
+            "app/K/route.py": 'def GET():\n    return {"dir": "ascii"}\n',
+            "app/\uff2b/route.py": 'def GET():\n    return {"dir": "fullwidth"}\n',
+        },
+    )
+    first_rev = load_module(
+        rev_proj / "app" / "\uff2b" / "route.py",
+        app_dir=rev_proj / "app",
+    )
+    assert first_rev.GET() == {"dir": "fullwidth"}
+    with pytest.raises(ValueError, match="collision"):
+        load_module(rev_proj / "app" / "K" / "route.py", app_dir=rev_proj / "app")
+
+    # Direct load_module calls on NFKC-colliding sibling files in the same dir.
+    file_proj = tmp_path / "nfkc_files"
+    write_project(
+        file_proj,
+        {
+            "app/K.py": 'VAL = "ascii"\n',
+            "app/\uff2b.py": 'VAL = "fullwidth"\n',
+        },
+    )
+    loaded_k = load_module(file_proj / "app" / "K.py", app_dir=file_proj / "app")
+    assert loaded_k.VAL == "ascii"
+    with pytest.raises(ValueError, match="collision"):
+        load_module(file_proj / "app" / "\uff2b.py", app_dir=file_proj / "app")
+
+    # NFKC-equivalent module/directory collisions: K.py beside Ｋ/, and Ｋ.py beside K/.
+    mod_dir_proj = tmp_path / "nfkc_mod_dir"
+    write_project(
+        mod_dir_proj,
+        {
+            "app/K.py": "X = 1\n",
+            "app/\uff2b/route.py": 'def GET():\n    return {"dir": "fullwidth"}\n',
+        },
+    )
+    with pytest.raises(ValueError, match="module/directory collision"):
+        discover_routes(mod_dir_proj / "app")
+
+    dir_mod_proj = tmp_path / "nfkc_dir_mod"
+    write_project(
+        dir_mod_proj,
+        {
+            "app/\uff2b.py": "X = 1\n",
+            "app/K/route.py": 'def GET():\n    return {"dir": "ascii"}\n',
+        },
+    )
+    with pytest.raises(ValueError, match="module/directory collision"):
+        discover_routes(dir_mod_proj / "app")
+
+    # NFKC-equivalent sibling directories also fail queue/schedule discovery.
+    prim_proj = tmp_path / "nfkc_primitives"
+    write_project(
+        prim_proj,
+        {
+            "app/K/queue.py": (
+                'topic = "a"\ndef CONSUME(payload: dict):\n    return payload\n'
+            ),
+            "app/\uff2b/queue.py": (
+                'topic = "b"\ndef CONSUME(payload: dict):\n    return payload\n'
+            ),
+        },
+    )
+    with pytest.raises(ValueError, match="NFKC"):
+        discover_queues(prim_proj / "app")
+
+
+# @lat: [[tests#Directory conventions#Routes load before queues and schedules]]
+def test_create_app_loads_routes_before_queues_and_schedules(
+    tmp_path: Path, isolated_project_imports: None
+):
+    write_project(
+        tmp_path,
+        {
+            "app/\uff2b/route.py": ('def GET():\n    return {"from": "fullwidth"}\n'),
+            "app/queue.py": (
+                "from app.\uff2b.route import GET\n\n"
+                'topic = "events"\n'
+                "def CONSUME(payload: dict):\n"
+                '    return {"route": GET(), "payload": payload}\n'
+            ),
+            "app/schedule.py": (
+                "from app.\uff2b.route import GET\n\n"
+                'schedule = "0 * * * *"\n'
+                "def RUN():\n"
+                '    return {"route": GET()}\n'
+            ),
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    assert make_client(app)("GET", "/\uff2b").json() == {"from": "fullwidth"}
+    assert len(app.queues) == 1
+    assert len(app.schedules) == 1

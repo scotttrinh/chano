@@ -22,6 +22,7 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from chano._primitives import (
+    AppDiscoveryCache,
     discover_app_files,
     ensure_project_root_on_path,
     load_module,
@@ -217,7 +218,9 @@ def validate_schedule_name(name: object, file: Path) -> str:
     return name
 
 
-def discover_schedules(app_dir: str | Path) -> list[ScheduleJob]:
+def discover_schedules(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[ScheduleJob]:
     """Find all ``schedule.py`` jobs under ``app_dir``, sorted deterministically."""
     resolved_app = Path(app_dir).resolve()
     return [
@@ -228,7 +231,7 @@ def discover_schedules(app_dir: str | Path) -> list[ScheduleJob]:
             app_dir=resolved_app,
         )
         for name, file in discover_app_files(
-            resolved_app, SCHEDULE_FILE, label="schedule"
+            resolved_app, SCHEDULE_FILE, label="schedule", _cache=_cache
         )
     ]
 
@@ -265,13 +268,15 @@ def load_schedule(job: ScheduleJob) -> LoadedSchedule:
     )
 
 
-def load_all_schedules(app_dir: str | Path) -> list[LoadedSchedule]:
+def load_all_schedules(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[LoadedSchedule]:
     """Discover and load every ``schedule.py`` job under ``app_dir``, rejecting
     duplicate paths or colliding schedule names."""
     loaded: list[LoadedSchedule] = []
     seen_paths: dict[str, Path] = {}
     seen_names: dict[str, Path] = {}
-    for job in discover_schedules(app_dir):
+    for job in discover_schedules(app_dir, _cache=_cache):
         if job.name in seen_paths:
             raise ValueError(
                 f"duplicate schedule {job.name!r}: {seen_paths[job.name]} and "

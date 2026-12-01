@@ -36,6 +36,7 @@ from types import ModuleType
 from typing import Any, TypedDict
 
 from chano._primitives import (
+    AppDiscoveryCache,
     SegmentSpec,
     check_module_dir_collisions,
     classify_directory_name,
@@ -50,10 +51,16 @@ from chano._primitives import (
     validate_root_boundary_segment,
 )
 from chano.app import AfterBackend, Boundary, Chano
-from chano.config import normalize_base_path, project_base_path, project_config
+from chano.config import (
+    ChanoConfig,
+    normalize_base_path,
+    project_base_path,
+    project_config,
+)
 from chano.layouts import check_boundary_error_views, check_route_layouts
 from chano.params import BodyDecoder
 from chano.queues import (
+    LoadedQueue,
     QueueNotFoundError,
     dispatch_loaded_queues,
     invoke_resolved_queues,
@@ -69,6 +76,7 @@ from chano.responses import (
     _load_manifest_file,
 )
 from chano.schedules import (
+    LoadedSchedule,
     ScheduleNotFoundError,
     invoke_loaded_schedule,
     load_all_schedules,
@@ -218,6 +226,7 @@ def _route(
     base_path: str = "",
     *,
     boundary_cache: dict[Path, str | None] | None = None,
+    discovery_cache: AppDiscoveryCache | None = None,
 ) -> tuple[Route, tuple[SegmentSpec, ...], list[tuple[Path, str]]]:
     """``base_path`` must already be normalized."""
     url: list[str] = []
@@ -232,13 +241,17 @@ def _route(
 
     validate_root_boundary_segment(
         app_dir,
-        boundary_segment=read_boundary_segment(app_dir, app_dir, boundary_cache),
+        boundary_segment=read_boundary_segment(
+            app_dir, app_dir, boundary_cache, discovery_cache=discovery_cache
+        ),
     )
 
     resolved_specs: list[SegmentSpec] = []
     unmarked_literals: list[tuple[Path, str]] = []
     for segment_dir in segments[1:]:
-        boundary_seg = read_boundary_segment(app_dir, segment_dir, boundary_cache)
+        boundary_seg = read_boundary_segment(
+            app_dir, segment_dir, boundary_cache, discovery_cache=discovery_cache
+        )
         spec = resolve_directory_segment(
             app_dir, segment_dir, boundary_segment=boundary_seg
         )
@@ -271,7 +284,12 @@ def _route(
     return route, tuple(resolved_specs), unmarked_literals
 
 
-def discover_routes(app_dir: str | Path, base_path: str = "") -> list[Route]:
+def discover_routes(
+    app_dir: str | Path,
+    base_path: str = "",
+    *,
+    _cache: AppDiscoveryCache | None = None,
+) -> list[Route]:
     """Find all routes, most specific first, with URLs and function paths
     under ``base_path``.
 
@@ -287,17 +305,22 @@ def discover_routes(app_dir: str | Path, base_path: str = "") -> list[Route]:
     # Let route modules import sibling packages from the project root.
     ensure_project_root_on_path(app_dir)
 
-    boundary_cache: dict[Path, str | None] = {}
-    validate_boundary_files(app_dir, boundary_cache)
+    cache = _cache if _cache is not None else AppDiscoveryCache(app_dir)
+    boundary_cache = cache.boundary_segments
+    validate_boundary_files(app_dir, boundary_cache, discovery_cache=cache)
     routes: list[Route] = []
     seen_urls: dict[tuple[tuple[str, str], ...], Route] = {}
-    for file in sorted(app_dir.rglob(ROUTE_FILE)):
+    for file in cache.find_files(ROUTE_FILE):
         parts = file.parent.relative_to(app_dir).parts
         if is_ignored_app_path(parts):
             continue
-        check_module_dir_collisions(app_dir, file)
+        check_module_dir_collisions(app_dir, file, cache=cache)
         route, specs, unmarked_literals = _route(
-            app_dir, file, base_path, boundary_cache=boundary_cache
+            app_dir,
+            file,
+            base_path,
+            boundary_cache=boundary_cache,
+            discovery_cache=cache,
         )
         canonical = tuple(
             (spec.kind, spec.url_segment or "" if spec.kind == "literal" else "")
@@ -343,42 +366,6 @@ class ResolvedRoute(TypedDict):
     boundaries: Sequence[str]
 
 
-def _pattern_and_rank(
-    url_path: str, base_path: str = ""
-) -> tuple[str | None, tuple[int, ...]]:
-    """Recompute ``Route.pattern`` and ``Route.rank`` from a resolved
-    ``url_path`` and normalized ``base_path``."""
-    if not url_path.startswith("/"):
-        raise ValueError(f"resolved route url_path must start with '/': {url_path!r}")
-    if base_path:
-        if url_path == base_path:
-            rel_path = ""
-        elif url_path.startswith(f"{base_path}/"):
-            rel_path = url_path[len(base_path) + 1 :]
-        else:
-            raise ValueError(
-                f"resolved route url_path {url_path!r} does not match "
-                f"base_path {base_path!r}"
-            )
-    else:
-        rel_path = url_path.lstrip("/")
-    parts = rel_path.split("/") if rel_path else []
-    regex: list[str] = []
-    rank: list[int] = []
-    for part in parts:
-        if part.startswith("{") and part.endswith(":path}"):
-            regex.append("(.+)")
-            rank.append(2)
-        elif part.startswith("{") and part.endswith("}"):
-            regex.append("([^/]+)")
-            rank.append(1)
-        else:
-            regex.append(re.escape(part))
-            rank.append(0)
-    pattern = f"^{re.escape(base_path)}/{'/'.join(regex)}$" if any(rank) else None
-    return pattern, tuple(rank)
-
-
 def route_to_resolved(route: Route) -> ResolvedRoute:
     """Serialize a discovered ``Route`` into a build-resolved entry with
     app-relative POSIX paths."""
@@ -394,26 +381,24 @@ def route_to_resolved(route: Route) -> ResolvedRoute:
     }
 
 
-def _rebuild_resolved_route(
+def _resolve_route_entry(
     app_dir: Path, entry: ResolvedRoute, base_path: str
-) -> tuple[Route, tuple[Path, ...]]:
-    route_file, pure_file = resolve_app_relpath(app_dir, entry["file"])
-    segments = [app_dir]
-    for part in pure_file.parent.parts:
-        segments.append(segments[-1] / part)
-    pattern, rank = _pattern_and_rank(entry["url_path"], base_path)
+) -> tuple[str, Path, tuple[Path, ...]]:
+    """Validate and resolve a ``ResolvedRoute`` entry into ``(url_path, file,
+    boundary_files)`` without recompiling regex patterns or ranks."""
+    url_path = entry["url_path"]
+    if not url_path.startswith("/"):
+        raise ValueError(f"resolved route url_path must start with '/': {url_path!r}")
+    if base_path and url_path != base_path and not url_path.startswith(f"{base_path}/"):
+        raise ValueError(
+            f"resolved route url_path {url_path!r} does not match "
+            f"base_path {base_path!r}"
+        )
+    route_file, _ = resolve_app_relpath(app_dir, entry["file"])
     boundary_files = tuple(
         resolve_app_relpath(app_dir, boundary)[0] for boundary in entry["boundaries"]
     )
-    route = Route(
-        url_path=entry["url_path"],
-        file=route_file,
-        function=entry["function"],
-        pattern=pattern,
-        rank=rank,
-        segments=tuple(segments),
-    )
-    return route, boundary_files
+    return url_path, route_file, boundary_files
 
 
 def load_segment_boundaries(modules: Sequence[ModuleType]) -> tuple[Boundary, ...]:
@@ -439,40 +424,36 @@ def _is_cached_module(module: ModuleType) -> bool:
 
 def _add_route(
     app: Chano,
-    route: Route,
     *,
+    url_path: str,
+    app_dir: Path,
+    file: Path,
+    boundary_files: Sequence[Path],
     production: bool = False,
-    boundary_files: Sequence[Path] | None = None,
 ) -> None:
-    if boundary_files is None:
-        boundary_modules = route.load_segments(BOUNDARY_FILE)
-    else:
-        app_dir = route.segments[0]
-        boundary_modules = [
-            load_module(path, app_dir=app_dir) for path in boundary_files
-        ]
+    boundary_modules = [load_module(path, app_dir=app_dir) for path in boundary_files]
     boundaries = load_segment_boundaries(boundary_modules)
     check_boundary_error_views(
         boundaries=boundaries,
-        route_path=route.url_path,
-        route_file=route.file,
+        route_path=url_path,
+        route_file=file,
     )
-    module = route.load()
+    module = load_module(file, app_dir=app_dir)
     cached_route = _is_cached_module(module)
     for method in HTTP_METHODS:
         handler = getattr(module, method, None)
         if callable(handler):
-            check_route_representations(handler, route_file=route.file, method=method)
+            check_route_representations(handler, route_file=file, method=method)
             check_route_layouts(
                 handler,
                 boundaries=boundaries,
-                route_path=route.url_path,
-                route_file=route.file,
+                route_path=url_path,
+                route_file=file,
                 method=method,
             )
             is_cached = cached_route and method in ("GET", "HEAD")
             app.add_route(
-                route.url_path,
+                url_path,
                 handler,
                 methods=[method],
                 boundaries=boundaries,
@@ -489,8 +470,8 @@ def _normalize_dev_trigger_result(result: Any) -> Any:
     return result
 
 
-def _wire_dev_queues(app: Chano, app_dir: str | Path) -> None:
-    queues = tuple(load_all_queues(app_dir))
+def _wire_dev_queues(app: Chano, loaded_queues: Sequence[LoadedQueue]) -> None:
+    queues = tuple(loaded_queues)
     app.queues = queues
 
     async def _dispatch_queue(
@@ -533,8 +514,8 @@ def _wire_dev_queues(app: Chano, app_dir: str | Path) -> None:
     )
 
 
-def _wire_dev_schedules(app: Chano, app_dir: str | Path) -> None:
-    schedules = tuple(load_all_schedules(app_dir))
+def _wire_dev_schedules(app: Chano, loaded_schedules: Sequence[LoadedSchedule]) -> None:
+    schedules = tuple(loaded_schedules)
     app.schedules = schedules
 
     async def _run_schedule(
@@ -569,6 +550,60 @@ def _wire_dev_schedules(app: Chano, app_dir: str | Path) -> None:
     )
 
 
+def _assemble_app(
+    app_dir: str | Path,
+    *,
+    config: ChanoConfig,
+    routes: Sequence[Route],
+    queues: Sequence[LoadedQueue] | None = None,
+    schedules: Sequence[LoadedSchedule] | None = None,
+    discovery_cache: AppDiscoveryCache | None = None,
+    public_dir: str | Path | None = None,
+    title: str = "Chano",
+    base_path: str | None = None,
+    body_decoders: Sequence[BodyDecoder] = (),
+    cross_origin: CrossOrigin | None = None,
+) -> Chano:
+    if base_path is None:
+        base_path = config.base_path
+    app = Chano(
+        title=title,
+        public_dir=public_dir,
+        base_path=base_path,
+        body_decoders=body_decoders,
+        cross_origin=cross_origin,
+    )
+    for route in routes:
+        _add_route(
+            app,
+            url_path=route.url_path,
+            app_dir=route.segments[0],
+            file=route.file,
+            boundary_files=route.segment_files(BOUNDARY_FILE),
+        )
+
+    loaded_queues = (
+        load_all_queues(app_dir, _cache=discovery_cache) if queues is None else queues
+    )
+    loaded_schedules = (
+        load_all_schedules(app_dir, _cache=discovery_cache)
+        if schedules is None
+        else schedules
+    )
+    _wire_dev_queues(app, loaded_queues)
+    _wire_dev_schedules(app, loaded_schedules)
+
+    app.workflows = config.workflows
+    if config.workflows:
+        mount_workflows(
+            app,
+            config.workflows,
+            project_root=Path(app_dir).resolve().parent,
+        )
+
+    return app
+
+
 def create_app(
     app_dir: str | Path = "app",
     *,
@@ -590,30 +625,22 @@ def create_app(
     invocation without exposing them in OpenAPI.
     """
     config = project_config(app_dir)
-    if base_path is None:
-        base_path = config.base_path
-    app = Chano(
-        title=title,
+    effective_base = (
+        config.base_path if base_path is None else normalize_base_path(base_path)
+    )
+    discovery_cache = AppDiscoveryCache(Path(app_dir).resolve())
+    routes = discover_routes(app_dir, effective_base, _cache=discovery_cache)
+    return _assemble_app(
+        app_dir,
+        config=config,
+        routes=routes,
+        discovery_cache=discovery_cache,
         public_dir=public_dir,
-        base_path=base_path,
+        title=title,
+        base_path=effective_base,
         body_decoders=body_decoders,
         cross_origin=cross_origin,
     )
-    for route in discover_routes(app_dir, app.base_path):
-        _add_route(app, route)
-
-    _wire_dev_queues(app, app_dir)
-    _wire_dev_schedules(app, app_dir)
-
-    app.workflows = config.workflows
-    if config.workflows:
-        mount_workflows(
-            app,
-            config.workflows,
-            project_root=Path(app_dir).resolve().parent,
-        )
-
-    return app
 
 
 def create_resolved_app(
@@ -629,9 +656,8 @@ def create_resolved_app(
     build-resolved route entries without walking ``app_dir``.
 
     Each entry provides ``url_path``, ``function``, ``file``, and
-    ``boundaries`` (all POSIX paths relative to ``app_dir``). ``pattern`` and
-    ``rank`` are recomputed from ``url_path`` and only the listed files are
-    imported.
+    ``boundaries`` (all POSIX paths relative to ``app_dir``), and only the
+    listed files are imported.
     """
     if isinstance(routes, (str, bytes, bytearray)):
         raise TypeError(
@@ -665,10 +691,17 @@ def create_resolved_app(
     )
     with manifest_ctx:
         for entry in entries:
-            route, boundary_files = _rebuild_resolved_route(
+            url_path, route_file, boundary_files = _resolve_route_entry(
                 resolved_app, entry, app.base_path
             )
-            _add_route(app, route, production=True, boundary_files=boundary_files)
+            _add_route(
+                app,
+                url_path=url_path,
+                app_dir=resolved_app,
+                file=route_file,
+                boundary_files=boundary_files,
+                production=True,
+            )
     return app
 
 

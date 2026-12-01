@@ -35,6 +35,7 @@ from typing import Any, cast
 import msgspec
 
 from chano._primitives import (
+    AppDiscoveryCache,
     discover_app_files,
     ensure_project_root_on_path,
     handle_noop_lifespan,
@@ -118,7 +119,9 @@ class LoadedQueue:
     module: ModuleType
 
 
-def discover_queues(app_dir: str | Path) -> list[QueueConsumer]:
+def discover_queues(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[QueueConsumer]:
     """Find all ``queue.py`` consumers under ``app_dir``, sorted deterministically."""
     resolved_app = Path(app_dir).resolve()
     return [
@@ -127,7 +130,9 @@ def discover_queues(app_dir: str | Path) -> list[QueueConsumer]:
             function=f"{QUEUE_FUNCTION_PREFIX}/{suffix}",
             app_dir=resolved_app,
         )
-        for suffix, file in discover_app_files(resolved_app, QUEUE_FILE, label="queue")
+        for suffix, file in discover_app_files(
+            resolved_app, QUEUE_FILE, label="queue", _cache=_cache
+        )
     ]
 
 
@@ -263,12 +268,14 @@ def _topics_overlap(first: str, second: str) -> bool:
     return p1.startswith(p2) or p2.startswith(p1)
 
 
-def load_all_queues(app_dir: str | Path) -> list[LoadedQueue]:
+def load_all_queues(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[LoadedQueue]:
     """Discover and load every ``queue.py`` under ``app_dir``, rejecting
     duplicate or overlapping topic registrations for the same consumer group."""
     loaded: list[LoadedQueue] = []
     by_consumer: dict[str, list[LoadedQueue]] = {}
-    for queue in discover_queues(app_dir):
+    for queue in discover_queues(app_dir, _cache=_cache):
         item = load_queue(queue)
         consumer = item.trigger.consumer
         for existing in by_consumer.get(consumer, ()):

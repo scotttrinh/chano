@@ -40,7 +40,7 @@ from types import ModuleType
 from typing import Any
 
 from chano._importcheck import _check_function_imports
-from chano._primitives import load_module
+from chano._primitives import AppDiscoveryCache, load_module
 from chano._report import (
     FunctionExplanation,
     FunctionReport,
@@ -78,7 +78,7 @@ from chano.routing import (
     BOUNDARY_FILE,
     HTTP_METHODS,
     Route,
-    create_app,
+    _assemble_app,
     discover_routes,
     load_segment_boundaries,
     route_to_resolved,
@@ -1043,9 +1043,8 @@ def plan_build(
         public = None
     asset_manifest = _build_asset_manifest(public)
     with _asset_manifest_scope(dict(asset_manifest)):
-        routes = discover_routes(app_dir, base_path)
-        queues = load_all_queues(app_dir)
-        schedules = load_all_schedules(app_dir)
+        discovery_cache = AppDiscoveryCache(app_dir.resolve())
+        routes = discover_routes(app_dir, base_path, _cache=discovery_cache)
 
         planned_slots: list[FunctionSpec | Path] = []
         bundle_groups: dict[Path, tuple[Bundle, list[Route], list[str]]] = {}
@@ -1104,6 +1103,8 @@ def plan_build(
                     )
                 )
 
+        queues = load_all_queues(app_dir, _cache=discovery_cache)
+        schedules = load_all_schedules(app_dir, _cache=discovery_cache)
         queue_functions = tuple(_plan_queue_function(q, python) for q in queues)
         schedule_functions = tuple(
             _plan_schedule_function(s, python) for s in schedules
@@ -1118,7 +1119,15 @@ def plan_build(
             config.workflows, project_dir, python
         )
 
-        app = create_app(app_dir, title=project_dir.name, base_path=base_path)
+        app = _assemble_app(
+            app_dir,
+            config=config,
+            routes=routes,
+            queues=queues,
+            schedules=schedules,
+            title=project_dir.name,
+            base_path=base_path,
+        )
         prerender_static_files: list[StaticFile] = []
         prerendered_pairs: list[tuple[StaticFile, Route, bool]] = []
         prerender_rewrites: list[dict[str, object]] = []

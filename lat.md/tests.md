@@ -972,7 +972,7 @@ Verify [[packages/chano/src/chano/build.py#_project_ignore]] ignores `public` an
 
 ## Sibling dotted and dynamic format routes
 
-Verify sibling routes `app/status/route.py`, `app/status.json/route.py`, and `app/items/[item_id]/json/route.py` build with ISR configs and are reachable in both [[packages/chano/src/chano/routing.py#create_app]] and [[packages/chano/src/chano/routing.py#create_route_app]].
+Verify sibling routes `app/status/route.py`, `app/status_json/route.py` (with `Boundary(segment="status.json")`), and `app/items/item_id_/json/route.py` build with ISR configs and are reachable in both [[packages/chano/src/chano/routing.py#create_app]] and [[packages/chano/src/chano/routing.py#create_route_app]].
 
 Invokes built functions in a fresh interpreter after deleting the source tree to cover `app/public/` importing a nested `tests/` package alongside nested `node_modules`, a dangling symlink inside nested `subpkg/tests/fixtures/`, `public -> app/images`, and `public -> shared` with an imported `shared` package.
 
@@ -1452,6 +1452,10 @@ Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] rejects empty
 
 Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] loads `_chano_asset_manifest.json` from `Path(app_dir).parent` when `app_dir` is a symlink so `static_url()` returns fingerprinted URLs.
 
+### Plan build avoids redundant discovery
+
+Verify [[packages/chano/src/chano/build.py#plan_build]] shares a per-build [[packages/chano/src/chano/_primitives.py#AppDiscoveryCache]] and reuses discovered routes, queues, and schedules without re-walking `app/` or using a process-global cache.
+
 ## Directory conventions
 
 Verify identifier-only directory classification, `Boundary(segment=...)` grammar and agreement, and discovery error and warning checks.
@@ -1515,3 +1519,11 @@ Verify `boundary.py` files with no routes beneath them still have their director
 ### Literal folder warning follows method aliases
 
 Verify top-level `METHOD = func` and `METHOD: Any = func` aliases in `route.py` still trigger the literal-directory-matching-parameter warning.
+
+### NFKC-colliding sibling names rejected
+
+Verify NFKC-equivalent sibling directories (`K/` vs `Ｋ/`), NFKC-equivalent module/directory pairs (`K.py` vs `Ｋ/`), and direct [[packages/chano/src/chano/_primitives.py#load_module]] reuse of colliding subpackages or files raise `ValueError`.
+
+### Routes load before queues and schedules
+
+Verify [[packages/chano/src/chano/routing.py#create_app]] loads routes before loading `queue.py` and `schedule.py` modules so primitives can import routes under non-NFKC directories like `app.Ｋ.route`.
