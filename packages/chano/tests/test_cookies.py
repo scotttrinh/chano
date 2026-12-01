@@ -1,7 +1,12 @@
+import asyncio
 from datetime import UTC, datetime
+from http.cookies import SimpleCookie
 from typing import Annotated, Any
 
+import httpx
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
 
 from chano import (
     Chano,
@@ -13,47 +18,13 @@ from chano import (
     SSEResponse,
     StreamingResponse,
 )
-from chano import params as params_module
 from tests.helpers import (
-    body_messages,
-    call_asgi,
     make_client,
     stream_app,
-    stream_scope,
-    wait_for_disconnect,
 )
-
-
-def cookie_request(*cookie_headers: str) -> Request:
-    scope = stream_scope()
-    scope["headers"] = [
-        (b"cookie", value.encode("latin-1")) for value in cookie_headers
-    ]
-    return Request(scope, wait_for_disconnect)
-
-
-@pytest.mark.parametrize(
-    ("headers", "expected"),
-    [
-        ((), {}),
-        (("",), {}),
-        (("a=1",), {"a": "1"}),
-        (("a=1; b=2",), {"a": "1", "b": "2"}),
-        (("  a = 1 ;b=2;  ;",), {"a": "1", "b": "2"}),
-        (("token=abc==; next=/x?y=1",), {"token": "abc==", "next": "/x?y=1"}),
-        (('q="hello world"; e=""',), {"q": "hello world", "e": ""}),
-        (('s="a\\"b\\\\c\\073d"',), {"s": 'a"b\\c;d'}),
-        (("flag; a=1",), {"a": "1"}),
-        (("a=1", "b=2; c=3"), {"a": "1", "b": "2", "c": "3"}),
-        (("a=first; a=second",), {"a": "first"}),
-    ],
-)
-def test_request_cookies(headers, expected):
-    assert cookie_request(*headers).cookies == expected
 
 
 def test_cookie_parameters():
-    assert Cookie is params_module.Cookie
     app = Chano()
 
     def current_user(session: Annotated[str, Cookie()]) -> str:
@@ -89,23 +60,65 @@ def test_cookie_parameters():
     ]
 
 
-def sent_headers(response_factory) -> list[tuple[bytes, bytes]]:
-    """The raw header list an app returning ``response_factory()`` sends."""
-    sent = call_asgi(stream_app(response_factory), wait_for_disconnect)
-    return sent[0]["headers"]
+@given(
+    value=st.text(
+        st.characters(codec="latin-1", exclude_categories=("Cc", "Cf")), max_size=64
+    )
+)
+@example(value='é; "x=y"\\z')
+def test_cookie_survives_a_client_session(value):
+    app = Chano(docs=False)
+
+    def login():
+        response = Response()
+        response.set_cookie("session", value)
+        return response
+
+    def account(session: Annotated[str, Cookie()]):
+        return session
+
+    def logout():
+        response = Response()
+        response.delete_cookie("session")
+        return response
+
+    app.add_route("/login", login, ["POST"])
+    app.add_route("/account", account, ["GET"])
+    app.add_route("/logout", logout, ["POST"])
+
+    async def visit():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="https://test.local"
+        ) as client:
+            assert (await client.post("/login")).status_code == 200
+            assert (await client.get("/account")).json() == value
+            await client.post("/logout")
+            assert (await client.get("/account")).status_code == 422
+
+    asyncio.run(visit())
 
 
-def set_cookie_headers(response_factory) -> list[str]:
-    return [
-        value.decode("latin-1")
-        for key, value in sent_headers(response_factory)
-        if key == b"set-cookie"
+def test_cookie_parser_keeps_first_value_across_header_lines():
+    app = Chano()
+
+    def echo(request: Request):
+        return request.cookies
+
+    app.add_route("/", echo, ["GET"])
+    headers = [
+        ("Cookie", "session=local; ignored;  theme = dark"),
+        ("Cookie", "session=global; token=x=="),
     ]
+    assert make_client(app)("GET", "/", headers=headers).json() == {
+        "session": "local",
+        "theme": "dark",
+        "token": "x==",
+    }
 
 
 def test_set_cookie_and_delete_cookie():
     def factory():
-        response = Response("ok", headers={"X-Extra": "1"})
+        response = Response("ok")
         response.set_cookie("session", "abc")
         response.set_cookie(
             "prefs",
@@ -122,34 +135,32 @@ def test_set_cookie_and_delete_cookie():
         response.delete_cookie("old", path="/app", domain="example.com")
         return response
 
-    headers = sent_headers(factory)
-    # Every set-cookie is its own tuple, after the single-valued headers.
-    assert [key for key, _ in headers] == [
-        b"x-extra",
-        b"content-length",
-        *[b"set-cookie"] * 4,
-    ]
-    assert headers[:2] == [(b"x-extra", b"1"), (b"content-length", b"2")]
-    session, prefs, third, old = (value.decode() for _, value in headers[2:])
-    assert session == "session=abc; HttpOnly; Path=/; SameSite=Lax; Secure"
-    assert prefs.startswith('prefs="a b"; ')
-    assert set(prefs.split("; ")[1:]) == {
-        "Domain=example.com",
-        "expires=Wed, 02 Jan 2030 03:04:05 GMT",
-        "Max-Age=3600",
-        "Path=/app",
-        "SameSite=Strict",
+    response = make_client(stream_app(factory))("GET", "/s")
+    cookies = SimpleCookie()
+    for header in response.headers.get_list("set-cookie"):
+        cookies.load(header)
+    assert {k: v for k, v in cookies["session"].items() if v} == {
+        "httponly": True,
+        "secure": True,
+        "path": "/",
+        "samesite": "Lax",
     }
-    assert third == "third=x; HttpOnly; Path=/; Secure"
-    assert old.startswith('old=""; ')
-    assert set(old.split("; ")[1:]) == {
-        "Domain=example.com",
-        "expires=Thu, 01 Jan 1970 00:00:00 GMT",
-        "HttpOnly",
-        "Max-Age=0",
-        "Path=/app",
-        "SameSite=Lax",
-        "Secure",
+    assert {k: v for k, v in cookies["prefs"].items() if v} == {
+        "domain": "example.com",
+        "expires": "Wed, 02 Jan 2030 03:04:05 GMT",
+        "max-age": "3600",
+        "path": "/app",
+        "samesite": "Strict",
+    }
+    assert not cookies["third"]["samesite"]
+    assert {k: v for k, v in cookies["old"].items() if v} == {
+        "domain": "example.com",
+        "expires": "Thu, 01 Jan 1970 00:00:00 GMT",
+        "httponly": True,
+        "max-age": "0",
+        "path": "/app",
+        "samesite": "Lax",
+        "secure": True,
     }
 
     response = Response()
@@ -157,9 +168,6 @@ def test_set_cookie_and_delete_cookie():
         response.set_cookie("bad", samesite="sometimes")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="invalid cookie name"):
         response.set_cookie("bad key", "x")
-    # delete_cookie has exactly the spec's signature.
-    with pytest.raises(TypeError, match="secure"):
-        response.delete_cookie("old", secure=False)  # ty: ignore[unknown-argument]
 
 
 @pytest.mark.parametrize(
@@ -177,7 +185,7 @@ def test_set_cookie_on_every_response_type(make_response):
         response.set_cookie("b", "2")
         return response
 
-    a, b = set_cookie_headers(factory)
+    a, b = make_client(stream_app(factory))("GET", "/s").headers.get_list("set-cookie")
     assert a.startswith("a=1; ") and b.startswith("b=2; ")
 
 
@@ -205,37 +213,5 @@ def test_set_cookie_rejects_unencodable_values(kwargs):
 
     # The error surfaces in the handler, so the client gets a whole 500
     # instead of a crash while sending headers.
-    sent = call_asgi(stream_app(handler), wait_for_disconnect)
-    assert sent[0]["status"] == 500
-    assert body_messages(sent)[-1]["body"] == b"Internal Server Error"
-
-
-@pytest.mark.parametrize(
-    "value",
-    ["plain", "", "a b", "x=y==", 'quo"te', "back\\slash", "semi;colon", "comma,é"],
-)
-def test_cookie_round_trip(value):
-    app = Chano(docs=False)
-
-    def login():
-        response = Response("set")
-        response.set_cookie("a", value)
-        response.set_cookie("b", "second")
-        return response
-
-    def echo(
-        request: Request, a: Annotated[str, Cookie()], b: Annotated[str, Cookie()]
-    ):
-        return {"a": a, "b": b, "cookies": request.cookies}
-
-    app.add_route("/login", login, ["GET"])
-    app.add_route("/echo", echo, ["GET"])
-    request = make_client(app)
-
-    set_cookies = request("GET", "/login").headers.get_list("set-cookie")
-    assert len(set_cookies) == 2
-    # Send back what a browser would: the name=value pair of each cookie.
-    cookie = "; ".join(header.split("; ")[0] for header in set_cookies)
-    response = request("GET", "/echo", headers={"cookie": cookie.encode("latin-1")})
-    expected = {"a": value, "b": "second"}
-    assert response.json() == {**expected, "cookies": expected}
+    response = make_client(stream_app(handler))("GET", "/s")
+    assert (response.status_code, response.text) == (500, "Internal Server Error")

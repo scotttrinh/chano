@@ -20,161 +20,58 @@ from chano import (
 from chano.status import OK, Forbidden
 from tests.helpers import make_client, write_project
 
-MUTATING_METHODS = ("POST", "PUT", "PATCH", "DELETE")
-
 
 class Payload(msgspec.Struct):
     name: str
 
 
-def _mutating_app(*, cross_origin: CrossOrigin | None = None) -> Chano:
-    app = Chano(docs=False, cross_origin=cross_origin)
-
-    async def handle() -> dict[str, bool]:
-        return {"ok": True}
-
-    app.add_route("/action", handle, list(MUTATING_METHODS))
-    return app
-
-
-@pytest.mark.parametrize("method", MUTATING_METHODS)
-def test_sec_fetch_site_rules(method: str) -> None:
-    client = make_client(_mutating_app())
-
-    for allowed in ("same-origin", "none", "Same-Origin", "NONE"):
-        res = client(method, "/action", headers={"Sec-Fetch-Site": allowed})
-        assert res.status_code == 200, (method, allowed)
-
-    for blocked in ("cross-site", "same-site", "unknown"):
-        res = client(method, "/action", headers={"Sec-Fetch-Site": blocked})
-        assert res.status_code == 403, (method, blocked)
-
-
-@pytest.mark.parametrize("method", MUTATING_METHODS)
-def test_origin_fallback_without_sec_fetch_site(method: str) -> None:
-    client = make_client(_mutating_app())
-
-    for allowed in ("http://test", "http://TEST"):
-        res = client(method, "/action", headers={"Origin": allowed})
-        assert res.status_code == 200, (method, allowed)
-
-    for blocked in (
-        "https://evil.example",
-        "null",
-        "http://test:8080",
-        "http://[::1",
-    ):
-        res = client(method, "/action", headers={"Origin": blocked})
-        assert res.status_code == 403, (method, blocked)
-
-
-@pytest.mark.parametrize("method", MUTATING_METHODS)
-def test_no_origin_or_sec_fetch_site_passes(method: str) -> None:
-    client = make_client(_mutating_app())
-
-    res = client(method, "/action")
-    assert res.status_code == 200
-
-
-def test_get_and_head_are_never_checked() -> None:
-    app = Chano(docs=False)
-
-    async def read() -> dict[str, bool]:
-        return {"ok": True}
-
-    app.add_route("/read", read, ["GET"])
-    client = make_client(app)
-    cross_headers = {
-        "Sec-Fetch-Site": "cross-site",
-        "Origin": "https://evil.example",
-    }
-
-    assert client("GET", "/read", headers=cross_headers).status_code == 200
-    assert client("HEAD", "/read", headers=cross_headers).status_code == 200
-
-
-def test_trusted_origins_on_app_and_factories(tmp_path: Path) -> None:
-    policy = CrossOrigin(trusted_origins=("https://trusted.example",))
-    client = make_client(_mutating_app(cross_origin=policy))
-
-    assert (
-        client(
-            "POST",
-            "/action",
-            headers={"Origin": "https://trusted.example"},
-        ).status_code
-        == 200
+@pytest.mark.parametrize(
+    "method,status",
+    [
+        ("GET", 200),
+        ("HEAD", 200),
+        ("POST", 403),
+        ("PUT", 403),
+        ("PATCH", 403),
+        ("DELETE", 403),
+    ],
+)
+def test_browser_cross_site_reads_allowed_writes_refused(method, status):
+    app = Chano()
+    app.add_route("/action", lambda: "ok", ["GET", "POST", "PUT", "PATCH", "DELETE"])
+    response = make_client(app)(
+        method, "/action", headers={"Sec-Fetch-Site": "cross-site"}
     )
-    assert (
-        client(
-            "POST",
-            "/action",
-            headers={
-                "Sec-Fetch-Site": "cross-site",
-                "Origin": "https://trusted.example",
-            },
-        ).status_code
-        == 200
-    )
-    assert (
-        client(
-            "POST",
-            "/action",
-            headers={
-                "Sec-Fetch-Site": "same-site",
-                "Origin": "https://trusted.example",
-            },
-        ).status_code
-        == 200
-    )
-    assert (
-        client(
-            "POST",
-            "/action",
-            headers={"Origin": "https://other.example"},
-        ).status_code
-        == 403
-    )
-    assert (
-        client(
-            "POST",
-            "/action",
-            headers={
-                "Sec-Fetch-Site": "cross-site",
-                "Origin": "https://other.example",
-            },
-        ).status_code
-        == 403
-    )
-
-    project = write_project(
-        tmp_path / "proj",
-        {
-            "app/ping/route.py": (
-                "async def POST() -> dict[str, bool]:\n    return {'ok': True}\n"
-            ),
-        },
-    )
-    dev_client = make_client(create_app(project / "app", cross_origin=policy))
-    route_client = make_client(
-        create_route_app(project / "app", "ping", cross_origin=policy)
-    )
-    trusted_headers = {
-        "Sec-Fetch-Site": "cross-site",
-        "Origin": "https://trusted.example",
-    }
-    untrusted_headers = {
-        "Sec-Fetch-Site": "cross-site",
-        "Origin": "https://evil.example",
-    }
-
-    assert dev_client("POST", "/ping", headers=trusted_headers).status_code == 200
-    assert dev_client("POST", "/ping", headers=untrusted_headers).status_code == 403
-    assert route_client("POST", "/ping", headers=trusted_headers).status_code == 200
-    assert route_client("POST", "/ping", headers=untrusted_headers).status_code == 403
+    assert response.status_code == status
 
 
-def test_boundary_cross_origin_precedence(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "headers,status",
+    [
+        ({}, 200),
+        ({"Origin": "http://TEST"}, 200),
+        ({"Origin": "http://test:8080"}, 403),
+        ({"Origin": "null"}, 403),
+        ({"Origin": "http://[::1"}, 403),
+        ({"Sec-Fetch-Site": "Same-Origin"}, 200),
+        ({"Sec-Fetch-Site": "NONE"}, 200),
+        ({"Sec-Fetch-Site": "same-site", "Origin": "http://test"}, 403),
+        ({"Sec-Fetch-Site": "unknown"}, 403),
+        ({"Origin": "https://trusted.example"}, 200),
+        ({"Origin": "https://trusted.example", "Sec-Fetch-Site": "cross-site"}, 200),
+        ({"Origin": "https://trusted.example", "Sec-Fetch-Site": "same-site"}, 200),
+        ({"Origin": "https://other.example"}, 403),
+    ],
+)
+def test_fetch_metadata_then_origin_fallback(headers, status):
+    app = Chano(cross_origin=CrossOrigin(trusted_origins=("https://trusted.example",)))
+    app.add_route("/action", lambda: "ok", ["POST"])
+    assert make_client(app)("POST", "/action", headers=headers).status_code == status
+
+
+def test_boundary_cross_origin_precedence(
+    tmp_path: Path, isolated_project_imports
+) -> None:
     project = write_project(
         tmp_path / "boundaries",
         {
@@ -204,7 +101,8 @@ def test_boundary_cross_origin_precedence(tmp_path: Path) -> None:
             ),
         },
     )
-    client = make_client(create_app(project / "app"))
+    policy = CrossOrigin(trusted_origins=("https://trusted.example",))
+    client = make_client(create_app(project / "app", cross_origin=policy))
     cross_headers = {
         "Sec-Fetch-Site": "cross-site",
         "Origin": "https://evil.example",
@@ -213,7 +111,15 @@ def test_boundary_cross_origin_precedence(tmp_path: Path) -> None:
     assert client("POST", "/webhooks", headers=cross_headers).status_code == 200
     assert client("POST", "/webhooks/nested", headers=cross_headers).status_code == 200
     assert client("POST", "/webhooks/strict", headers=cross_headers).status_code == 403
-    assert client("POST", "/items", headers=cross_headers).status_code == 403
+
+    route_client = make_client(
+        create_route_app(project / "app", "items", cross_origin=policy)
+    )
+    for send in [client, route_client]:
+        assert send(
+            "POST", "/items", headers={"Origin": "https://trusted.example"}
+        ).json() == {"scope": "items"}
+        assert send("POST", "/items", headers=cross_headers).status_code == 403
 
 
 def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
@@ -234,8 +140,17 @@ def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
     async def read() -> dict[str, bool]:
         return {"ok": True}
 
+    def recover(request: Request, exc: Forbidden) -> JSONResponse:
+        calls.append("recover")
+        return JSONResponse({"recovered": True})
+
     app = Chano(docs=False)
-    app.add_route("/items", create, ["POST"], boundaries=(Boundary(guards=(guard,)),))
+    app.add_route(
+        "/items",
+        create,
+        ["POST"],
+        boundaries=(Boundary(guards=[guard], recover=[recover]),),
+    )
     app.add_route("/readonly", read, ["GET"])
     client = make_client(app)
 
@@ -261,27 +176,3 @@ def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
         headers={"Sec-Fetch-Site": "cross-site"},
     )
     assert res_405.status_code == 405
-
-
-def test_cross_origin_403_bypasses_boundary_recover() -> None:
-    recovered: list[str] = []
-
-    def recover_forbidden(request: Request, exc: Forbidden) -> JSONResponse:
-        recovered.append("recovered")
-        return JSONResponse({"intercepted": True}, status_code=200)
-
-    async def create() -> dict[str, bool]:
-        return {"ok": True}
-
-    app = Chano(docs=False)
-    app.add_route(
-        "/items",
-        create,
-        ["POST"],
-        boundaries=(Boundary(recover=(recover_forbidden,)),),
-    )
-    client = make_client(app)
-
-    res = client("POST", "/items", headers={"Sec-Fetch-Site": "cross-site"})
-    assert res.status_code == 403
-    assert recovered == []

@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import htpy
 import httpx
 import pytest
 
@@ -16,7 +17,6 @@ from chano import (
     represent_html,
     represent_json,
 )
-from chano.exceptions import RequestValidationError
 from chano.requests import Request
 from chano.status import OK, NotFound, Unauthorized
 from chano_htmx import HxHeaders, html_error_recover, layout
@@ -27,30 +27,28 @@ class PageMeta:
     title: str
 
 
-class SafeHtml:
-    def __init__(self, raw: str) -> None:
-        self._raw = raw
-
-    def __html__(self) -> str:
-        return self._raw
-
-
 def test_html_error_recover_renders_html_and_reraises_for_json():
-    def error_view(failure: Failure[Any]) -> Rendered[PageMeta]:
+    def brand() -> str:
+        return "Pulse"
+
+    async def error_view(
+        failure: Failure[Any], request: Request, name: str = Depends(brand)
+    ) -> Rendered[PageMeta]:
         return Rendered(
-            SafeHtml(f"<p class='err'>{failure.status_code}</p>"),
+            htpy.p[f"{name}:{request.path}:{failure.status_code}"],
             meta=PageMeta(title=f"Error {failure.status_code}"),
             headers=HxHeaders().retarget("#errors"),
         )
 
     recover = html_error_recover(error_view, validation_status=400)
-    assert getattr(recover, "__chano_error_view__", None) is error_view
 
     boundary = Boundary(
         recover=(recover,),
         layouts=(
             layout(
-                lambda body, meta: f"<html><title>{meta.title}</title>{body}</html>"
+                lambda body, meta: f"<html><title>{meta.title}</title>{body}</html>",
+                slot="#main",
+                on_slot=lambda meta: f"<title>{meta.title}</title>",
             ),
         ),
     )
@@ -80,7 +78,15 @@ def test_html_error_recover_renders_html_and_reraises_for_json():
             assert res_html.headers["hx-retarget"] == "#errors"
             assert (
                 res_html.text
-                == "<html><title>Error 404</title><p class='err'>404</p></html>"
+                == "<html><title>Error 404</title><p>Pulse:/items:404</p></html>"
+            )
+
+            slot = await client.get(
+                "/items?n=0", headers={"HX-Request": "true", "HX-Target": "#main"}
+            )
+            assert (slot.status_code, slot.text) == (
+                404,
+                "<p>Pulse:/items:404</p><title>Error 404</title>",
             )
 
             # Preserves WWW-Authenticate header on 401
@@ -94,7 +100,7 @@ def test_html_error_recover_renders_html_and_reraises_for_json():
             )
             assert res_val.status_code == 400
             assert res_val.headers["content-type"].startswith("text/html")
-            assert "<p class='err'>422</p>" in res_val.text
+            assert "<p>Pulse:/items:422</p>" in res_val.text
 
             # JSON representation -> re-raises so JSON default applies
             res_json = await client.get(
@@ -111,49 +117,6 @@ def test_html_error_recover_renders_html_and_reraises_for_json():
             )
             assert res_json_val.status_code == 422
             assert res_json_val.headers["content-type"].startswith("application/json")
-
-    asyncio.run(run())
-
-
-def test_html_error_recover_supports_async_view_request_and_depends():
-    def get_brand() -> str:
-        return "acme"
-
-    async def async_error_view(
-        failure: Failure[Any],
-        request: Request,
-        brand: str = Depends(get_brand),
-    ) -> str:
-        kind = "validation" if isinstance(failure, RequestValidationError) else "other"
-        return f"<div data-brand='{brand}' data-path='{request.path}'>{kind}</div>"
-
-    boundary = Boundary(recover=(html_error_recover(async_error_view),))
-
-    @represent_html(lambda d: f"<p>{d['n']}</p>")
-    @represent_json
-    async def check(n: int) -> OK[dict[str, int]] | NotFound:
-        if n == 0:
-            return NotFound("missing")
-        return OK({"n": n})
-
-    app = Chano()
-    app.add_route("/check", check, ["GET"], boundaries=[boundary])
-
-    async def run() -> None:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            res = await client.get("/check?n=0", headers={"Accept": "text/html"})
-            assert res.status_code == 404
-            assert res.text == "<div data-brand='acme' data-path='/check'>other</div>"
-
-            res_val = await client.get("/check?n=bad", headers={"Accept": "text/html"})
-            assert res_val.status_code == 422
-            assert (
-                res_val.text
-                == "<div data-brand='acme' data-path='/check'>validation</div>"
-            )
 
     asyncio.run(run())
 

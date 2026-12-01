@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import pytest
 
 from chano import Chano
 
@@ -18,11 +17,6 @@ EXAMPLE = REPO_ROOT / "examples" / "hello"
 FULLSTACK = REPO_ROOT / "examples" / "fullstack"
 AUTH = {"Authorization": "Bearer secret"}
 HOST_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
-
-FACTORIES = [
-    pytest.param("dev", id="create_app"),
-    pytest.param("route", id="create_route_app"),
-]
 
 PREFIXED_FILES = {
     "pyproject.toml": (
@@ -40,9 +34,12 @@ PREFIXED_FILES = {
 }
 
 INVOKE = """
-import json, sys
-from vc__handler__python import vc_handler
-event = {"body": json.dumps({"method": "GET", "path": sys.argv[1], "headers": {}})}
+import importlib, json, sys
+from pathlib import Path
+handler = json.loads(Path('.vc-config.json').read_text())['handler']
+module, name = handler.rsplit('.', 1)
+vc_handler = getattr(importlib.import_module(module), name)
+event = {"body": sys.stdin.read()}
 print(json.dumps(vc_handler(event, None)))
 """
 
@@ -123,10 +120,21 @@ def make_dist(
     return files
 
 
-def invoke(output: Path, function: str, path: str) -> Any:
+def invoke(
+    output: Path,
+    function: str,
+    path: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: str | None = None,
+) -> Any:
     """Invoke a built function the way Vercel does, using only vendored deps."""
     result = subprocess.run(
-        [sys.executable, "-S", "-c", INVOKE, path],
+        [sys.executable, "-ES", "-c", INVOKE],
+        input=json.dumps(
+            {"method": method, "path": path, "headers": headers or {}, "body": body}
+        ),
         cwd=output / "functions" / f"{function}.func",
         capture_output=True,
         text=True,

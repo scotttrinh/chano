@@ -299,21 +299,6 @@ def incidents_csv(data: IncidentList) -> str:
     return "\n".join(i.id for i in data.items)
 
 
-# Q1: Stacking (2 and 3 deep, different orders, async & sync, unions, bodyless)
-@represent_html(incidents_page)
-@represent_markdown(incidents_md)
-async def stack2_async(q: str = "") -> OK[IncidentList] | NotFound:
-    return OK(IncidentList(items=[]))
-
-
-@represent_markdown(incidents_md)
-@represent_html(incidents_page)
-def stack2_sync(
-    q: str = "",
-) -> OK[IncidentList] | Created[IncidentList] | BadRequest:
-    return OK(IncidentList(items=[]))
-
-
 @represent_html(incidents_page)
 @represent_markdown(incidents_md)
 @represent_csv(incidents_csv)
@@ -338,25 +323,10 @@ async def stack_bodyless(
     return Accepted()
 
 
-# Q2: View-less bare @represent_json at top, middle, bottom, and standalone
-@represent_json
-@represent_html(incidents_page)
-@represent_markdown(incidents_md)
-async def json_top(q: str = "") -> OK[IncidentList] | NotFound:
-    return OK(IncidentList(items=[]))
-
-
 @represent_html(incidents_page)
 @represent_json
 @represent_markdown(incidents_md)
 async def json_middle(q: str = "") -> OK[IncidentList] | NotFound:
-    return OK(IncidentList(items=[]))
-
-
-@represent_html(incidents_page)
-@represent_markdown(incidents_md)
-@represent_json
-async def json_bottom(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
 

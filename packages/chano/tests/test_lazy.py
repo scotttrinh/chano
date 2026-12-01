@@ -2,200 +2,85 @@ import asyncio
 import gc
 import inspect
 import threading
-import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from chano import (
-    create_app,
-    lazy,
-)
-from chano import params as params_module
-from tests.helpers import (
-    make_client,
-    write_project,
-)
+from chano import Chano, Depends, lazy
+from tests.helpers import make_client
 
 
-@pytest.mark.parametrize("value", [None, 0, "", False, [], object()])
-def test_lazy_sync_creates_once(value):
-    calls = []
-    barrier = threading.Barrier(16)
+def test_lazy_dependencies_are_shared_across_requests_not_request_inputs():
+    opened = []
 
-    def factory():
-        calls.append(1)
-        time.sleep(0.01)  # widen the race window
-        return value
+    def client(timeout: int = 5):
+        opened.append("client")
+        return timeout
 
-    get = lazy(factory)
+    class Pool:
+        async def __call__(self):
+            opened.append("pool")
+            return "ready"
 
-    def first_call():
-        barrier.wait()
-        return get()
+    def route(timeout: int = Depends(lazy(client)), pool: str = Depends(lazy(Pool()))):
+        return [timeout, pool]
 
-    with ThreadPoolExecutor(16) as pool:
-        results = list(pool.map(lambda _: first_call(), range(16)))
-    assert all(result is value for result in results)
-    assert get() is value
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize("value", [None, 0, object()])
-def test_lazy_async_creates_once(value):
-    calls = []
-
-    async def factory():
-        calls.append(1)
-        await asyncio.sleep(0.01)
-        return value
-
-    get = lazy(factory)
-    assert inspect.iscoroutinefunction(get)
-
-    async def main():
-        return await asyncio.gather(*(get() for _ in range(16)))
-
-    assert all(result is value for result in asyncio.run(main()))
-    # The value outlives the event loop that created it.
-    assert asyncio.run(get()) is value
-    assert asyncio.run(main()) == [value] * 16
-    assert len(calls) == 1
-
-
-def test_lazy_failure_is_retried():
-    attempts = []
-
-    def flaky():
-        attempts.append(1)
-        if len(attempts) == 1:
-            raise ConnectionError("down")
-        return "client"
-
-    get = lazy(flaky)
-    with pytest.raises(ConnectionError):
-        get()
-    assert get() == "client"
-    assert get() == "client"
-    assert len(attempts) == 2
-
-    async_attempts = []
-
-    async def async_flaky():
-        async_attempts.append(1)
-        await asyncio.sleep(0.01)
-        if len(async_attempts) == 1:
-            raise ConnectionError("down")
-        return "pool"
-
-    aget = lazy(async_flaky)
-
-    async def main():
-        return await asyncio.gather(*(aget() for _ in range(4)), return_exceptions=True)
-
-    # Callers sharing the failed attempt all see its error...
-    results = asyncio.run(main())
-    assert all(isinstance(result, ConnectionError) for result in results)
-    # ...and the next call starts a fresh one.
-    assert asyncio.run(main()) == ["pool"] * 4
-    assert len(async_attempts) == 2
-
-
-def test_lazy_cancelled_waiter_does_not_cancel_creation():
-    calls = []
-    release = None
-
-    async def factory():
-        calls.append(1)
-        assert release is not None
-        await release.wait()
-        return "pool"
-
-    get = lazy(factory)
-
-    async def main():
-        nonlocal release
-        release = asyncio.Event()
-        first = asyncio.ensure_future(get())
-        second = asyncio.ensure_future(get())
-        await asyncio.sleep(0)
-        first.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await first
-        release.set()
-        return await second
-
-    assert asyncio.run(main()) == "pool"
-    assert asyncio.run(get()) == "pool"
-    assert len(calls) == 1
-
-
-def test_lazy_as_dependency(tmp_path, isolated_project_imports):
-    project = tmp_path / "clients"
-    write_project(
-        project,
-        {
-            "app/route.py": (
-                "from typing import Annotated\n"
-                "from chano import Depends, lazy\n\n"
-                "made = []\n\n"
-                "def make_client(timeout: int = 5) -> dict:\n"
-                "    made.append('sync')\n"
-                "    return {'kind': 'sync', 'timeout': timeout}\n\n"
-                "async def make_pool() -> dict:\n"
-                "    made.append('async')\n"
-                "    return {'kind': 'async'}\n\n"
-                "get_client = lazy(make_client)\n"
-                "get_pool = lazy(make_pool)\n\n"
-                "def GET(client: dict = Depends(get_client),\n"
-                "        pool: dict = Depends(get_pool)):\n"
-                "    return {'client': client, 'pool': pool, 'made': made}\n\n"
-                "async def POST(pool: dict = Depends(get_pool),\n"
-                "               client: dict = Depends(get_client)):\n"
-                "    return {'pool': pool, 'client': client, 'made': made}\n"
-            ),
-        },
+    app = Chano()
+    app.add_route("/clients", route, ["GET"])
+    request = make_client(app)
+    assert opened == []
+    assert request("GET", "/clients?timeout=9").json() == [5, "ready"]
+    assert request("GET", "/clients").json() == [5, "ready"]
+    assert sorted(opened) == ["client", "pool"]
+    assert (
+        "parameters"
+        not in request("GET", "/openapi.json").json()["paths"]["/clients"]["get"]
     )
-    app = create_app(project / "app")
-    client = make_client(app)
-    expected = {
-        "client": {"kind": "sync", "timeout": 5},
-        "pool": {"kind": "async"},
-        "made": ["sync", "async"],
-    }
-    assert client("GET", "/?timeout=9").json() == expected
-    assert client("POST", "/").json() == expected
-    assert client("GET", "/").json() == expected
-    # The factory's own parameters are not request inputs.
-    operations = app.openapi()["paths"]["/"]
-    assert all("parameters" not in op for op in operations.values())
 
 
-def test_lazy_exports():
-    assert params_module.lazy is lazy
-    get = lazy(lambda: 1)
-    assert inspect.signature(get).parameters == {}
-    assert not inspect.iscoroutinefunction(get)
-
-
-def test_lazy_async_shared_across_event_loops():
+def test_concurrent_sync_calls_retry_once_then_cache_even_none():
     calls = []
     started = threading.Event()
-    release = threading.Event()
+    builders_and_callers = threading.Barrier(8)
 
-    async def factory():
-        calls.append(threading.get_ident())
+    @lazy
+    def get():
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("offline")
+        if len(calls) == 2:
+            started.set()
+            builders_and_callers.wait(5)
+        return None
+
+    def join(_):
+        builders_and_callers.wait(5)
+        return get()
+
+    with pytest.raises(ConnectionError, match="offline"):
+        get()
+    with ThreadPoolExecutor(8) as pool:
+        first = pool.submit(get)
+        assert started.wait(5)
+        assert list(pool.map(join, range(7))) == [None] * 7
+        assert first.result(5) is None
+    assert len(calls) == 2
+
+
+def test_async_creation_is_shared_across_overlapping_event_loops():
+    started, joined, release = (threading.Event() for _ in range(3))
+    calls = []
+
+    @lazy
+    async def get():
+        calls.append(1)
         started.set()
         await asyncio.to_thread(release.wait, 5)
         return object()
 
-    get = lazy(factory)
-
-    joined = threading.Event()
-
     async def join():
-        # Runs once get() below is suspended on the in-flight creation.
+        # Fires after get() yields to the loop, not just when the thread starts.
         asyncio.get_running_loop().call_soon(joined.set)
         return await get()
 
@@ -205,115 +90,84 @@ def test_lazy_async_shared_across_event_loops():
         second = pool.submit(asyncio.run, join())
         assert joined.wait(5)
         release.set()
-        assert first.result(5) is second.result(5)
-    assert asyncio.run(get()) is first.result()
+        assert first.result(5) is second.result(5) is asyncio.run(get())
     assert len(calls) == 1
 
 
-def test_lazy_async_callable_instance(tmp_path, isolated_project_imports):
-    project = tmp_path / "callable"
-    write_project(
-        project,
-        {
-            "app/route.py": (
-                "from typing import Annotated\n"
-                "from chano import Depends, lazy\n\n"
-                "class Pool:\n"
-                "    calls = 0\n\n"
-                "    async def __call__(self) -> dict:\n"
-                "        Pool.calls += 1\n"
-                "        return {'pool': Pool.calls}\n\n"
-                "get_pool = lazy(Pool())\n\n"
-                "def GET(pool: dict = Depends(get_pool)):\n"
-                "    return {'pool': pool, 'calls': Pool.calls}\n"
-            ),
-        },
-    )
-    client = make_client(create_app(project / "app"))
-    expected = {"pool": {"pool": 1}, "calls": 1}
-    assert client("GET", "/").json() == expected
-    assert client("GET", "/").json() == expected
+def test_creation_outlives_its_cancelled_and_dropped_initiator():
+    async def run():
+        waiting = weakref.WeakSet()
+        started = asyncio.Event()
 
+        @lazy
+        async def get():
+            future = asyncio.get_running_loop().create_future()
+            waiting.add(future)
+            started.set()
+            return await future
 
-def asyncio_errors(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.name == "asyncio"]
-
-
-def test_lazy_async_factory_raising_synchronously():
-    attempts = []
-
-    def factory():
-        attempts.append(1)
-        if len(attempts) == 1:
-            raise ConnectionError("down")
-        return asyncio.sleep(0, "pool")
-
-    get = lazy(inspect.markcoroutinefunction(factory))
-
-    async def main():
-        with pytest.raises(ConnectionError):
-            await asyncio.wait_for(get(), 1)
-        return await asyncio.wait_for(get(), 1)
-
-    assert asyncio.run(main()) == "pool"
-    assert len(attempts) == 2
-
-
-def test_lazy_creation_outlives_dropped_initiator(caplog):
-    # Only the shared state can keep the creation task alive: its future is
-    # weakly held here and referenced by nothing else.
-    waiting = weakref.WeakSet()
-
-    async def factory():
-        future = asyncio.get_running_loop().create_future()
-        waiting.add(future)
-        return await future
-
-    get = lazy(factory)
-
-    async def main():
-        first = asyncio.ensure_future(get())
-        await asyncio.sleep(0)
-        second = asyncio.ensure_future(get())
-        await asyncio.sleep(0)
+        first = asyncio.create_task(get())
+        await started.wait()
         first.cancel()
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        assert first.cancelled()
+        with pytest.raises(asyncio.CancelledError):
+            await first
         del first
+        await asyncio.sleep(0)
         gc.collect()
-        assert len(waiting) == 1
-        for future in waiting:
-            future.set_result("pool")
-        return await asyncio.wait_for(second, 1)
+        (live_future,) = waiting
+        live_future.set_result("pool")
+        assert await get() == "pool"
 
-    assert asyncio.run(main()) == "pool"
-    gc.collect()
-    assert asyncio_errors(caplog) == []
+    asyncio.run(asyncio.wait_for(run(), 5))
 
 
-def test_lazy_abandoned_waiter_after_failure(caplog):
-    gate = threading.Event()
+@pytest.mark.parametrize("failure", [ConnectionError, asyncio.CancelledError])
+def test_abandoned_waiter_does_not_cancel_or_leak_shared_failure(caplog, failure):
+    async def run():
+        release = asyncio.Event()
+        calls = []
 
-    async def factory():
-        await asyncio.to_thread(gate.wait, 5)
-        raise ConnectionError("late")
+        @lazy
+        async def get():
+            calls.append(1)
+            if len(calls) == 1:
+                await release.wait()
+                raise failure()
+            return None
 
-    get = lazy(factory)
-
-    async def main():
-        abandoned = asyncio.ensure_future(get())
-        active = asyncio.ensure_future(get())
+        abandoned, *active = [asyncio.create_task(get()) for _ in range(3)]
         await asyncio.sleep(0)
         abandoned.cancel()
         with pytest.raises(asyncio.CancelledError):
             await abandoned
-        gate.set()
-        with pytest.raises(ConnectionError):
-            await asyncio.wait_for(active, 5)
-        del abandoned
-        await asyncio.sleep(0)
+        release.set()
+        for task in active:
+            with pytest.raises(failure):
+                await task
+        assert await get() is None
+        assert await get() is None
+        assert len(calls) == 2
 
-    asyncio.run(main())
+    asyncio.run(asyncio.wait_for(run(), 5))
     gc.collect()
-    assert asyncio_errors(caplog) == []
+    assert not [r for r in caplog.records if r.name == "asyncio"]
+
+
+def test_async_factory_that_raises_before_returning_an_awaitable_can_retry():
+    attempts = []
+
+    @inspect.markcoroutinefunction
+    def factory():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ConnectionError("offline")
+        return asyncio.sleep(0, "pool")
+
+    get = lazy(factory)
+
+    async def run():
+        with pytest.raises(ConnectionError, match="offline"):
+            await get()
+        assert await get() == "pool"
+
+    asyncio.run(asyncio.wait_for(run(), 5))

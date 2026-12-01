@@ -1,8 +1,11 @@
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
+from urllib.parse import urlencode
 
 import msgspec
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from chano import Body, Chano
 from tests.helpers import make_client
@@ -13,338 +16,6 @@ class TodoIn(msgspec.Struct):
     priority: int = 1
     done: bool = False
     tags: list[str] = []
-
-
-def test_form_urlencoded_body_decodes_scalars_lists_and_coerces():
-    app = Chano()
-
-    async def create(body: Annotated[TodoIn, Body()]) -> TodoIn:
-        return body
-
-    app.add_route("/todos", create, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/todos",
-        content=b"title=Buy+milk&priority=3&done=true&tags=home&tags=errand",
-        headers={"content-type": "application/x-www-form-urlencoded; charset=utf-8"},
-    )
-    assert res.status_code == 200
-    assert res.json() == {
-        "title": "Buy milk",
-        "priority": 3,
-        "done": True,
-        "tags": ["home", "errand"],
-    }
-
-
-def test_form_urlencoded_single_list_item_and_defaults():
-    app = Chano()
-
-    async def create(body: Annotated[TodoIn, Body()]) -> TodoIn:
-        return body
-
-    app.add_route("/todos", create, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/todos",
-        content=b"title=Walk+dog&tags=pets",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 200
-    assert res.json() == {
-        "title": "Walk dog",
-        "priority": 1,
-        "done": False,
-        "tags": ["pets"],
-    }
-
-
-def test_unsupported_content_type_returns_415():
-    app = Chano()
-
-    async def create(body: Annotated[TodoIn, Body()]) -> TodoIn:
-        return body
-
-    app.add_route("/todos", create, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/todos",
-        content=b"<todo><title>x</title></todo>",
-        headers={"content-type": "application/xml"},
-    )
-    assert res.status_code == 415
-
-
-def test_body_media_types_restricts_form_urlencoded():
-    app = Chano()
-
-    async def create(
-        body: Annotated[TodoIn, Body(media_types=("application/json",))],
-    ) -> TodoIn:
-        return body
-
-    app.add_route("/todos", create, ["POST"])
-    client = make_client(app)
-
-    res_form = client(
-        "POST",
-        "/todos",
-        content=b"title=Buy+milk",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res_form.status_code == 415
-
-    res_json = client(
-        "POST",
-        "/todos",
-        content=b'{"title": "Buy milk"}',
-        headers={"content-type": "application/json"},
-    )
-    assert res_json.status_code == 200
-    assert res_json.json()["title"] == "Buy milk"
-
-
-def test_empty_form_body_and_missing_fields_return_422():
-    app = Chano()
-
-    async def create(body: Annotated[TodoIn, Body()]) -> TodoIn:
-        return body
-
-    app.add_route("/todos", create, ["POST"])
-    client = make_client(app)
-
-    res_empty = client(
-        "POST",
-        "/todos",
-        content=b"",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res_empty.status_code == 422
-
-    res_missing = client(
-        "POST",
-        "/todos",
-        content=b"priority=2",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res_missing.status_code == 422
-
-
-def test_form_validation_error_returns_422():
-    app = Chano()
-
-    async def create(body: Annotated[TodoIn, Body()]) -> TodoIn:
-        return body
-
-    app.add_route("/todos", create, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/todos",
-        content=b"title=Buy+milk&priority=notanint",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 422
-
-
-@pytest.mark.parametrize("raw_val", ["on", "true", "1", "ON", "True"])
-def test_form_bool_truthy_values(raw_val: str):
-    class Flags(msgspec.Struct):
-        enabled: bool
-
-    app = Chano()
-
-    async def update(body: Flags) -> Flags:
-        return body
-
-    app.add_route("/flags", update, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/flags",
-        content=f"enabled={raw_val}".encode(),
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 200
-    assert res.json() == {"enabled": True}
-
-
-def test_form_absent_bool_is_false():
-    class Settings(msgspec.Struct):
-        title: str
-        active: bool
-        notify: bool = True
-        optional_flag: bool | None = None
-
-    app = Chano()
-
-    async def update(body: Settings) -> Settings:
-        return body
-
-    app.add_route("/settings", update, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/settings",
-        content=b"title=Alerts",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 200
-    assert res.json() == {
-        "title": "Alerts",
-        "active": False,
-        "notify": False,
-        "optional_flag": None,
-    }
-
-
-def test_form_empty_string_optional_non_string_becomes_none_and_strings_stay_empty():
-    class Profile(msgspec.Struct):
-        name: str
-        bio: str | None = None
-        age: int | None = None
-        rating: float | None = None
-        verified: bool | None = None
-        role: Literal["admin", "member"] | None = None
-
-    app = Chano()
-
-    async def update(body: Profile) -> Profile:
-        return body
-
-    app.add_route("/profile", update, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/profile",
-        content=b"name=&bio=&age=&rating=&verified=&role=",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 200
-    assert res.json() == {
-        "name": "",
-        "bio": "",
-        "age": None,
-        "rating": None,
-        "verified": None,
-        "role": None,
-    }
-
-
-def test_form_empty_string_for_required_int_returns_422():
-    class Counter(msgspec.Struct):
-        count: int
-
-    app = Chano()
-
-    async def update(body: Counter) -> Counter:
-        return body
-
-    app.add_route("/counter", update, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/counter",
-        content=b"count=",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 422
-
-
-def test_form_repeated_scalar_takes_last_and_sequence_coerces_all():
-    class FilterForm(msgspec.Struct):
-        title: str
-        ids: list[int]
-
-    app = Chano()
-
-    async def search(body: FilterForm) -> FilterForm:
-        return body
-
-    app.add_route("/search", search, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/search",
-        content=b"title=first&title=second&ids=10&ids=20&ids=30",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 200
-    assert res.json() == {"title": "second", "ids": [10, 20, 30]}
-
-
-def test_form_does_not_decode_nested_structs():
-    class Address(msgspec.Struct):
-        city: str
-
-    class RequiredNested(msgspec.Struct):
-        name: str
-        address: Address
-
-    class OptionalNested(msgspec.Struct):
-        name: str
-        address: Address | None = None
-
-    app = Chano()
-
-    async def req(body: RequiredNested) -> RequiredNested:
-        return body
-
-    async def opt(body: OptionalNested) -> OptionalNested:
-        return body
-
-    app.add_route("/req", req, ["POST"])
-    app.add_route("/opt", opt, ["POST"])
-    client = make_client(app)
-
-    res_req = client(
-        "POST",
-        "/req",
-        content=b"name=Alice&address.city=NYC",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res_req.status_code == 422
-
-    res_opt = client(
-        "POST",
-        "/opt",
-        content=b"name=Alice&address.city=NYC&address[city]=LA",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res_opt.status_code == 200
-    assert res_opt.json() == {"name": "Alice", "address": None}
-
-
-def test_status_406_and_415_exports():
-    from chano import NotAcceptable, UnsupportedMediaType
-    from chano.status import NotAcceptable as StatusNotAcceptable
-    from chano.status import UnsupportedMediaType as StatusUnsupportedMediaType
-
-    assert NotAcceptable is StatusNotAcceptable
-    assert UnsupportedMediaType is StatusUnsupportedMediaType
-    assert NotAcceptable("nope").status == 406
-    assert UnsupportedMediaType("bad media").status == 415
-
-
-def test_form_dict_body():
-    app = Chano()
-
-    async def create(body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
-        return body
-
-    app.add_route("/raw", create, ["POST"])
-    client = make_client(app)
-    res = client(
-        "POST",
-        "/raw",
-        content=b"a=1&b=2&b=3",
-        headers={"content-type": "application/x-www-form-urlencoded"},
-    )
-    assert res.status_code == 200
-    assert res.json() == {"a": "1", "b": "3"}
 
 
 def test_embedded_multi_field_body_form_decoding_and_media_types():
@@ -413,6 +84,172 @@ def test_embedded_multi_field_body_form_decoding_and_media_types():
     )
     assert res_200.status_code == 200
     assert res_200.json() == {"title": "Buy milk", "priority": 3}
+
+
+@pytest.fixture(scope="module")
+def post_form():
+    app = Chano()
+
+    def create(body: TodoIn) -> TodoIn:
+        return body
+
+    app.add_route("/todos", create, ["POST"])
+    client = make_client(app)
+    return lambda data: client(
+        "POST",
+        "/todos",
+        content=data,
+        headers={"content-type": "application/x-www-form-urlencoded; charset=utf-8"},
+    )
+
+
+@given(
+    titles=st.lists(st.text(max_size=20), min_size=1, max_size=4),
+    tags=st.lists(st.text(max_size=20), max_size=6),
+    priority=st.integers(-1000, 1000),
+    checkbox=st.sampled_from(["on", "True", "1", "OFF", "false", "0"]),
+)
+def test_urlencoded_fields_round_trip(post_form, titles, tags, priority, checkbox):
+    data = urlencode(
+        {"title": titles, "tags": tags, "priority": priority, "done": checkbox},
+        doseq=True,
+    )
+    response = post_form(data)
+    assert response.json() == {
+        "title": titles[-1],
+        "tags": tags,
+        "priority": priority,
+        "done": checkbox in {"on", "True", "1"},
+    }
+
+
+@pytest.mark.parametrize(
+    "data", ["", "priority=2", "title=Buy+milk&priority=many", "title=x&priority="]
+)
+def test_invalid_form_returns_422(post_form, data):
+    assert post_form(data).status_code == 422
+
+
+def test_form_absent_bool_is_false():
+    class Settings(msgspec.Struct):
+        title: str
+        active: bool
+        notify: bool = True
+        optional_flag: bool | None = None
+
+    app = Chano()
+
+    async def update(body: Settings) -> Settings:
+        return body
+
+    app.add_route("/settings", update, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/settings",
+        content=b"title=Alerts",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "title": "Alerts",
+        "active": False,
+        "notify": False,
+        "optional_flag": None,
+    }
+
+
+def test_form_empty_string_optional_non_string_becomes_none_and_strings_stay_empty():
+    class Profile(msgspec.Struct):
+        name: str
+        bio: str | None = None
+        age: int | None = None
+        rating: float | None = None
+        verified: bool | None = None
+        role: Literal["admin", "member"] | None = None
+
+    app = Chano()
+
+    async def update(body: Profile) -> Profile:
+        return body
+
+    app.add_route("/profile", update, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/profile",
+        content=b"name=&bio=&age=&rating=&verified=&role=",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "name": "",
+        "bio": "",
+        "age": None,
+        "rating": None,
+        "verified": None,
+        "role": None,
+    }
+
+
+def test_form_does_not_decode_nested_structs():
+    class Address(msgspec.Struct):
+        city: str
+
+    class RequiredNested(msgspec.Struct):
+        name: str
+        address: Address
+
+    class OptionalNested(msgspec.Struct):
+        name: str
+        address: Address | None = None
+
+    app = Chano()
+
+    async def req(body: RequiredNested) -> RequiredNested:
+        return body
+
+    async def opt(body: OptionalNested) -> OptionalNested:
+        return body
+
+    app.add_route("/req", req, ["POST"])
+    app.add_route("/opt", opt, ["POST"])
+    client = make_client(app)
+
+    res_req = client(
+        "POST",
+        "/req",
+        content=b"name=Alice&address.city=NYC",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_req.status_code == 422
+
+    res_opt = client(
+        "POST",
+        "/opt",
+        content=b"name=Alice&address.city=NYC&address[city]=LA",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res_opt.status_code == 200
+    assert res_opt.json() == {"name": "Alice", "address": None}
+
+
+def test_form_dict_body():
+    app = Chano()
+
+    async def create(body: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+        return body
+
+    app.add_route("/raw", create, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/raw",
+        content=b"a=1&b=2&b=3",
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert res.status_code == 200
+    assert res.json() == {"a": "1", "b": "3"}
 
 
 def test_optional_union_body_form_list_and_checkbox_coercion():

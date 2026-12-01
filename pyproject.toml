@@ -12,6 +12,7 @@ dev = [
     "vercel-queue>=0.11.0",
     "vercel-runtime",
     "vercel-workflow>=0.13.0",
+    "hypothesis>=6.170.24",
 ]
 
 [tool.uv]

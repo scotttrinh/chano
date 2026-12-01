@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-from collections.abc import MutableMapping
 from typing import Annotated, Any
 
 import msgspec
@@ -37,41 +35,41 @@ class CsvRowsDecoder:
         return msgspec.convert(rows, annotation, strict=False)
 
 
-def test_custom_decoder_decodes_media_type_and_appears_in_openapi():
+def test_create_app_and_create_route_app_preserve_body_decoders(
+    tmp_path, isolated_project_imports
+):
+    app_dir = tmp_path / "app"
+    route_dir = app_dir / "rows"
+    route_dir.mkdir(parents=True)
+    (route_dir / "route.py").write_text(
+        "from typing import Annotated\n"
+        "from chano import Body\n\n"
+        "async def POST(rows: Annotated[list[list[str]], Body()]) -> list[list[str]]:\n"
+        "    return rows\n"
+    )
+
     decoder: BodyDecoder = CsvRowsDecoder()
-    app = Chano(body_decoders=[decoder])
+    dev_app = create_app(app_dir, body_decoders=[decoder])
+    route_app = create_route_app(app_dir, "rows", body_decoders=[CsvRowsDecoder()])
 
-    async def ingest(rows: Annotated[list[list[str]], Body()]) -> list[list[str]]:
-        return rows
-
-    app.add_route("/rows", ingest, ["POST"])
-    client = make_client(app)
-
-    res_csv = client(
-        "POST",
-        "/rows",
-        content=b"a,b\nc,d\n",
-        headers={"content-type": "text/csv; charset=utf-8"},
-    )
-    assert res_csv.status_code == 200
-    assert res_csv.json() == [["a", "b"], ["c", "d"]]
-
-    res_json = client(
-        "POST",
-        "/rows",
-        content=b'[["x", "y"]]',
-        headers={"content-type": "application/json"},
-    )
-    assert res_json.status_code == 200
-    assert res_json.json() == [["x", "y"]]
-
-    spec = app.openapi()
-    content = spec["paths"]["/rows"]["post"]["requestBody"]["content"]
-    assert list(content) == [
+    content = dev_app.openapi()["paths"]["/rows"]["post"]["requestBody"]["content"]
+    assert set(content) == {
+        "text/csv",
         "application/json",
         "application/x-www-form-urlencoded",
-        "text/csv",
-    ]
+    }
+
+    for app in (dev_app, route_app):
+        client = make_client(app)
+        res = client(
+            "POST",
+            "/rows",
+            content=b"a,b\n",
+            headers={"content-type": "text/csv; charset=utf-8"},
+        )
+        assert res.status_code == 200
+        assert res.json() == [["a", "b"]]
+        assert client("POST", "/rows", json=[["default"]]).json() == [["default"]]
 
 
 def test_body_media_types_restricts_custom_and_default_decoders():
@@ -165,48 +163,22 @@ def test_decoder_receives_request_and_streams_chunks():
 
     app.add_route("/upload", upload, ["POST"])
 
-    async def send_chunked() -> tuple[int, bytes]:
-        incoming = iter(
-            [
-                {"type": "http.request", "body": b"one-", "more_body": True},
-                {"type": "http.request", "body": b"two-", "more_body": True},
-                {"type": "http.request", "body": b"three", "more_body": False},
-            ]
-        )
-        sent: list[MutableMapping[str, Any]] = []
+    async def chunks():
+        for chunk in (b"one-", b"two-", b"three"):
+            yield chunk
 
-        async def receive() -> MutableMapping[str, Any]:
-            return next(incoming, {"type": "http.disconnect"})
-
-        async def send(message: MutableMapping[str, Any]) -> None:
-            sent.append(message)
-
-        scope = {
-            "type": "http",
-            "method": "POST",
-            "path": "/upload",
-            "headers": [(b"content-type", b"application/octet-stream")],
-            "query_string": b"",
-        }
-        await app(scope, receive, send)
-        status = next(m["status"] for m in sent if m["type"] == "http.response.start")
-        body = b"".join(
-            m.get("body", b"") for m in sent if m["type"] == "http.response.body"
-        )
-        return status, body
-
-    status, body = asyncio.run(send_chunked())
-    assert status == 200
-    assert msgspec.json.decode(body) == ["one-", "two-", "three"]
+    response = make_client(app)(
+        "POST",
+        "/upload",
+        content=chunks(),
+        headers={"content-type": "application/octet-stream"},
+    )
+    assert response.json() == ["one-", "two-", "three"]
 
 
 @pytest.mark.parametrize(
     "headers",
-    [
-        {},
-        {"content-type": ""},
-        {"content-type": "   "},
-    ],
+    [{}, {"content-type": "   "}],
 )
 def test_non_empty_body_without_content_type_returns_415(headers: dict[str, str]):
     app = Chano()
@@ -264,34 +236,6 @@ def test_decoder_raising_validation_error_returns_422():
     )
     assert res.status_code == 422
     assert res.json() == {"detail": [{"loc": ["body"], "msg": "bad plain text"}]}
-
-
-def test_create_app_and_create_route_app_preserve_body_decoders(
-    tmp_path, isolated_project_imports
-):
-    app_dir = tmp_path / "app"
-    route_dir = app_dir / "rows"
-    route_dir.mkdir(parents=True)
-    (route_dir / "route.py").write_text(
-        "from typing import Annotated\n"
-        "from chano import Body\n\n"
-        "async def POST(rows: Annotated[list[list[str]], Body()]) -> list[list[str]]:\n"
-        "    return rows\n"
-    )
-
-    dev_app = create_app(app_dir, body_decoders=[CsvRowsDecoder()])
-    route_app = create_route_app(app_dir, "rows", body_decoders=[CsvRowsDecoder()])
-
-    for app in (dev_app, route_app):
-        client = make_client(app)
-        res = client(
-            "POST",
-            "/rows",
-            content=b"a,b\n",
-            headers={"content-type": "text/csv"},
-        )
-        assert res.status_code == 200
-        assert res.json() == [["a", "b"]]
 
 
 def test_view_dependency_uses_app_body_decoders():

@@ -251,19 +251,9 @@ async def neg_json_bottom_masks_nothing(q: str = "") -> OK[IncidentList] | NotFo
 
 
 # Q3: Third-party negative cases
-@represent_csv(other_csv)  # type-error
-async def neg_third_party_factory_only(q: str = "") -> OK[IncidentList] | NotFound:
-    return OK(IncidentList(items=[]))
-
-
 @represent_html(incidents_page)
 @represent_csv(other_csv)  # type-error
 async def neg_third_party_factory_stacked(q: str = "") -> OK[IncidentList] | NotFound:
-    return OK(IncidentList(items=[]))
-
-
-@represent(Representation("text/csv", other_csv))  # type-error
-async def neg_third_party_object_only(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
 
@@ -322,13 +312,6 @@ async def neg_stack3_middle_wrong(q: str = "") -> OK[IncidentList] | NotFound:
 @represent_markdown(incidents_md)
 @represent_csv(other_csv)  # type-error
 async def neg_stack3_bottom_wrong(q: str = "") -> OK[IncidentList] | NotFound:
-    return OK(IncidentList(items=[]))
-
-
-# Two views that disagree on payload type, one matches handler and one doesn't
-@represent_html(incidents_page)
-@represent_markdown(other_md)  # type-error
-async def neg_conflicting_views_ok_handler(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
 

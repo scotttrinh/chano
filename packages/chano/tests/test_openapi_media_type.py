@@ -1,6 +1,7 @@
 from typing import Annotated
 
 import msgspec
+import pytest
 
 from chano import (
     Body,
@@ -14,6 +15,7 @@ from chano import (
     representation,
 )
 from chano.status import OK, Created, NoContent, NotFound
+from tests.helpers import make_client
 
 
 class HtmlOk[T](Outcome[T]):
@@ -38,56 +40,43 @@ class Problem(msgspec.Struct):
     detail: str
 
 
-def test_openapi_emits_outcome_media_type_and_form_body():
+JSON = "application/json"
+FORM = "application/x-www-form-urlencoded"
+
+
+@pytest.mark.parametrize(
+    ("media_types", "documented", "json_status", "form_status"),
+    [
+        (None, {JSON, FORM}, 200, 200),
+        ((JSON,), {JSON}, 200, 415),
+        ((FORM,), {FORM}, 415, 200),
+        ((), set(), 415, 415),
+    ],
+)
+def test_declared_body_types_match_http_dispatch(
+    media_types, documented, json_status, form_status
+):
     app = Chano()
 
-    async def create(body: Annotated[TodoIn, Body()]) -> HtmlOk[TodoIn]:
-        return HtmlOk(body)
+    def create(body: Annotated[TodoIn, Body(media_types=media_types)]) -> TodoIn:
+        return body
 
     app.add_route("/todos", create, ["POST"])
-    spec = app.openapi()
-    op = spec["paths"]["/todos"]["post"]
-    assert "application/json" in op["requestBody"]["content"]
-    assert "application/x-www-form-urlencoded" in op["requestBody"]["content"]
+    client = make_client(app)
+    content = client("GET", "/openapi.json").json()["paths"]["/todos"]["post"][
+        "requestBody"
+    ]["content"]
+    assert content == {
+        media: {"schema": {"$ref": "#/components/schemas/TodoIn"}}
+        for media in documented
+    }
+    assert client("POST", "/todos", json={"title": "milk"}).status_code == json_status
     assert (
-        op["requestBody"]["content"]["application/x-www-form-urlencoded"]["schema"]
-        == op["requestBody"]["content"]["application/json"]["schema"]
+        client(
+            "POST", "/todos", content="title=milk", headers={"content-type": FORM}
+        ).status_code
+        == form_status
     )
-    assert "text/html" in op["responses"]["200"]["content"]
-    assert op["responses"]["200"]["content"]["text/html"] == {
-        "schema": {"type": "string"}
-    }
-
-
-def test_openapi_body_media_types_restricts_request_body_content():
-    app = Chano()
-
-    async def json_only(
-        body: Annotated[TodoIn, Body(media_types=("application/json",))],
-    ) -> JsonOk[TodoIn]:
-        return JsonOk(body)
-
-    async def form_only(
-        body: Annotated[
-            TodoIn, Body(media_types=("application/x-www-form-urlencoded",))
-        ],
-    ) -> JsonOk[TodoIn]:
-        return JsonOk(body)
-
-    app.add_route("/json-only", json_only, ["POST"])
-    app.add_route("/form-only", form_only, ["POST"])
-    spec = app.openapi()
-
-    json_op = spec["paths"]["/json-only"]["post"]
-    assert list(json_op["requestBody"]["content"]) == ["application/json"]
-    assert json_op["responses"]["200"]["content"]["application/json"] == {
-        "schema": {"$ref": "#/components/schemas/TodoIn"}
-    }
-
-    form_op = spec["paths"]["/form-only"]["post"]
-    assert list(form_op["requestBody"]["content"]) == [
-        "application/x-www-form-urlencoded"
-    ]
 
 
 def test_openapi_outcome_json_and_negotiated_media_types():
@@ -130,32 +119,15 @@ def test_openapi_body_media_types_intersects_across_consumers():
     app.add_route("/todos", create, ["POST"])
     spec = app.openapi()
     op = spec["paths"]["/todos"]["post"]
-    assert list(op["requestBody"]["content"]) == ["application/json"]
-
-
-def test_openapi_body_empty_media_types_matches_runtime():
-    from tests.helpers import make_client
-
-    app = Chano()
-
-    async def create(
-        body: Annotated[TodoIn, Body(media_types=())],
-    ) -> JsonOk[TodoIn]:
-        return JsonOk(body)
-
-    app.add_route("/none", create, ["POST"])
-    spec = app.openapi()
-    op = spec["paths"]["/none"]["post"]
-    assert op["requestBody"]["content"] == {}
-
+    assert set(op["requestBody"]["content"]) == {JSON}
     client = make_client(app)
-    res = client(
-        "POST",
-        "/none",
-        content=b'{"title": "test"}',
-        headers={"content-type": "application/json"},
+    assert client("POST", "/todos", json={"title": "milk"}).json() == {"title": "milk"}
+    assert (
+        client(
+            "POST", "/todos", content="title=milk", headers={"content-type": FORM}
+        ).status_code
+        == 415
     )
-    assert res.status_code == 415
 
 
 def test_openapi_lists_declared_representations_per_status():
@@ -224,7 +196,6 @@ def test_openapi_omits_json_when_represent_json_absent():
 
     responses = spec["paths"]["/todos"]["get"]["responses"]
     assert list(responses["200"]["content"]) == ["text/html", "text/markdown"]
-    assert "application/json" not in responses["200"]["content"]
     assert responses["200"]["content"]["text/html"] == {"schema": {"type": "string"}}
     assert responses["200"]["content"]["text/markdown"] == {
         "schema": {"type": "string"}

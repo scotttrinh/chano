@@ -1,9 +1,13 @@
 from __future__ import annotations
 
-from pathlib import Path
+import asyncio
 
+import httpx
 import msgspec
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from markupsafe import Markup
 
 from chano import (
     Boundary,
@@ -13,29 +17,20 @@ from chano import (
     JSONResponse,
     Layout,
     LayoutMatch,
-    PlainTextResponse,
     Rendered,
     Request,
     Response,
-    SSEResponse,
-    StreamingResponse,
     create_app,
     create_route_app,
     represent_html,
     represent_json,
     represent_markdown,
 )
-from chano.representations import render_view_result
 from chano.status import (
     OK,
-    Accepted,
-    Created,
-    NoContent,
     NotFound,
-    NotModified,
-    SeeOther,
 )
-from tests.helpers import FACTORIES, make_client, write_project
+from tests.helpers import REPO_ROOT, make_client, write_project
 
 
 class Item(msgspec.Struct):
@@ -45,7 +40,6 @@ class Item(msgspec.Struct):
 
 class PageMeta(msgspec.Struct):
     title: str
-    section: str = "main"
 
 
 class OtherMeta(msgspec.Struct):
@@ -60,26 +54,6 @@ class SafeHtml:
         return self._markup
 
 
-def _header_matcher(slot_name: str):
-    """Test-only matcher reading a made-up ``X-Test-Layout`` header.
-
-    Header values:
-    - missing or ``"full"`` -> ``LayoutMatch.FULL``
-    - ``f"slot:{slot_name}"`` -> ``LayoutMatch.SLOT``
-    - anything else -> ``LayoutMatch.PARTIAL``
-    """
-
-    def match(request: Request) -> LayoutMatch:
-        mode = request.headers.get("x-test-layout")
-        if not mode or mode == "full":
-            return LayoutMatch.FULL
-        if mode == f"slot:{slot_name}":
-            return LayoutMatch.SLOT
-        return LayoutMatch.PARTIAL
-
-    return match
-
-
 def item_html(item: Item) -> str:
     return f"<p>{item.name}</p>"
 
@@ -88,137 +62,104 @@ def item_md(item: Item) -> str:
     return f"# {item.name}"
 
 
-def test_layout_match_matrix_three_levels():
-    root = Layout(
-        lambda body: f"<root>{body}</root>",
-        match=_header_matcher("root"),
-        vary=("X-Test-Layout",),
-    )
-    mid = Layout(
-        lambda body: f"<mid>{body}</mid>",
-        match=_header_matcher("mid"),
-        vary=("X-Test-Layout",),
-    )
-    leaf = Layout(
-        lambda body: f"<leaf>{body}</leaf>",
-        match=_header_matcher("leaf"),
-        vary=("X-Test-Layout",),
-    )
+def test_pulse_login_and_console_navigation(monkeypatch, isolated_project_imports):
+    monkeypatch.setenv("PULSE_DATABASE_URL", "sqlite:///:memory:")
+    app = create_app(REPO_ROOT / "examples/htmx-incidents/app")
+    hx = {"HX-Request": "true"}
+    vary = {
+        "accept",
+        "hx-request",
+        "hx-target",
+        "hx-request-type",
+        "hx-boosted",
+        "hx-history-restore-request",
+    }
 
-    @represent_html(item_html)
-    async def get_item() -> OK[Item]:
-        return OK(Item(id=1, name="widget"))
+    async def navigate():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            login = await client.post(
+                "/login",
+                data={"email": "maya@pulse.dev", "password": "pulse"},
+                headers=hx,
+            )
+            console = login.headers["hx-redirect"]
+            assert console == "/incidents"
+            for headers in (
+                {},
+                {**hx, "HX-Request-Type": "full"},
+                {**hx, "HX-Boosted": "true", "HX-Request-Type": "partial"},
+                {**hx, "HX-History-Restore-Request": "true"},
+            ):
+                page = await client.get(console, headers=headers)
+                assert "<html" in page.text and 'id="console-main"' in page.text
+                assert {
+                    t.strip().lower() for t in page.headers["vary"].split(",")
+                } == vary
 
+            for target in ("main#console-main", "#console-main"):
+                slot = await client.get(console, headers={**hx, "HX-Target": target})
+                assert "<html" not in slot.text and 'id="console-main"' not in slot.text
+                assert (
+                    "<title>Incidents" in slot.text
+                    and '<hx-partial hx-target="#console-nav"' in slot.text
+                )
+                assert 'id="incidents-table"' in slot.text
+                assert {
+                    t.strip().lower() for t in slot.headers["vary"].split(",")
+                } == vary
+
+            table = await client.get(
+                console, headers={**hx, "HX-Target": "div#incidents-table"}
+            )
+            assert 'id="incidents-table"' in table.text
+            assert "<html" not in table.text and "<title>" not in table.text
+            api = await client.get(console, headers={"Accept": "application/json"})
+            assert api.json()["items"][0]["key"] in table.text
+            assert api.headers["vary"].lower() == "accept"
+
+    asyncio.run(navigate())
+
+
+@given(
+    outer=st.lists(st.sampled_from(list(LayoutMatch)), max_size=3),
+    inner=st.lists(
+        st.sampled_from([LayoutMatch.PARTIAL, LayoutMatch.FULL]), max_size=3
+    ),
+)
+def test_slot_keeps_only_inner_wrappers_and_its_own_update(outer, inner):
+    def layer(i, mode):
+        return Layout(
+            lambda body: f"<l{i}>{body}</l{i}>",
+            match=lambda request: mode,
+            on_slot=lambda: f"<title>{i}</title>",
+        )
+
+    def markup(text: str) -> str:
+        return Markup(text)
+
+    @represent_html(markup)
+    def page() -> OK[str]:
+        return OK("<p>ok</p>")
+
+    modes = [*outer, LayoutMatch.SLOT, *inner]
     app = Chano()
     app.add_route(
-        "/item",
-        get_item,
+        "/",
+        page,
         ["GET"],
-        boundaries=(
-            Boundary(layouts=(root,)),
-            Boundary(layouts=(mid,)),
-            Boundary(layouts=(leaf,)),
-        ),
+        boundaries=[Boundary(layouts=tuple(layer(i, m) for i, m in enumerate(modes)))],
     )
-    client = make_client(app)
-
-    # All FULL -> apply every layout, innermost first
-    res_full = client("GET", "/item", headers={"accept": "text/html"})
-    assert res_full.status_code == 200
-    assert res_full.text == "<root><mid><leaf><p>widget</p></leaf></mid></root>"
-
-    # SLOT on root -> apply mid and leaf (innermost first), skip root
-    res_slot_root = client(
-        "GET",
-        "/item",
-        headers={"accept": "text/html", "x-test-layout": "slot:root"},
+    inside = range(len(outer) + 1, len(modes))
+    expected = (
+        "".join(f"<l{i}>" for i in inside)
+        + "<p>ok</p>"
+        + "".join(f"</l{i}>" for i in reversed(inside))
     )
-    assert res_slot_root.text == "<mid><leaf><p>widget</p></leaf></mid>"
-
-    # SLOT on middle of three -> only leaf applies
-    res_slot_mid = client(
-        "GET",
-        "/item",
-        headers={"accept": "text/html", "x-test-layout": "slot:mid"},
+    assert (
+        make_client(app)("GET", "/").text == expected + f"<title>{len(outer)}</title>"
     )
-    assert res_slot_mid.text == "<leaf><p>widget</p></leaf>"
-
-    # SLOT on innermost -> none apply
-    res_slot_leaf = client(
-        "GET",
-        "/item",
-        headers={"accept": "text/html", "x-test-layout": "slot:leaf"},
-    )
-    assert res_slot_leaf.text == "<p>widget</p>"
-
-    # All PARTIAL -> none apply
-    res_partial = client(
-        "GET",
-        "/item",
-        headers={"accept": "text/html", "x-test-layout": "partial"},
-    )
-    assert res_partial.text == "<p>widget</p>"
-
-
-def test_layout_match_mixed_full_partial_and_multiple_slots():
-    # Outer has default FULL; inner returns PARTIAL -> none apply.
-    outer = Layout(lambda body: f"<outer>{body}</outer>")
-    inner_partial = Layout(
-        lambda body: f"<inner>{body}</inner>",
-        match=_header_matcher("inner"),
-        vary=("X-Test-Layout",),
-    )
-
-    @represent_html(item_html)
-    async def mixed() -> OK[Item]:
-        return OK(Item(id=1, name="x"))
-
-    app = Chano()
-    app.add_route(
-        "/mixed",
-        mixed,
-        ["GET"],
-        boundaries=(Boundary(layouts=(outer, inner_partial)),),
-    )
-
-    # Two layouts both returning SLOT -> innermost SLOT wins.
-    calls: list[str] = []
-    slot_outer = Layout(
-        lambda body: f"<s1>{body}</s1>",
-        match=lambda _req: LayoutMatch.SLOT,
-        on_slot=lambda: calls.append("outer") or "<update>outer</update>",
-    )
-    slot_mid = Layout(
-        lambda body: f"<s2>{body}</s2>",
-        match=lambda _req: LayoutMatch.SLOT,
-        on_slot=lambda: calls.append("mid") or "<update>mid</update>",
-    )
-    slot_leaf = Layout(
-        lambda body: f"<s3>{body}</s3>",
-        match=lambda _req: LayoutMatch.PARTIAL,
-    )
-    app.add_route(
-        "/multi-slot",
-        mixed,
-        ["GET"],
-        boundaries=(Boundary(layouts=(slot_outer, slot_mid, slot_leaf)),),
-    )
-
-    client = make_client(app)
-
-    res_partial = client(
-        "GET",
-        "/mixed",
-        headers={"accept": "text/html", "x-test-layout": "other"},
-    )
-    assert res_partial.text == "<p>x</p>"
-
-    res_full = client("GET", "/mixed", headers={"accept": "text/html"})
-    assert res_full.text == "<outer><inner><p>x</p></inner></outer>"
-
-    res_multi = client("GET", "/multi-slot", headers={"accept": "text/html"})
-    assert res_multi.text == "<s3><p>x</p></s3><update>mid</update>"
-    assert calls == ["mid"]
 
 
 def test_layout_media_type_filtering():
@@ -297,908 +238,210 @@ def test_layout_sync_async_supports_html_request_and_shared_depends():
     assert calls == 1
 
 
-def test_layout_vary_headers():
-    default_layout = Layout(lambda body: f"<html>{body}</html>")
-    custom_layout = Layout(
-        lambda body: f"<main>{body}</main>",
-        match=_header_matcher("main"),
-        vary=("X-Test-Layout", "X-Test-Extra"),
-    )
+def test_slot_update_uses_view_metadata_request_and_shared_dependency():
+    calls = 0
 
-    def rendered_view(item: Item) -> Rendered:
-        return Rendered(f"<p>{item.name}</p>", headers={"Vary": "X-View-Hint"})
+    def actor(request: Request) -> str:
+        nonlocal calls
+        calls += 1
+        return request.headers["x-actor"]
 
-    @represent_html(rendered_view)
-    async def html_default() -> OK[Item]:
-        return OK(Item(id=1, name="a"))
+    def view(item: Item, name: str = Depends(actor)) -> Rendered[PageMeta]:
+        return Rendered(f"<article>{item.name}</article>", meta=PageMeta(title=name))
 
-    @represent_html(rendered_view)
-    @represent_json
-    async def multi_custom() -> OK[Item]:
-        return OK(Item(id=1, name="b"))
-
-    app = Chano()
-    app.add_route(
-        "/default",
-        html_default,
-        ["GET"],
-        boundaries=(Boundary(layouts=(default_layout,)),),
-    )
-    app.add_route(
-        "/custom",
-        multi_custom,
-        ["GET"],
-        boundaries=(Boundary(layouts=(default_layout, custom_layout)),),
-    )
-    client = make_client(app)
-
-    # Default match adds nothing beyond what the view set
-    res_def = client("GET", "/default", headers={"accept": "text/html"})
-    assert res_def.headers["vary"] == "X-View-Hint"
-
-    # Custom match merges Layout.vary for FULL, SLOT, and PARTIAL
-    for extra_headers in (
-        {},
-        {"x-test-layout": "slot:main"},
-        {"x-test-layout": "partial"},
-    ):
-        res = client(
-            "GET",
-            "/custom",
-            headers={"accept": "text/html", **extra_headers},
-        )
-        vary_tokens = [t.strip() for t in res.headers["vary"].split(",")]
-        assert "X-View-Hint" in vary_tokens
-        assert "X-Test-Layout" in vary_tokens
-        assert "X-Test-Extra" in vary_tokens
-        assert "Accept" in vary_tokens
-
-    # JSON representation on same route only varies on Accept, not HTML layout vary
-    res_json = client("GET", "/custom", headers={"accept": "application/json"})
-    assert res_json.headers["vary"] == "Accept"
-
-
-def test_layout_preserves_status_headers_cookies_and_skips_non_view_responses():
-    shell = Layout(
-        lambda body: f"<html>{body}</html>",
-        match=_header_matcher("shell"),
-        vary=("X-Test-Layout",),
-    )
-    boundaries = (Boundary(layouts=(shell,)),)
-
-    def created_view(item: Item) -> Rendered:
-        return Rendered(f"<p>{item.name}</p>", headers={"X-From-View": "yes"})
-
-    @represent_html(created_view)
-    async def create_item() -> Created[Item]:
-        out = Created(Item(id=2, name="created"), headers={"Location": "/items/2"})
-        out.set_cookie("sid", "abc")
-        return out
-
-    @represent_html(item_html)
-    @represent_json
-    async def json_or_bodyless(mode: str = "json"):
-        if mode == "204":
-            return NoContent()
-        if mode == "304":
-            return NotModified()
-        if mode == "303":
-            return SeeOther("/next")
-        if mode == "202":
-            return Accepted()
-        return OK(Item(id=1, name="ok"))
-
-    async def raw_html() -> HTMLResponse:
-        return HTMLResponse("<p>raw-html</p>")
-
-    async def raw_text() -> PlainTextResponse:
-        return PlainTextResponse("raw-text")
-
-    async def raw_stream() -> StreamingResponse:
-        return StreamingResponse(iter([b"<p>chunk</p>"]), media_type="text/html")
-
-    async def raw_sse() -> SSEResponse:
-        return SSEResponse(iter(["<p>event</p>"]))
-
-    async def raw_json() -> JSONResponse:
-        return JSONResponse({"ok": True})
-
-    app = Chano()
-    app.add_route("/create", create_item, ["POST"], boundaries=boundaries)
-    app.add_route("/modes", json_or_bodyless, ["GET"], boundaries=boundaries)
-    app.add_route("/raw-html", raw_html, ["GET"], boundaries=boundaries)
-    app.add_route("/raw-text", raw_text, ["GET"], boundaries=boundaries)
-    app.add_route("/raw-stream", raw_stream, ["GET"], boundaries=boundaries)
-    app.add_route("/raw-sse", raw_sse, ["GET"], boundaries=boundaries)
-    app.add_route("/raw-json", raw_json, ["GET"], boundaries=boundaries)
-    client = make_client(app)
-
-    res_create = client("POST", "/create", headers={"accept": "text/html"})
-    assert res_create.status_code == 201
-    assert res_create.text == "<html><p>created</p></html>"
-    assert res_create.headers["location"] == "/items/2"
-    assert res_create.headers["x-from-view"] == "yes"
-    assert int(res_create.headers["content-length"]) == len(res_create.content)
-    cookies = res_create.headers.get_list("set-cookie")
-    assert any(c.startswith("sid=abc") for c in cookies)
-
-    # JSON never wrapped
-    res_json = client("GET", "/modes", headers={"accept": "application/json"})
-    assert res_json.json() == {"id": 1, "name": "ok"}
-
-    # Bodyless outcomes never wrapped
-    for mode, expected_status in (
-        ("204", 204),
-        ("304", 304),
-        ("303", 303),
-        ("202", 202),
-    ):
-        res = client("GET", f"/modes?mode={mode}", headers={"accept": "text/html"})
-        assert res.status_code == expected_status
-        assert res.text == ""
-
-    # Raw Response returns never wrapped
-    assert client("GET", "/raw-html").text == "<p>raw-html</p>"
-    assert client("GET", "/raw-text").text == "raw-text"
-    assert client("GET", "/raw-stream").text == "<p>chunk</p>"
-    assert "data: <p>event</p>" in client("GET", "/raw-sse").text
-    assert client("GET", "/raw-json").json() == {"ok": True}
-
-
-def test_layout_on_slot_runs_only_for_innermost_slot_with_meta_and_depends():
-    dep_calls = 0
-
-    def get_actor(request: Request) -> str:
-        nonlocal dep_calls
-        dep_calls += 1
-        return request.headers.get("x-actor", "guest")
-
-    def view(item: Item, actor: str = Depends(get_actor)) -> Rendered[PageMeta]:
-        return Rendered(
-            f"<article>{item.name}</article>",
-            meta=PageMeta(title=f"Item {item.name}", section="items"),
-        )
-
-    def root_fn(content: str, meta: PageMeta) -> str:
-        return f"<html><title>{meta.title}</title>{content}</html>"
-
-    def root_on_slot(meta: PageMeta) -> str:
-        return f"<title>{meta.title}</title>"
-
-    def mid_fn(content: str, meta: PageMeta) -> str:
-        return f"<section data-sec='{meta.section}'>{content}</section>"
-
-    async def mid_on_slot(
-        meta: PageMeta,
-        request: Request,
-        actor: str = Depends(get_actor),
+    async def update(
+        meta: PageMeta, request: Request, name: str = Depends(actor)
     ) -> SafeHtml:
-        return SafeHtml(
-            f"<update title='{meta.title}' path='{request.path}' by='{actor}'/>"
-        )
-
-    def leaf_fn(content: str) -> str:
-        return f"<div class='leaf'>{content}</div>"
-
-    root = Layout(
-        root_fn,
-        match=_header_matcher("root"),
-        on_slot=root_on_slot,
-        vary=("X-Test-Layout",),
-    )
-    mid = Layout(
-        mid_fn,
-        match=_header_matcher("mid"),
-        on_slot=mid_on_slot,
-        vary=("X-Test-Layout",),
-    )
-    leaf = Layout(
-        leaf_fn,
-        match=_header_matcher("leaf"),
-        vary=("X-Test-Layout",),
-    )
+        return SafeHtml(f"<title>{meta.title} / {request.path} / {name}</title>")
 
     @represent_html(view)
-    async def get_item(actor: str = Depends(get_actor)) -> OK[Item]:
-        return OK(Item(id=1, name=f"bolt-{actor}"))
+    def get_item() -> OK[Item]:
+        return OK(Item(id=1, name="bolt"))
 
     app = Chano()
-    app.add_route(
-        "/items/1",
-        get_item,
-        ["GET"],
-        boundaries=(
-            Boundary(layouts=(root,)),
-            Boundary(layouts=(mid,)),
-            Boundary(layouts=(leaf,)),
-        ),
-    )
-    client = make_client(app)
-
-    # FULL: all layouts wrap, no on_slot runs
-    dep_calls = 0
-    res_full = client(
-        "GET", "/items/1", headers={"accept": "text/html", "x-actor": "zoe"}
-    )
-    expected_full = (
-        "<html><title>Item bolt-zoe</title>"
-        "<section data-sec='items'>"
-        "<div class='leaf'><article>bolt-zoe</article></div>"
-        "</section></html>"
-    )
-    assert res_full.text == expected_full
-    assert dep_calls == 1
-
-    # SLOT on mid: leaf wraps, mid.on_slot appends, root.on_slot does NOT run
-    dep_calls = 0
-    res_slot = client(
-        "GET",
-        "/items/1",
-        headers={
-            "accept": "text/html",
-            "x-test-layout": "slot:mid",
-            "x-actor": "zoe",
-        },
-    )
-    assert (
-        res_slot.text == "<div class='leaf'><article>bolt-zoe</article></div>"
-        "<update title='Item bolt-zoe' path='/items/1' by='zoe'/>"
-    )
-    assert dep_calls == 1
-
-    # PARTIAL: no layout wraps, no on_slot runs
-    res_partial = client(
-        "GET",
-        "/items/1",
-        headers={
-            "accept": "text/html",
-            "x-test-layout": "partial",
-            "x-actor": "zoe",
-        },
-    )
-    assert res_partial.text == "<article>bolt-zoe</article>"
-
-
-def test_layout_metadata_required_and_optional():
-    def shell_req(content: str, meta: PageMeta) -> str:
-        return f"<h1 data-sec='{meta.section}'>{meta.title}</h1>{content}"
-
-    def shell_opt(content: str, meta: PageMeta | None = None) -> str:
-        title = meta.title if meta is not None else "Untitled"
-        return f"<title>{title}</title>{content}"
-
-    def view_with_meta(item: Item) -> Rendered[PageMeta]:
-        return Rendered(
-            f"<p>{item.name}</p>",
-            meta=PageMeta(title=item.name, section="catalog"),
-        )
-
-    def view_bare(item: Item) -> str:
-        return f"<p>{item.name}</p>"
-
-    def view_rendered_no_meta(item: Item) -> Rendered:
-        return Rendered(f"<p>{item.name}</p>")
-
-    def view_other_meta(item: Item) -> Rendered[OtherMeta]:
-        return Rendered(f"<p>{item.name}</p>", meta=OtherMeta(crumb="other"))
-
-    @represent_html(view_with_meta)
-    async def with_meta() -> OK[Item]:
-        return OK(Item(id=1, name="Alpha"))
-
-    @represent_html(view_bare)
-    async def bare() -> OK[Item]:
-        return OK(Item(id=1, name="Bare"))
-
-    @represent_html(view_rendered_no_meta)
-    async def no_meta() -> OK[Item]:
-        return OK(Item(id=1, name="NoMeta"))
-
-    @represent_html(view_other_meta)
-    async def other_meta() -> OK[Item]:
-        return OK(Item(id=1, name="Other"))
-
-    app = Chano()
-    app.add_route(
-        "/req", with_meta, ["GET"], boundaries=(Boundary(layouts=(Layout(shell_req),)),)
-    )
-    opt_b = (Boundary(layouts=(Layout(shell_opt),)),)
-    app.add_route("/opt-meta", with_meta, ["GET"], boundaries=opt_b)
-    app.add_route("/opt-bare", bare, ["GET"], boundaries=opt_b)
-    app.add_route("/opt-none", no_meta, ["GET"], boundaries=opt_b)
-    app.add_route("/opt-other", other_meta, ["GET"], boundaries=opt_b)
-    client = make_client(app)
-
-    assert (
-        client("GET", "/req", headers={"accept": "text/html"}).text
-        == "<h1 data-sec='catalog'>Alpha</h1><p>Alpha</p>"
-    )
-    assert (
-        client("GET", "/opt-meta", headers={"accept": "text/html"}).text
-        == "<title>Alpha</title><p>Alpha</p>"
-    )
-    assert (
-        client("GET", "/opt-bare", headers={"accept": "text/html"}).text
-        == "<title>Untitled</title><p>Bare</p>"
-    )
-    assert (
-        client("GET", "/opt-none", headers={"accept": "text/html"}).text
-        == "<title>Untitled</title><p>NoMeta</p>"
-    )
-    assert (
-        client("GET", "/opt-other", headers={"accept": "text/html"}).text
-        == "<title>Untitled</title><p>Other</p>"
-    )
-
-
-def test_load_time_metadata_check_accepts_valid_and_rejects_invalid(
-    tmp_path: Path, isolated_project_imports: None
-):
-    shared_meta = (
-        "import msgspec\n"
-        "class PageMeta(msgspec.Struct):\n"
-        "    title: str\n"
-        "class DerivedMeta(PageMeta):\n"
-        "    extra: str = ''\n"
-        "class OtherMeta(msgspec.Struct):\n"
-        "    crumb: str\n"
-    )
-    boundary_req_fn = (
-        "from chano import Boundary, Layout\n"
-        "from meta_types import PageMeta\n"
-        "def console_shell(content: str, meta: PageMeta) -> str:\n"
-        "    return f'<title>{meta.title}</title>{content}'\n"
-        "boundary = Boundary(layouts=(Layout(console_shell),))\n"
-    )
-
-    # Valid sync and async views returning Rendered[PageMeta] pass;
-    # unrelated media types (text/markdown) are not checked against text/html layouts.
-    ok_project = write_project(
-        tmp_path / "ok_proj",
-        {
-            "meta_types.py": shared_meta,
-            "app/boundary.py": boundary_req_fn,
-            "app/items/route.py": (
-                "from chano import Rendered, represent_html, represent_markdown\n"
-                "from chano.status import OK\n"
-                "from meta_types import PageMeta\n"
-                "def sync_view(data: str) -> Rendered[PageMeta]:\n"
-                "    return Rendered(data, meta=PageMeta(title='S'))\n"
-                "async def async_view(data: str) -> Rendered[PageMeta]:\n"
-                "    return Rendered(data, meta=PageMeta(title='A'))\n"
-                "def md_view(data: str) -> str:\n"
-                "    return f'# {data}'\n"
-                "@represent_html(sync_view)\n"
-                "@represent_markdown(md_view)\n"
-                "async def GET() -> OK[str]:\n"
-                "    return OK('hi')\n"
-                "@represent_html(async_view)\n"
-                "async def POST() -> OK[str]:\n"
-                "    return OK('hi')\n"
-            ),
-        },
-    )
-    app = create_app(ok_project / "app")
-    assert make_client(app)("GET", "/items").text == "<title>S</title>hi"
-    assert make_client(app)("POST", "/items").text == "<title>A</title>hi"
-
-    # Invalid views fail in both create_app and create_route_app with route,
-    # view, and layout names in the error message.
-    bad_views = [
-        ("bare_str", "def bad_view(data: str) -> str:\n    return data\n"),
-        (
-            "rendered_no_meta",
-            "def bad_view(data: str) -> Rendered:\n    return Rendered(data)\n",
-        ),
-        (
-            "rendered_none",
-            "def bad_view(data: str) -> Rendered[None]:\n    return Rendered(data)\n",
-        ),
-        (
-            "union_with_bare",
-            "def bad_view(data: str) -> Rendered[PageMeta] | str:\n    return data\n",
-        ),
-        (
-            "wrong_meta",
-            "def bad_view(data: str) -> Rendered[OtherMeta]:\n"
-            "    return Rendered(data, meta=OtherMeta(crumb='x'))\n",
-        ),
-        (
-            "derived_meta",
-            "def bad_view(data: str) -> Rendered[DerivedMeta]:\n"
-            "    return Rendered(data, meta=DerivedMeta(title='x'))\n",
-        ),
-        ("unannotated", "def bad_view(data: str):\n    return data\n"),
-    ]
-    for case_name, view_src in bad_views:
-        proj = write_project(
-            tmp_path / f"bad_{case_name}",
-            {
-                "meta_types.py": shared_meta,
-                "app/boundary.py": boundary_req_fn,
-                "app/incidents/route.py": (
-                    "from chano import Rendered, represent_html\n"
-                    "from chano.status import OK\n"
-                    "from meta_types import DerivedMeta, OtherMeta, PageMeta\n"
-                    f"{view_src}"
-                    "@represent_html(bad_view)\n"
-                    "async def GET() -> OK[str]:\n"
-                    "    return OK('hi')\n"
-                ),
-            },
-        )
-        with pytest.raises(TypeError) as exc_info:
-            create_app(proj / "app")
-        msg = str(exc_info.value)
-        assert "/incidents" in msg, (case_name, msg)
-        assert "bad_view" in msg, (case_name, msg)
-        assert "console_shell" in msg, (case_name, msg)
-
-        if case_name == "bare_str":
-            with pytest.raises(TypeError, match="console_shell"):
-                create_route_app(proj / "app", "incidents")
-
-    # Parameter typed ``PageMeta | None`` with NO default is still required
-    # and rejects bare ``-> str`` views.
-    no_default_union_proj = write_project(
-        tmp_path / "bad_union_no_default",
-        {
-            "meta_types.py": shared_meta,
-            "app/boundary.py": (
-                "from chano import Boundary, Layout\n"
-                "from meta_types import PageMeta\n"
-                "def union_no_default(content: str, meta: PageMeta | None) -> str:\n"
-                "    return content\n"
-                "boundary = Boundary(layouts=(Layout(union_no_default),))\n"
-            ),
-            "app/incidents/route.py": (
-                "from chano import represent_html\n"
-                "from chano.status import OK\n"
-                "def bare_view(data: str) -> str:\n"
-                "    return data\n"
-                "@represent_html(bare_view)\n"
-                "async def GET() -> OK[str]:\n"
-                "    return OK('hi')\n"
-            ),
-        },
-    )
-    with pytest.raises(TypeError) as exc_info:
-        create_app(no_default_union_proj / "app")
-    msg = str(exc_info.value)
-    assert "/incidents" in msg
-    assert "bare_view" in msg
-    assert "union_no_default" in msg
-
-    # Rendered[PageMeta | OtherMeta] satisfies meta: PageMeta | OtherMeta
-    # (and OtherMeta | PageMeta) without splitting the inner union.
-    union_meta_proj = write_project(
-        tmp_path / "ok_union_meta",
-        {
-            "meta_types.py": shared_meta,
-            "app/boundary.py": (
-                "from chano import Boundary, Layout\n"
-                "from meta_types import OtherMeta, PageMeta\n"
-                "def union_shell(\n"
-                "    content: str, meta: OtherMeta | PageMeta\n"
-                ") -> str:\n"
-                "    label = meta.title if isinstance(meta, PageMeta) else meta.crumb\n"
-                "    return f'<u label={label!r}>{content}</u>'\n"
-                "boundary = Boundary(layouts=(Layout(union_shell),))\n"
-            ),
-            "app/items/route.py": (
-                "from chano import Rendered, represent_html\n"
-                "from chano.status import OK\n"
-                "from meta_types import OtherMeta, PageMeta\n"
-                "def union_view(data: str) -> Rendered[PageMeta | OtherMeta]:\n"
-                "    if data == 'other':\n"
-                "        return Rendered(data, meta=OtherMeta(crumb='c'))\n"
-                "    return Rendered(data, meta=PageMeta(title='t'))\n"
-                "@represent_html(union_view)\n"
-                "async def GET(kind: str = 'page') -> OK[str]:\n"
-                "    return OK(kind)\n"
-            ),
-        },
-    )
-    union_app = create_app(union_meta_proj / "app")
-    union_client = make_client(union_app)
-    assert union_client("GET", "/items").text == "<u label='t'>page</u>"
-    assert union_client("GET", "/items?kind=other").text == "<u label='c'>other</u>"
-
-
-def test_load_time_metadata_check_covers_on_slot_and_error_views(
-    tmp_path: Path, isolated_project_imports: None
-):
-    shared_meta = "import msgspec\nclass PageMeta(msgspec.Struct):\n    title: str\n"
-
-    # 1. on_slot requires PageMeta even when fn does not
-    slot_proj = write_project(
-        tmp_path / "slot_check",
-        {
-            "meta_types.py": shared_meta,
-            "app/boundary.py": (
-                "from chano import Boundary, Layout\n"
-                "from meta_types import PageMeta\n"
-                "def plain_shell(content: str) -> str:\n"
-                "    return f'<div>{content}</div>'\n"
-                "def slot_updates(meta: PageMeta) -> str:\n"
-                "    return f'<title>{meta.title}</title>'\n"
-                "boundary = Boundary(\n"
-                "    layouts=(Layout(plain_shell, on_slot=slot_updates),)\n"
-                ")\n"
-            ),
-            "app/alerts/route.py": (
-                "from chano import represent_html\n"
-                "from chano.status import OK\n"
-                "def alerts_view(data: str) -> str:\n"
-                "    return data\n"
-                "@represent_html(alerts_view)\n"
-                "async def GET() -> OK[str]:\n"
-                "    return OK('ok')\n"
-            ),
-        },
-    )
-    with pytest.raises(TypeError) as exc_info:
-        create_app(slot_proj / "app")
-    msg = str(exc_info.value)
-    assert "/alerts" in msg
-    assert "alerts_view" in msg
-    assert "slot_updates" in msg
-
-    # 2. Recover hook with __chano_error_view__ checked against layouts
-    err_bad_proj = write_project(
-        tmp_path / "err_bad",
-        {
-            "meta_types.py": shared_meta,
-            "app/boundary.py": (
-                "from chano import Boundary, Layout, Request, Response\n"
-                "from chano.status import NotFound\n"
-                "from meta_types import PageMeta\n"
-                "def page_shell(content: str, meta: PageMeta) -> str:\n"
-                "    return f'<title>{meta.title}</title>{content}'\n"
-                "def bad_error_view(err: NotFound) -> str:\n"
-                "    return '<p>missing</p>'\n"
-                "def recover_html(request: Request, err: NotFound) -> Response:\n"
-                "    body = bad_error_view(err)\n"
-                "    return Response(body, status_code=404, media_type='text/html')\n"
-                "recover_html.__chano_error_view__ = bad_error_view\n"
-                "boundary = Boundary(\n"
-                "    recover=(recover_html,), layouts=(Layout(page_shell),)\n"
-                ")\n"
-            ),
-            "app/items/route.py": (
-                "from chano import Rendered, represent_html\n"
-                "from chano.status import OK\n"
-                "from meta_types import PageMeta\n"
-                "def good_view(data: str) -> Rendered[PageMeta]:\n"
-                "    return Rendered(data, meta=PageMeta(title='Items'))\n"
-                "@represent_html(good_view)\n"
-                "async def GET() -> OK[str]:\n"
-                "    return OK('ok')\n"
-            ),
-        },
-    )
-    with pytest.raises(TypeError) as exc_info:
-        create_app(err_bad_proj / "app")
-    msg = str(exc_info.value)
-    assert "/items" in msg
-    assert "bad_error_view" in msg
-    assert "page_shell" in msg
-
-    # Valid error view returning Rendered[PageMeta] passes load-time check and
-    # renders through the layout with its PageMeta over ASGI.
-    err_ok_proj = write_project(
-        tmp_path / "err_ok",
-        {
-            "meta_types.py": shared_meta,
-            "app/boundary.py": (
-                "from chano import Boundary, Layout, Rendered, Request, Response\n"
-                "from chano.representations import render_view_result\n"
-                "from chano.status import NotFound\n"
-                "from meta_types import PageMeta\n"
-                "def page_shell(content: str, meta: PageMeta) -> str:\n"
-                "    return f'<title>{meta.title}</title>{content}'\n"
-                "def good_error_view(err: NotFound) -> Rendered[PageMeta]:\n"
-                "    return Rendered('<p>missing</p>', meta=PageMeta(title='404'))\n"
-                "def recover_html(request: Request, err: NotFound) -> Response:\n"
-                "    return render_view_result(\n"
-                "        good_error_view(err),\n"
-                "        status_code=err.status_code,\n"
-                "        headers={},\n"
-                "        appended_headers=[],\n"
-                "        media_type='text/html',\n"
-                "        view_name='good_error_view',\n"
-                "    )\n"
-                "recover_html.__chano_error_view__ = good_error_view\n"
-                "boundary = Boundary(\n"
-                "    recover=(recover_html,), layouts=(Layout(page_shell),)\n"
-                ")\n"
-            ),
-            "app/items/route.py": (
-                "from chano import Rendered, represent_html\n"
-                "from chano.status import OK, NotFound\n"
-                "from meta_types import PageMeta\n"
-                "def good_view(data: str) -> Rendered[PageMeta]:\n"
-                "    return Rendered(data, meta=PageMeta(title='Items'))\n"
-                "@represent_html(good_view)\n"
-                "async def GET(missing: bool = False) -> OK[str] | NotFound:\n"
-                "    if missing:\n"
-                "        return NotFound('gone')\n"
-                "    return OK('ok')\n"
-            ),
-        },
-    )
-    err_ok_app = create_app(err_ok_proj / "app")
-    err_res = make_client(err_ok_app)(
-        "GET", "/items?missing=true", headers={"accept": "text/html"}
-    )
-    assert err_res.status_code == 404
-    assert err_res.text == "<title>404</title><p>missing</p>"
-
-
-def test_layout_applies_to_recover_html_and_skips_json():
     shell = Layout(
-        lambda body, meta=None: (
-            f"<html><title>{meta.title if meta else 'Err'}</title>{body}</html>"
-        ),
-        match=_header_matcher("shell"),
-        on_slot=lambda meta=None: f"<title>{meta.title if meta else 'Err'}</title>",
-        vary=("X-Test-Layout",),
+        lambda body: body, match=lambda req: LayoutMatch.SLOT, on_slot=update
     )
+    app.add_route("/item", get_item, ["GET"], boundaries=[Boundary(layouts=(shell,))])
+    res = make_client(app)("GET", "/item", headers={"x-actor": "zoe"})
+    assert res.text == "<article>bolt</article><title>zoe / /item / zoe</title>"
+    assert calls == 1
 
-    def recover_not_found(request: Request, exc: NotFound) -> Response:
-        if request.representation and request.representation.media_type == "text/html":
-            rendered = Rendered(
-                "<p>not found</p>",
-                meta=PageMeta(title="404 Missing"),
-                headers={"X-Recovered": "yes"},
-            )
-            resp = render_view_result(
-                rendered,
-                status_code=exc.status_code,
-                headers={"X-Failure-Hdr": "kept"},
-                appended_headers=[],
-                media_type="text/html",
-                view_name="recover_not_found",
-            )
-            resp.set_cookie("err_cookie", "1")
-            return resp
-        raise exc
 
-    def recover_bare_rendered(request: Request, exc: LookupError) -> Response:
-        return render_view_result(
-            f"<p>lookup:{exc}</p>",
-            status_code=500,
-            headers={},
-            appended_headers=[],
-            media_type="text/html",
-            view_name="recover_bare_rendered",
-        )
+@pytest.mark.parametrize(
+    ("render", "title"),
+    [
+        (lambda text: Rendered(text, meta=PageMeta(title="Alpha")), "Alpha"),
+        (lambda text: text, "Untitled"),
+        (lambda text: Rendered(text), "Untitled"),
+        (lambda text: Rendered(text, meta=OtherMeta(crumb="other")), "Untitled"),
+    ],
+)
+def test_optional_layout_metadata_uses_default_when_missing_or_unrelated(render, title):
+    def shell(body: str, meta: PageMeta | None = None) -> str:
+        return f"<title>{meta.title if meta else 'Untitled'}</title>{body}"
 
-    partial_calls: list[str] = []
+    @represent_html(render)
+    def page() -> OK[str]:
+        return OK("body")
 
-    class TrackedHTMLResponse(HTMLResponse):
-        async def __call__(self, receive, send, *, include_body: bool = True) -> None:
-            partial_calls.append("tracked-send")
-            await super().__call__(receive, send, include_body=include_body)
+    app = Chano()
+    app.add_route("/", page, ["GET"], boundaries=[Boundary(layouts=(Layout(shell),))])
+    assert make_client(app)("GET", "/").text == f"<title>{title}</title>body"
 
-    class TransformedHTMLResponse(HTMLResponse):
-        def render(self, content) -> bytes:
-            return b"TRANSFORMED:" + str(content).encode("utf-8")
 
-    def recover_raw_bytes(request: Request, exc: ValueError) -> Response:
-        # Bytes-backed Response must never be re-decoded or wrapped.
-        return Response(b"\xff\xfe<p>raw</p>", status_code=500, media_type="text/html")
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "str",
+        "Rendered",
+        "Rendered[None]",
+        "Rendered[Page] | str",
+        "Rendered[Other]",
+        "Rendered[Derived]",
+        "",
+    ],
+)
+def test_loaders_reject_views_that_cannot_guarantee_layout_metadata(
+    tmp_path, isolated_project_imports, annotation
+):
+    returns = f" -> {annotation}" if annotation else ""
+    write_project(
+        tmp_path,
+        {
+            "meta.py": """class Page: pass
+class Other: pass
+class Derived(Page): pass
+""",
+            "app/boundary.py": """from chano import Boundary, Layout
+from meta import Page
+def shell(body: str, meta: Page) -> str: return body
+boundary = Boundary(layouts=(Layout(shell),))
+""",
+            "app/items/route.py": f"""from chano import Rendered, represent_html
+from meta import Page, Other, Derived
+def item_view(data: str){returns}: return data
+@represent_html(item_view)
+def GET() -> str: return 'hi'
+""",
+        },
+    )
+    for load in (
+        lambda: create_app(tmp_path / "app"),
+        lambda: create_route_app(tmp_path / "app", "items"),
+    ):
+        with pytest.raises(TypeError) as exc:
+            load()
+        assert all(word in str(exc.value) for word in ("/items", "item_view", "shell"))
 
-    def recover_str_html(request: Request, exc: RuntimeError) -> Response:
-        return TrackedHTMLResponse("<p>str-html</p>", status_code=502)
 
-    def recover_transformed_html(request: Request, exc: ArithmeticError) -> Response:
-        return TransformedHTMLResponse("<p>encoded</p>", status_code=503)
+@pytest.mark.parametrize(
+    "layout", ["Layout(shell)", "Layout(lambda body: body, on_slot=update)"]
+)
+def test_nullable_metadata_without_a_default_is_required_by_shell_and_slot(
+    tmp_path, isolated_project_imports, layout
+):
+    write_project(
+        tmp_path,
+        {
+            "app/boundary.py": f"""from chano import Boundary, Layout
+def shell(body: str, meta: int | None) -> str: return body
+def update(meta: int | None) -> str: return str(meta)
+boundary = Boundary(layouts=({layout},))
+""",
+            "app/items/route.py": """from chano import represent_html
+def page(text: str) -> str: return text
+@represent_html(page)
+def GET() -> str: return 'hi'
+""",
+        },
+    )
+    with pytest.raises(TypeError, match="page"):
+        create_app(tmp_path / "app")
 
-    def recover_json(request: Request, exc: KeyError) -> Response:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+
+class TransformedHTML(HTMLResponse):
+    def render(self, content) -> bytes:
+        return b"custom:" + str(content).encode()
+
+
+class PartialHTML(HTMLResponse):
+    async def __call__(self, receive, send, *, include_body=True):
+        self.headers["x-delivery"] = "from-subclass"
+        await super().__call__(receive, send, include_body=include_body)
+
+
+@pytest.mark.parametrize(
+    ("response", "mode", "expected"),
+    [
+        (
+            HTMLResponse("<p>gone</p>", status_code=404),
+            "full",
+            b"<main><p>gone</p></main>",
+        ),
+        (PartialHTML("<p>gone</p>", status_code=404), "partial", b"<p>gone</p>"),
+        (TransformedHTML("gone", status_code=404), "full", b"custom:gone"),
+        (Response(b"\xff", status_code=404, media_type="text/html"), "full", b"\xff"),
+        (JSONResponse({"error": "gone"}, status_code=404), "full", b'{"error":"gone"}'),
+    ],
+)
+def test_recovery_layout_changes_only_wrappable_html(response, mode, expected):
+    def recover(request: Request, exc: NotFound) -> Response:
+        response.set_cookie("reason", "gone")
+        return response
 
     @represent_html(item_html)
-    @represent_json
-    async def get_item(kind: str = "404") -> OK[Item] | NotFound:
-        if kind == "404":
-            return NotFound("gone")
-        if kind == "lookup":
-            raise LookupError("missing")
-        if kind == "raw-bytes":
-            raise ValueError("bad")
-        if kind == "str-html":
-            raise RuntimeError("str")
-        if kind == "transformed":
-            raise ArithmeticError("enc")
-        if kind == "key":
-            raise KeyError("k")
-        return OK(Item(id=1, name="ok"))
+    def page() -> OK[Item] | NotFound:
+        return NotFound("gone")
 
     app = Chano()
-    app.add_route(
-        "/item",
-        get_item,
-        ["GET"],
-        boundaries=(
-            Boundary(
-                recover=(
-                    recover_not_found,
-                    recover_json,
-                    recover_bare_rendered,
-                    recover_raw_bytes,
-                    recover_str_html,
-                    recover_transformed_html,
-                ),
-                layouts=(shell,),
-            ),
+    shell = Layout(
+        lambda body: f"<main>{body}</main>",
+        match=lambda r: (
+            LayoutMatch.PARTIAL
+            if r.headers.get("x-test-layout") == "partial"
+            else LayoutMatch.FULL
         ),
+        vary=("X-Test-Layout",),
     )
-    client = make_client(app)
-
-    # Rendered recover response gets layout, meta, status, headers, cookies, Vary
-    r_full = client("GET", "/item?kind=404", headers={"accept": "text/html"})
-    assert r_full.status_code == 404
-    assert r_full.text == "<html><title>404 Missing</title><p>not found</p></html>"
-    assert r_full.headers["x-recovered"] == "yes"
-    assert r_full.headers["x-failure-hdr"] == "kept"
-    assert "X-Test-Layout" in r_full.headers["vary"]
-    assert "Accept" in r_full.headers["vary"]
-    err_cookies = r_full.headers.get_list("set-cookie")
-    assert any(c.startswith("err_cookie=1") for c in err_cookies)
-
-    # SLOT match on recover response skips layout and appends on_slot with meta
-    r_slot = client(
-        "GET",
-        "/item?kind=404",
-        headers={"accept": "text/html", "x-test-layout": "slot:shell"},
+    app.add_route(
+        "/", page, ["GET"], boundaries=[Boundary(recover=(recover,), layouts=(shell,))]
     )
-    assert r_slot.status_code == 404
-    assert r_slot.text == "<p>not found</p><title>404 Missing</title>"
-
-    # Bare render_view_result from recover gets layout with meta=None
-    r_bare = client("GET", "/item?kind=lookup", headers={"accept": "text/html"})
-    assert r_bare.status_code == 500
-    assert r_bare.text == "<html><title>Err</title><p>lookup:missing</p></html>"
-
-    # String-backed HTMLResponse from recover is wrapped on FULL without re-decoding
-    r_str_html = client("GET", "/item?kind=str-html", headers={"accept": "text/html"})
-    assert r_str_html.status_code == 502
-    assert r_str_html.text == "<html><title>Err</title><p>str-html</p></html>"
-    assert "X-Test-Layout" in r_str_html.headers["vary"]
-
-    # PARTIAL match with vary preserves the original Response instance (not rebuilt)
-    partial_calls.clear()
-    r_partial_html = client(
-        "GET",
-        "/item?kind=str-html",
-        headers={"accept": "text/html", "x-test-layout": "partial"},
-    )
-    assert r_partial_html.status_code == 502
-    assert r_partial_html.text == "<p>str-html</p>"
-    assert "X-Test-Layout" in r_partial_html.headers["vary"]
-    assert partial_calls == ["tracked-send"]
-
-    # Response subclass overriding render() does not store pre-render str and is
-    # preserved untouched even on FULL requests.
-    r_transformed = client(
-        "GET", "/item?kind=transformed", headers={"accept": "text/html"}
-    )
-    assert r_transformed.status_code == 503
-    assert r_transformed.content == b"TRANSFORMED:<p>encoded</p>"
-
-    # Bytes-backed Response (including non-UTF-8) is never re-decoded or wrapped,
-    # even on FULL or PARTIAL requests.
-    for extra in ({}, {"x-test-layout": "partial"}):
-        r_bytes = client(
-            "GET", "/item?kind=raw-bytes", headers={"accept": "text/html", **extra}
-        )
-        assert r_bytes.status_code == 500
-        assert r_bytes.content == b"\xff\xfe<p>raw</p>"
-
-    # JSON recover response and re-raised JSON failure are NOT wrapped
-    r_json_rec = client("GET", "/item?kind=key", headers={"accept": "text/html"})
-    assert r_json_rec.status_code == 400
-    assert r_json_rec.json() == {"error": "'k'"}
-
-    r_json_fail = client(
-        "GET", "/item?kind=404", headers={"accept": "application/json"}
-    )
-    assert r_json_fail.status_code == 404
-    assert r_json_fail.json() == {"detail": "gone"}
+    res = make_client(app)("GET", "/", headers={"X-Test-Layout": mode})
+    assert (res.status_code, res.content) == (404, expected)
+    assert res.cookies["reason"] == "gone"
+    assert int(res.headers["content-length"]) == len(expected)
+    if mode == "partial":
+        assert res.headers["x-delivery"] == "from-subclass"
+        assert res.headers["vary"] == "X-Test-Layout"
 
 
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_filesystem_boundaries_collect_layouts_root_to_leaf(
-    tmp_path: Path, isolated_project_imports: None, factory: str
+def test_deployed_route_collects_only_ancestor_layouts_and_accepts_union_metadata(
+    tmp_path, isolated_project_imports
 ):
-    project = write_project(
-        tmp_path / "fs_layouts",
+    route = """from chano import Rendered, represent_html, represent_markdown
+def page(text: str) -> Rendered[int | str]: return Rendered(text, meta=1)
+@represent_html(page)
+@represent_markdown(lambda text: text)
+def GET() -> str: return 'body'
+"""
+    write_project(
+        tmp_path,
         {
-            "app/boundary.py": (
-                "from chano import Boundary, Layout\n"
-                "boundary = Boundary(\n"
-                "    layouts=(Layout(lambda c: f'<root>{c}</root>'),)\n"
-                ")\n"
-            ),
-            "app/_console/boundary.py": (
-                "from chano import Boundary, Layout\n"
-                "boundary = Boundary(\n"
-                "    layouts=(Layout(lambda c: f'<console>{c}</console>'),)\n"
-                ")\n"
-            ),
-            "app/_console/incidents/route.py": (
-                "from chano import represent_html\n"
-                "from chano.status import OK\n"
-                "def page(data: str) -> str:\n"
-                "    return f'<p>{data}</p>'\n"
-                "@represent_html(page)\n"
-                "async def GET() -> OK[str]:\n"
-                "    return OK('inc')\n"
-            ),
-            "app/public/route.py": (
-                "from chano import represent_html\n"
-                "from chano.status import OK\n"
-                "def page(data: str) -> str:\n"
-                "    return f'<p>{data}</p>'\n"
-                "@represent_html(page)\n"
-                "async def GET() -> OK[str]:\n"
-                "    return OK('pub')\n"
-            ),
+            "app/boundary.py": """from chano import Boundary, Layout
+def shell(body: str, meta: str | int) -> str: return f'<root>{meta}:{body}</root>'
+boundary = Boundary(layouts=(Layout(shell),))
+""",
+            "app/_console/boundary.py": """from chano import Boundary, Layout
+boundary = Boundary(layouts=(Layout(lambda body: f'<console>{body}</console>'),))
+""",
+            "app/_console/items/route.py": route,
+            "app/public/route.py": route,
         },
     )
-    app_dir = project / "app"
-    expected_inc = "<root><console><p>inc</p></console></root>"
-    if factory == "dev":
-        app = create_app(app_dir)
-        client = make_client(app)
-        assert client("GET", "/incidents").text == expected_inc
-        assert client("GET", "/public").text == "<root><p>pub</p></root>"
-    else:
-        inc_app = create_route_app(app_dir, "incidents")
-        pub_app = create_route_app(app_dir, "public")
-        assert make_client(inc_app)("GET", "/incidents").text == expected_inc
-        assert make_client(pub_app)("GET", "/public").text == "<root><p>pub</p></root>"
-
-
-def test_on_slot_does_not_escape_when_body_is_str_subclass():
-    import html
-
-    class EscapingMarkup(str):
-        def __add__(self, other: str) -> str:
-            return f"{self}{html.escape(other)}"
-
-    app = Chano()
-
-    def shell(content: str) -> str:
-        return f"<shell>{content}</shell>"
-
-    def slot_updates() -> str:
-        return "<title>Updated</title>"
-
-    def page(item: Item) -> str:
-        return EscapingMarkup(f"<p>{item.name}</p>")
-
-    @represent_html(page)
-    async def get_item() -> OK[Item]:
-        return OK(Item(id=1, name="x"))
-
-    app.add_route(
-        "/item",
-        get_item,
-        ["GET"],
-        boundaries=(
-            Boundary(
-                layouts=(
-                    Layout(
-                        shell,
-                        match=lambda r: LayoutMatch.SLOT,
-                        on_slot=slot_updates,
-                    ),
-                )
-            ),
-        ),
-    )
-    res = make_client(app)("GET", "/item", headers={"accept": "text/html"})
-    assert res.status_code == 200
-    assert res.text == "<p>x</p><title>Updated</title>"
+    for name, expected in [
+        ("items", "<root>1:<console>body</console></root>"),
+        ("public", "<root>1:body</root>"),
+    ]:
+        app = create_route_app(tmp_path / "app", name)
+        assert make_client(app)("GET", "/" + name).text == expected

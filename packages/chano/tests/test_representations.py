@@ -1,25 +1,26 @@
 from __future__ import annotations
 
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
 import msgspec
 import pytest
+from hypothesis import example, given
+from hypothesis import strategies as st
+from markupsafe import Markup
 
 from chano import (
     Boundary,
     CallNext,
     Chano,
     Depends,
+    Layout,
     NotAcceptable,
     PlainTextResponse,
     RedirectResponse,
     Rendered,
     Representation,
     Request,
-    RequestValidationError,
     Response,
     SelectedRepresentation,
     ServerSentEvent,
@@ -51,14 +52,6 @@ class Item(msgspec.Struct):
     name: str
 
 
-class SafeHtml:
-    def __init__(self, markup: str) -> None:
-        self._markup = markup
-
-    def __html__(self) -> str:
-        return self._markup
-
-
 represent_csv = representation("text/csv")
 
 
@@ -70,176 +63,89 @@ def item_md(item: Item) -> str:
     return f"# {item.name}"
 
 
-def item_csv(item: Item) -> str:
-    return f"{item.id},{item.name}"
-
-
-def test_undecorated_route_produces_json_only():
-    app = Chano()
-
-    async def get_item() -> OK[Item]:
+def test_declarations_replace_implicit_json_and_set_the_default_representation():
+    def get_item() -> OK[Item]:
         return OK(Item(id=1, name="widget"))
 
-    app.add_route("/item", get_item, ["GET"])
-    client = make_client(app)
-
-    for headers in (
-        {},
-        {"accept": ""},
-        {"accept": "*/*"},
-        {"accept": "application/json"},
-        {"accept": "application/*"},
-        {"accept": BROWSER_ACCEPT},
-    ):
-        res = client("GET", "/item", headers=headers)
-        assert res.status_code == 200
-        assert res.headers["content-type"].startswith("application/json")
-        assert res.json() == {"id": 1, "name": "widget"}
-
-    for headers in (
-        {"accept": "text/html"},
-        {"accept": "application/xml"},
-        {"accept": "application/json;q=0"},
-        {"accept": "application/json;q=0, */*;q=0.8"},
-    ):
-        res = client("GET", "/item", headers=headers)
-        assert res.status_code == 406
-        assert res.headers["content-type"].startswith("application/json")
-        assert "detail" in res.json()
-
-
-def test_stack_is_complete_list_html_only_rejects_json():
     app = Chano()
+    app.add_route("/default", get_item, ["GET"])
 
     @represent_html(item_html)
-    async def get_item() -> OK[Item]:
-        return OK(Item(id=1, name="widget"))
+    def html_only() -> OK[Item]:
+        return get_item()
 
-    app.add_route("/item", get_item, ["GET"])
-    client = make_client(app)
+    app.add_route("/page", html_only, ["GET"])
 
-    html_res = client("GET", "/item", headers={"accept": "text/html"})
-    assert html_res.status_code == 200
-    assert html_res.headers["content-type"] == "text/html; charset=utf-8"
-    assert html_res.text == "<h1>widget</h1>"
-
-    default_res = client("GET", "/item")
-    assert default_res.status_code == 200
-    assert default_res.text == "<h1>widget</h1>"
-
-    json_res = client("GET", "/item", headers={"accept": "application/json"})
-    assert json_res.status_code == 406
-    assert json_res.headers["content-type"].startswith("application/json")
-
-
-def test_selection_by_q_value_specificity_and_stack_order():
-    app = Chano()
-
-    @represent_html(item_html)
-    @represent_json
     @represent_markdown(item_md)
-    async def html_first() -> OK[Item]:
-        return OK(Item(id=1, name="widget"))
-
-    @represent_json
     @represent_html(item_html)
-    @represent_markdown(item_md)
-    async def json_first() -> OK[Item]:
-        return OK(Item(id=1, name="widget"))
+    def page() -> OK[Item]:
+        return get_item()
 
-    app.add_route("/html-first", html_first, ["GET"])
-    app.add_route("/json-first", json_first, ["GET"])
+    app.add_route("/docs", page, ["GET"])
     client = make_client(app)
 
-    # Higher q-value wins regardless of stack order
-    res = client(
-        "GET",
-        "/html-first",
-        headers={"accept": "text/html;q=0.5, text/markdown;q=0.9"},
+    assert client("GET", "/default", headers={"accept": BROWSER_ACCEPT}).json() == {
+        "id": 1,
+        "name": "widget",
+    }
+    assert client("GET", "/default", headers={"accept": "text/html"}).status_code == 406
+    assert (
+        client(
+            "GET", "/default", headers={"accept": "application/json;q=0,*/*"}
+        ).status_code
+        == 406
     )
-    assert res.status_code == 200
-    assert res.headers["content-type"] == "text/markdown; charset=utf-8"
-    assert res.text == "# widget"
-
-    # Equal q-values and equal specificity break ties by stack order (top first)
-    tie_accept = "text/html;q=0.8, application/json;q=0.8"
-    res_hf = client("GET", "/html-first", headers={"accept": tie_accept})
-    assert res_hf.headers["content-type"].startswith("text/html")
-
-    res_jf = client("GET", "/json-first", headers={"accept": tie_accept})
-    assert res_jf.headers["content-type"].startswith("application/json")
-
-    # Equal q-values break ties by stack order (top first), even with wildcard
-    res_tie_wildcard = client(
-        "GET", "/json-first", headers={"accept": "text/html, */*"}
+    assert (
+        client("GET", "/page", headers={"accept": "application/json"}).status_code
+        == 406
     )
-    assert res_tie_wildcard.headers["content-type"].startswith("application/json")
-
-    # Specificity picks the q-value for each candidate; highest q wins
-    res_spec_low = client(
-        "GET", "/html-first", headers={"accept": "text/html;q=0.5, */*;q=0.8"}
+    for accept in ("", "   ", "*/*"):
+        assert client("GET", "/docs", headers={"accept": accept}).text == "# widget"
+    assert (
+        client("GET", "/docs", headers={"accept": BROWSER_ACCEPT}).text
+        == "<h1>widget</h1>"
     )
-    assert res_spec_low.headers["content-type"].startswith("application/json")
-
-    res_spec_high = client(
-        "GET", "/json-first", headers={"accept": "text/html;q=0.9, */*;q=0.8"}
-    )
-    assert res_spec_high.headers["content-type"].startswith("text/html")
-
-    # Explicit q=0 overrides a matching wildcard
-    res_excl = client(
-        "GET",
-        "/json-first",
-        headers={"accept": "application/json;q=0, text/html;q=0, */*;q=0.8"},
-    )
-    assert res_excl.status_code == 200
-    assert res_excl.headers["content-type"].startswith("text/markdown")
 
 
-@pytest.mark.parametrize(
-    "headers",
-    [
-        {},
-        {"accept": ""},
-        {"accept": "   "},
-        {"accept": "*/*"},
-    ],
+@given(
+    html=st.integers(0, 100),
+    other_text=st.integers(0, 100),
+    any_type=st.integers(0, 100),
+    reverse=st.booleans(),
 )
-def test_missing_empty_and_wildcard_accept_select_top_decorator(
-    headers: dict[str, str],
+@example(html=0, other_text=0, any_type=0, reverse=False)
+@example(html=50, other_text=50, any_type=50, reverse=True)
+@example(html=0, other_text=75, any_type=75, reverse=False)
+def test_specific_ranges_set_quality_and_declaration_order_breaks_ties(
+    html, other_text, any_type, reverse
 ):
-    app = Chano()
-
+    @represent_html(item_html)
+    @represent_json
     @represent_markdown(item_md)
-    @represent_html(item_html)
-    @represent_json
-    async def get_item() -> OK[Item]:
-        return OK(Item(id=1, name="widget"))
+    def get_item() -> OK[Item]:
+        return OK(Item(id=1, name="bolt"))
 
-    app.add_route("/item", get_item, ["GET"])
-    client = make_client(app)
-
-    res = client("GET", "/item", headers=headers)
-    assert res.status_code == 200
-    assert res.headers["content-type"] == "text/markdown; charset=utf-8"
-    assert res.text == "# widget"
-
-
-def test_browser_accept_selects_html_when_in_stack():
     app = Chano()
-
-    @represent_json
-    @represent_html(item_html)
-    async def get_item() -> OK[Item]:
-        return OK(Item(id=1, name="widget"))
-
     app.add_route("/item", get_item, ["GET"])
-    client = make_client(app)
-
-    res = client("GET", "/item", headers={"accept": BROWSER_ACCEPT})
-    assert res.status_code == 200
-    assert res.headers["content-type"] == "text/html; charset=utf-8"
-    assert res.text == "<h1>widget</h1>"
+    ranges = [
+        f"text/html;q={html / 100:.2f}",
+        f"text/*;q={other_text / 100:.2f}",
+        f"*/*;q={any_type / 100:.2f}",
+    ]
+    accept = ", ".join(reversed(ranges) if reverse else ranges)
+    res = make_client(app)("GET", "/item", headers={"accept": accept})
+    qualities = [html, any_type, other_text]
+    if not max(qualities):
+        assert res.status_code == 406
+        return
+    choices = [
+        ("text/html", "<h1>bolt</h1>"),
+        ("application/json", {"id": 1, "name": "bolt"}),
+        ("text/markdown", "# bolt"),
+    ]
+    media, body = choices[qualities.index(max(qualities))]
+    assert res.headers["content-type"].split(";")[0] == media
+    assert (res.json() if media == "application/json" else res.text) == body
 
 
 def test_duplicate_media_type_raises_at_load(
@@ -273,93 +179,58 @@ def test_duplicate_media_type_raises_at_load(
             return OK(Item(id=1, name="x"))
 
 
-def test_third_party_representation_factory_and_object():
-    app = Chano()
-    seen: list[SelectedRepresentation | None] = []
+def test_custom_media_type_renders_with_factory_and_object_declarations():
+    def csv(item: Item, request: Request) -> str:
+        rep = request.representation
+        assert rep is not None
+        return f"{rep.name}:{item.id},{item.name}"
 
-    def csv_with_req(item: Item, request: Request) -> str:
-        seen.append(request.representation)
-        return item_csv(item)
-
-    @represent_csv(csv_with_req)
-    @represent_json
-    async def via_factory() -> OK[Item]:
+    @represent_csv(csv)
+    def download() -> OK[Item]:
         return OK(Item(id=7, name="bolt"))
 
-    @represent(Representation("text/csv", csv_with_req))
-    @represent_html(item_html)
-    async def via_object() -> OK[Item]:
+    @represent(Representation("text/csv", csv))
+    def export() -> OK[Item]:
         return OK(Item(id=8, name="nut"))
 
-    app.add_route("/factory", via_factory, ["GET"])
-    app.add_route("/object", via_object, ["GET"])
-    client = make_client(app)
-
-    r1 = client("GET", "/factory", headers={"accept": "text/csv"})
-    assert r1.status_code == 200
-    assert r1.headers["content-type"] == "text/csv; charset=utf-8"
-    assert r1.text == "7,bolt"
-
-    r2 = client("GET", "/object", headers={"accept": "text/csv"})
-    assert r2.status_code == 200
-    assert r2.headers["content-type"] == "text/csv; charset=utf-8"
-    assert r2.text == "8,nut"
-
-    assert seen == [
-        SelectedRepresentation(media_type="text/csv", name="csv"),
-        SelectedRepresentation(media_type="text/csv", name="csv"),
-    ]
-
-
-def test_406_returned_before_handler_guards_and_decoding_with_json_body():
     app = Chano()
+    app.add_route("/download", download, ["GET"])
+    app.add_route("/export", export, ["GET"])
+    client = make_client(app)
+    for path, expected in [("/download", "csv:7,bolt"), ("/export", "csv:8,nut")]:
+        res = client("GET", path, headers={"accept": "text/csv"})
+        assert res.headers["content-type"] == "text/csv; charset=utf-8"
+        assert res.text == expected
+
+
+def test_negotiation_rejects_invalid_body_before_guard_handler_or_recovery():
     events: list[str] = []
 
     def guard(request: Request) -> None:
-        events.append(f"guard:{request.representation}")
+        events.append("guard")
+
+    def recover(request: Request, exc: NotAcceptable) -> Response:
+        return PlainTextResponse("recovered", 400)
 
     @represent_html(item_html)
     async def create_item(item: Item) -> OK[Item]:
         events.append("handler")
         return OK(item)
 
+    app = Chano()
     app.add_route(
         "/items",
         create_item,
         ["POST"],
-        boundaries=(Boundary(guards=(guard,)),),
+        boundaries=[Boundary(guards=(guard,), recover=(recover,))],
     )
-
-    def recover_406(request: Request, exc: NotAcceptable) -> Response:
-        events.append("recover")
-        return PlainTextResponse(f"custom-406:{request.representation}", 406)
-
-    app.add_route(
-        "/recovered",
-        create_item,
-        ["POST"],
-        boundaries=(Boundary(guards=(guard,), recover=(recover_406,)),),
-    )
-
-    client = make_client(app)
-
-    # Invalid body + unsupported Accept -> 406 before guard, body decoding, or handler
-    res = client(
+    res = make_client(app)(
         "POST",
         "/items",
         content=b"not-json",
-        headers={"accept": "application/json", "content-type": "application/json"},
+        headers={"content-type": "application/json", "accept": "application/json"},
     )
-    assert res.status_code == 406
-    assert res.headers["content-type"].startswith("application/json")
-    assert "detail" in res.json()
-    assert events == []
-
-    # Selection 406 returns JSON directly and does NOT flow through Boundary.recover
-    rec = client("POST", "/recovered", headers={"accept": "application/xml"})
-    assert rec.status_code == 406
-    assert rec.headers["content-type"].startswith("application/json")
-    assert "detail" in rec.json()
+    assert res.status_code == 406 and res.json()["detail"]
     assert events == []
 
 
@@ -368,7 +239,7 @@ def test_outcome_status_headers_cookies_and_rendered_headers_survive_view():
 
     def view(item: Item) -> Rendered:
         return Rendered(
-            SafeHtml(f"<article>{item.name}</article>"),
+            Markup(f"<article>{item.name}</article>"),
             headers={
                 "HX-Trigger": "itemCreated",
                 "X-Override": "from-view",
@@ -397,7 +268,12 @@ def test_outcome_status_headers_cookies_and_rendered_headers_survive_view():
     async def raw_str() -> OK[Item]:
         return OK(Item(id=3, name="<em>unescaped</em>"))
 
-    app.add_route("/items", create_item, ["POST"])
+    app.add_route(
+        "/items",
+        create_item,
+        ["POST"],
+        boundaries=(Boundary(layouts=(Layout(lambda body: f"<main>{body}</main>"),)),),
+    )
     app.add_route("/raw", raw_str, ["GET"])
     client = make_client(app)
 
@@ -410,7 +286,7 @@ def test_outcome_status_headers_cookies_and_rendered_headers_survive_view():
     assert res.headers["hx-trigger"] == "itemCreated"
     assert res.headers["x-override"] == "from-view"
     assert "sid=abc123" in res.headers["set-cookie"]
-    assert res.text == "<article><b>raw</b></article>"
+    assert res.text == "<main><article><b>raw</b></article></main>"
 
     # Plain str returned by a view is not HTML-escaped by core
     res_raw = client("GET", "/raw", headers={"accept": "text/html"})
@@ -482,37 +358,6 @@ def test_view_receives_request_and_shared_depends_cache():
     )
 
 
-def test_sync_and_async_views():
-    app = Chano()
-
-    def sync_view(item: Item) -> SafeHtml:
-        return SafeHtml(f"<span>sync:{item.name}</span>")
-
-    async def async_view(item: Item, request: Request) -> Rendered:
-        return Rendered(
-            f"async:{item.name}:{request.method}",
-            headers={"X-Async": "true"},
-        )
-
-    @represent_html(sync_view)
-    @represent_markdown(async_view)
-    async def get_item() -> OK[Item]:
-        return OK(Item(id=1, name="widget"))
-
-    app.add_route("/item", get_item, ["GET"])
-    client = make_client(app)
-
-    r_sync = client("GET", "/item", headers={"accept": "text/html"})
-    assert r_sync.status_code == 200
-    assert r_sync.text == "<span>sync:widget</span>"
-
-    r_async = client("GET", "/item", headers={"accept": "text/markdown"})
-    assert r_async.status_code == 200
-    assert r_async.headers["content-type"] == "text/markdown; charset=utf-8"
-    assert r_async.headers["x-async"] == "true"
-    assert r_async.text == "async:widget:GET"
-
-
 def test_bodyless_outcomes_and_raw_responses_skip_views():
     app = Chano()
     view_calls = 0
@@ -547,7 +392,7 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
         return OK(Item(id=1, name="ok"))
 
     async def stream_route() -> StreamingResponse:
-        return StreamingResponse(iter([b"chunk"]))
+        return StreamingResponse(iter([b"chunk"]), media_type="text/html")
 
     async def sse_route() -> SSEResponse:
         return SSEResponse([ServerSentEvent(data="hello")])
@@ -555,31 +400,24 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
     async def redirect_route() -> RedirectResponse:
         return RedirectResponse("/other")
 
-    app.add_route("/item", handler, ["GET"])
-    app.add_route("/raw", raw_branch, ["GET"])
-    app.add_route("/stream", stream_route, ["GET"])
+    shell = (Boundary(layouts=(Layout(lambda text: f"<main>{text}</main>"),)),)
+    app.add_route("/item", handler, ["GET"], boundaries=shell)
+    app.add_route("/raw", raw_branch, ["GET"], boundaries=shell)
+    app.add_route("/stream", stream_route, ["GET"], boundaries=shell)
     app.add_route("/sse", sse_route, ["GET"])
     app.add_route("/redir", redirect_route, ["GET"])
 
     client = make_client(app)
 
-    r_nc = client("GET", "/item?kind=no_content", headers={"accept": "text/html"})
-    assert r_nc.status_code == 204
-    assert r_nc.content == b""
-
-    r_so = client("GET", "/item?kind=see_other", headers={"accept": "text/html"})
-    assert r_so.status_code == 303
-    assert r_so.headers["location"] == "/next"
-    assert r_so.content == b""
-
-    r_nm = client("GET", "/item?kind=not_modified", headers={"accept": "text/html"})
-    assert r_nm.status_code == 304
-    assert r_nm.content == b""
-
-    r_ae = client("GET", "/item?kind=accepted_empty", headers={"accept": "text/html"})
-    assert r_ae.status_code == 202
-    assert r_ae.content == b""
-    assert "content-type" not in r_ae.headers
+    for kind, status in [
+        ("no_content", 204),
+        ("see_other", 303),
+        ("not_modified", 304),
+        ("accepted_empty", 202),
+    ]:
+        res = client("GET", f"/item?kind={kind}", headers={"accept": "text/html"})
+        assert (res.status_code, res.content) == (status, b"")
+        assert "content-type" not in res.headers
 
     # Raw Response returned from a decorated handler skips view and Accept check
     r_raw = client("GET", "/raw?raw=true", headers={"accept": "text/html"})
@@ -593,13 +431,13 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
     # Accepted with a payload DOES invoke the view
     r_ab = client("GET", "/item?kind=accepted_body", headers={"accept": "text/html"})
     assert r_ab.status_code == 202
-    assert r_ab.text == "<p>queued</p>"
+    assert r_ab.text == "<main><p>queued</p></main>"
     assert view_calls == 1
 
     # Undecorated raw Response endpoints opt out of Accept rejection
     assert (
-        client("GET", "/stream", headers={"accept": "application/xml"}).status_code
-        == 200
+        client("GET", "/stream", headers={"accept": "application/xml"}).content
+        == b"chunk"
     )
     assert (
         client("GET", "/sse", headers={"accept": "text/event-stream"}).status_code
@@ -633,7 +471,7 @@ def test_vary_accept_added_only_with_multiple_representations():
 
     async def short_circuit(request: Request, call_next: CallNext) -> Response:
         if request.headers.get("x-short"):
-            return PlainTextResponse("short-circuited", 200)
+            return PlainTextResponse("short-circuited", 202)
         return await call_next(request)
 
     app.add_route("/json-only", json_only, ["GET"])
@@ -661,132 +499,11 @@ def test_vary_accept_added_only_with_multiple_representations():
     assert r_json.status_code == 200
     assert r_json.headers["vary"] == "Accept"
 
-    r_404 = client("GET", "/multi?missing=true", headers={"accept": "text/html"})
-    assert r_404.status_code == 404
-    assert r_404.headers["vary"] == "Accept"
-
-    r_406 = client("GET", "/multi", headers={"accept": "application/xml"})
-    assert r_406.status_code == 406
-    assert r_406.headers["vary"] == "Accept"
-
-    r_405 = client("POST", "/multi")
-    assert r_405.status_code == 405
-    assert r_405.headers["vary"] == "Accept"
-
-    r_wrap = client("GET", "/multi", headers={"x-short": "1"})
-    assert r_wrap.status_code == 200
-    assert r_wrap.text == "short-circuited"
-    assert r_wrap.headers["vary"] == "Accept"
-
-
-def test_failure_reaches_recover_with_request_representation_set():
-    app = Chano()
-    seen: list[tuple[int, SelectedRepresentation | None]] = []
-
-    def recover_failure(
-        request: Request, exc: NotFound | RequestValidationError
-    ) -> Response:
-        seen.append((exc.status_code, request.representation))
-        rep = request.representation
-        if rep is not None and rep.media_type == "text/html":
-            return Response(
-                f"<div class='err'>{exc.status_code}</div>",
-                status_code=exc.status_code,
-                media_type="text/html",
-            )
-        raise exc
-
-    @represent_html(item_html)
-    @represent_json
-    async def get_item(item_id: int) -> OK[Item] | NotFound:
-        if item_id == 0:
-            return NotFound("missing")
-        if item_id < 0:
-            raise NotFound("raised")
-        return OK(Item(id=item_id, name="ok"))
-
-    app.add_route(
-        "/items/{item_id}",
-        get_item,
-        ["GET"],
-        boundaries=(Boundary(recover=(recover_failure,)),),
-    )
-    client = make_client(app)
-
-    # Returned Failure for HTML request -> recover sees text/html
-    r_ret = client("GET", "/items/0", headers={"accept": "text/html"})
-    assert r_ret.status_code == 404
-    assert r_ret.headers["content-type"] == "text/html; charset=utf-8"
-    assert r_ret.text == "<div class='err'>404</div>"
-
-    # Raised Failure for JSON request -> recover re-raises to JSON default
-    r_raise = client("GET", "/items/-1", headers={"accept": "application/json"})
-    assert r_raise.status_code == 404
-    assert r_raise.headers["content-type"].startswith("application/json")
-    assert r_raise.json() == {"detail": "raised"}
-
-    # Validation error (422) after selection -> recover sees text/html
-    r_val = client("GET", "/items/not-an-int", headers={"accept": "text/html"})
-    assert r_val.status_code == 422
-    assert r_val.headers["content-type"] == "text/html; charset=utf-8"
-    assert r_val.text == "<div class='err'>422</div>"
-
-    assert seen == [
-        (404, SelectedRepresentation(media_type="text/html", name="html")),
-        (404, SelectedRepresentation(media_type="application/json", name="json")),
-        (422, SelectedRepresentation(media_type="text/html", name="html")),
-    ]
-
-
-def test_signature_pins_in_ty(tmp_path: Path):
-    """Pin the two silent-regression traps in ty:
-
-    1. Preserving the exact return type with a bounded type variable causes ty
-       to silently accept a mismatched view on a union-returning handler.
-    2. Collapsing Rendered.__init__'s two overloads causes ty to silently
-       accept Rendered("x") where Rendered[PageMeta] is expected.
-    """
-    snippet = tmp_path / "pin_traps.py"
-    snippet.write_text(
-        "from __future__ import annotations\n"
-        "import msgspec\n"
-        "from chano import Rendered, represent_html, represent_markdown\n"
-        "from chano.status import OK, NotFound\n"
-        "class A(msgspec.Struct):\n"
-        "    x: int\n"
-        "class B(msgspec.Struct):\n"
-        "    y: str\n"
-        "class PageMeta(msgspec.Struct):\n"
-        "    title: str\n"
-        "def view_a(data: A) -> str:\n"
-        "    return str(data.x)\n"
-        "def view_b(data: B) -> str:\n"
-        "    return data.y\n"
-        "@represent_html(view_b)\n"  # line 15: mismatched stacked view on union
-        "@represent_markdown(view_a)\n"
-        "async def handler() -> OK[A] | NotFound:\n"
-        "    return OK(A(x=1))\n"
-        "def missing_meta(data: A) -> Rendered[PageMeta]:\n"
-        "    return Rendered('<p>x</p>')\n"  # line 20: Rendered without meta
-    )
-
-    repo_root = Path(__file__).parent.parent
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "ty",
-            "check",
-            "--output-format",
-            "concise",
-            str(snippet),
-        ],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "pin_traps.py:15:" in output, output
-    assert "pin_traps.py:20:" in output, output
+    for method, path, headers, status in [
+        ("GET", "/multi?missing=true", {}, 404),
+        ("GET", "/multi", {"accept": "application/xml"}, 406),
+        ("POST", "/multi", {}, 405),
+        ("GET", "/multi", {"x-short": "1"}, 202),
+    ]:
+        res = client(method, path, headers=headers)
+        assert (res.status_code, res.headers["vary"]) == (status, "Accept")

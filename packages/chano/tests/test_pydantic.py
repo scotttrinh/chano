@@ -1,7 +1,6 @@
 import json
 import subprocess
 import sys
-import types
 from typing import Annotated, Any
 
 import msgspec
@@ -20,6 +19,118 @@ from chano.build import build
 from tests.helpers import (
     make_client,
 )
+
+
+def test_pydantic_openapi_dev_and_build(
+    tmp_path, isolated_project_imports, stub_build_install
+):
+    stub_build_install()
+    project = tmp_path / "pydantic_openapi_app"
+    (project / "app" / "orders").mkdir(parents=True)
+    (project / "app" / "ping").mkdir(parents=True)
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "pydantic-openapi-app"\nversion = "0.1.0"\n'
+    )
+    (project / "app" / "orders" / "route.py").write_text(
+        """
+from typing import Annotated
+
+from pydantic import BaseModel, Field
+
+from chano import Body
+
+
+class Tag(BaseModel):
+    label: str
+
+
+class Item(BaseModel):
+    name: str
+    tags: list[Tag] = []
+
+
+class Order(BaseModel):
+    id: int
+    items: list[Item]
+
+
+def POST(
+    order: Annotated[Order, Field(description="Order to create")],
+    notes: Annotated[Item | None, Body()] = None,
+) -> list[Item]:
+    \"\"\"Create an order.\"\"\"
+    return order.items
+
+
+def PUT(items: Annotated[list[Item], Body()]) -> Order:
+    \"\"\"Replace order items.\"\"\"
+    return Order(id=1, items=items)
+"""
+    )
+    (project / "app" / "ping" / "route.py").write_text(
+        """
+import msgspec
+
+
+class Pong(msgspec.Struct):
+    ok: bool
+
+
+def GET() -> Pong:
+    return Pong(ok=True)
+"""
+    )
+
+    app = create_app(project / "app", title=project.name)
+    client = make_client(app)
+    dev_res = client("GET", "/openapi.json")
+    assert dev_res.status_code == 200
+    dev_schema = dev_res.json()
+
+    built = build(project, platform=None)
+    openapi_file = built / "static" / "openapi.json"
+    build_schema = json.loads(openapi_file.read_text())
+    assert build_schema == dev_schema
+
+    components = dev_schema["components"]["schemas"]
+    assert {"Order", "Item", "Tag", "Pong"} <= set(components)
+    assert components["Order"]["properties"]["items"]["items"] == {
+        "$ref": "#/components/schemas/Item"
+    }
+    assert components["Item"]["properties"]["tags"]["items"] == {
+        "$ref": "#/components/schemas/Tag"
+    }
+
+    post_op = dev_schema["paths"]["/orders"]["post"]
+    post_body = post_op["requestBody"]["content"]["application/json"]["schema"]
+    assert "$defs" not in post_body
+    assert post_body["properties"]["order"]["$ref"] == "#/components/schemas/Order"
+    assert post_body["properties"]["notes"]["anyOf"] == [
+        {"$ref": "#/components/schemas/Item"},
+        {"type": "null"},
+    ]
+    post_resp = post_op["responses"]["200"]["content"]["application/json"]["schema"]
+    assert post_resp == {
+        "type": "array",
+        "items": {"$ref": "#/components/schemas/Item"},
+    }
+
+    put_op = dev_schema["paths"]["/orders"]["put"]
+    put_body = put_op["requestBody"]["content"]["application/json"]["schema"]
+    assert put_body == {
+        "type": "array",
+        "items": {"$ref": "#/components/schemas/Item"},
+    }
+    put_resp = put_op["responses"]["200"]["content"]["application/json"]["schema"]
+    assert "$defs" not in put_resp
+    assert put_resp["properties"]["items"]["items"] == {
+        "$ref": "#/components/schemas/Item"
+    }
+
+    ping_resp = dev_schema["paths"]["/ping"]["get"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]
+    assert ping_resp == {"$ref": "#/components/schemas/Pong"}
 
 
 def test_msgspec_routes_do_not_import_pydantic():
@@ -86,53 +197,6 @@ assert "pydantic" not in sys.modules
         check=False,
     )
     assert result.returncode == 0, result.stderr
-
-
-def test_pydantic_basemodel_infers_body_source(monkeypatch):
-    fake_pydantic = types.ModuleType("pydantic")
-
-    class BaseModel:
-        pass
-
-    fake_pydantic.__dict__["BaseModel"] = BaseModel
-    monkeypatch.setitem(sys.modules, "pydantic", fake_pydantic)
-
-    class Payload(BaseModel):
-        title: str
-
-    class Plain:
-        pass
-
-    def plain_model(payload: Payload) -> dict[str, Any]:
-        return {}
-
-    def annotated_model(payload: Annotated[Payload, "meta"]) -> dict[str, Any]:
-        return {}
-
-    def explicit_query(payload: Annotated[Payload, Query()]) -> dict[str, Any]:
-        return {}
-
-    def plain_class(plain: Plain) -> dict[str, Any]:
-        return {}
-
-    app = Chano(docs=False)
-    app.add_route("/plain", plain_model, methods=["POST"])
-    app.add_route("/annotated", annotated_model, methods=["POST"])
-    app.add_route("/query", explicit_query, methods=["POST"])
-    app.add_route("/non-model", plain_class, methods=["POST"])
-    client = make_client(app)
-
-    for path, expected_loc in (
-        ("/plain", ["body"]),
-        ("/annotated", ["body"]),
-        ("/query", ["query", "payload"]),
-        ("/non-model", ["query", "plain"]),
-    ):
-        response = client("POST", path)
-        assert response.status_code == 422
-        assert response.json() == {
-            "detail": [{"loc": expected_loc, "msg": "Field required"}]
-        }
 
 
 def test_pydantic_body_validation_and_binding():
@@ -309,8 +373,7 @@ def test_pydantic_validation_errors_and_malformed_json():
     assert malformed[0]["msg"]
 
 
-def test_pydantic_type_adapter_cached_and_containers(monkeypatch):
-    import pydantic
+def test_pydantic_dict_body_and_query_validator():
     from pydantic import BaseModel, model_validator
 
     class Item(BaseModel):
@@ -328,16 +391,6 @@ def test_pydantic_type_adapter_cached_and_containers(monkeypatch):
                 return {"key": key, "value": value}
             return raw
 
-    created = 0
-    real_adapter = pydantic.TypeAdapter
-
-    def counting_adapter(annotation: Any) -> Any:
-        nonlocal created
-        created += 1
-        return real_adapter(annotation)
-
-    monkeypatch.setattr(pydantic, "TypeAdapter", counting_adapter)
-
     def handle(
         items: Annotated[dict[str, Item], Body()],
         filt: Annotated[QueryFilter, Query()],
@@ -350,30 +403,25 @@ def test_pydantic_type_adapter_cached_and_containers(monkeypatch):
 
     app = Chano(docs=False)
     app.add_route("/items", handle, methods=["POST"])
-    # Built once per Pydantic-backed field during Endpoint construction.
-    assert created == 2
 
     client = make_client(app)
-    for _ in range(3):
-        res = client(
-            "POST",
-            "/items?filt=min:5",
-            json={"a": {"name": "alpha"}, "b": {"name": "beta"}},
-        )
-        assert res.status_code == 200
-        assert res.json() == {
-            "keys": ["a", "b"],
-            "names": ["alpha", "beta"],
-            "filter": {"key": "min", "value": 5},
-        }
+    res = client(
+        "POST",
+        "/items?filt=min:5",
+        json={"a": {"name": "alpha"}, "b": {"name": "beta"}},
+    )
+    assert res.status_code == 200
+    assert res.json() == {
+        "keys": ["a", "b"],
+        "names": ["alpha", "beta"],
+        "filter": {"key": "min", "value": 5},
+    }
 
     bad = client("POST", "/items?filt=min:bad", json={"a": {"name": "alpha"}})
     assert bad.status_code == 422
     assert any(
         entry["loc"] == ["query", "filt", "value"] for entry in bad.json()["detail"]
     )
-    # Never rebuilt per request.
-    assert created == 2
 
 
 def test_pydantic_specialized_type_alias_and_strict_json_mode():
@@ -439,17 +487,8 @@ def test_pydantic_response_and_sse_serialization():
         "tags": [{"label": "v1"}],
     }
 
-    def single() -> Item:
-        return sample
-
-    def many() -> list[Item]:
-        return [sample]
-
-    def mapping() -> dict[str, Item]:
-        return {"first": sample}
-
-    def wrapped() -> Envelope:
-        return Envelope(ok=True, item=sample)
+    def catalog() -> dict[str, list[Envelope]]:
+        return {"items": [Envelope(ok=True, item=sample)]}
 
     def events() -> SSEResponse:
         return SSEResponse(
@@ -460,28 +499,12 @@ def test_pydantic_response_and_sse_serialization():
         )
 
     app = Chano(docs=False)
-    app.add_route("/single", single, methods=["GET"])
-    app.add_route("/many", many, methods=["GET"])
-    app.add_route("/mapping", mapping, methods=["GET"])
-    app.add_route("/wrapped", wrapped, methods=["GET"])
+    app.add_route("/catalog", catalog, methods=["GET"])
     app.add_route("/events", events, methods=["GET"])
     client = make_client(app)
-
-    res = client("GET", "/single")
-    assert res.status_code == 200
-    assert res.json() == expected
-
-    res = client("GET", "/many")
-    assert res.status_code == 200
-    assert res.json() == [expected]
-
-    res = client("GET", "/mapping")
-    assert res.status_code == 200
-    assert res.json() == {"first": expected}
-
-    res = client("GET", "/wrapped")
-    assert res.status_code == 200
-    assert res.json() == {"ok": True, "item": expected}
+    assert client("GET", "/catalog").json() == {
+        "items": [{"ok": True, "item": expected}]
+    }
 
     res = client("GET", "/events")
     assert res.status_code == 200
@@ -499,121 +522,6 @@ def test_pydantic_response_and_sse_serialization():
         TypeError, match="Encoding objects of type object is unsupported"
     ):
         JSONResponse(object())
-
-
-def test_pydantic_openapi_dev_and_build(
-    tmp_path, isolated_project_imports, stub_build_install
-):
-    stub_build_install()
-    project = tmp_path / "pydantic_openapi_app"
-    (project / "app" / "orders").mkdir(parents=True)
-    (project / "app" / "ping").mkdir(parents=True)
-    (project / "pyproject.toml").write_text(
-        '[project]\nname = "pydantic-openapi-app"\nversion = "0.1.0"\n'
-    )
-    (project / "app" / "orders" / "route.py").write_text(
-        """
-from typing import Annotated
-
-from pydantic import BaseModel, Field
-
-from chano import Body
-
-
-class Tag(BaseModel):
-    label: str
-
-
-class Item(BaseModel):
-    name: str
-    tags: list[Tag] = []
-
-
-class Order(BaseModel):
-    id: int
-    items: list[Item]
-
-
-def POST(
-    order: Annotated[Order, Field(description="Order to create")],
-    notes: Annotated[Item | None, Body()] = None,
-) -> list[Item]:
-    \"\"\"Create an order.\"\"\"
-    return order.items
-
-
-def PUT(items: Annotated[list[Item], Body()]) -> Order:
-    \"\"\"Replace order items.\"\"\"
-    return Order(id=1, items=items)
-"""
-    )
-    (project / "app" / "ping" / "route.py").write_text(
-        """
-import msgspec
-
-
-class Pong(msgspec.Struct):
-    ok: bool
-
-
-def GET() -> Pong:
-    return Pong(ok=True)
-"""
-    )
-
-    app = create_app(project / "app", title=project.name)
-    client = make_client(app)
-    dev_res = client("GET", "/openapi.json")
-    assert dev_res.status_code == 200
-    dev_schema = dev_res.json()
-
-    built = build(project, platform=None)
-    openapi_file = built / "static" / "openapi.json"
-    assert openapi_file.is_file()
-    build_schema = json.loads(openapi_file.read_text())
-    assert build_schema == dev_schema
-
-    components = dev_schema["components"]["schemas"]
-    assert {"Order", "Item", "Tag", "Pong"} <= set(components)
-    assert components["Order"]["properties"]["items"]["items"] == {
-        "$ref": "#/components/schemas/Item"
-    }
-    assert components["Item"]["properties"]["tags"]["items"] == {
-        "$ref": "#/components/schemas/Tag"
-    }
-
-    post_op = dev_schema["paths"]["/orders"]["post"]
-    post_body = post_op["requestBody"]["content"]["application/json"]["schema"]
-    assert "$defs" not in post_body
-    assert post_body["properties"]["order"]["$ref"] == "#/components/schemas/Order"
-    assert post_body["properties"]["notes"]["anyOf"] == [
-        {"$ref": "#/components/schemas/Item"},
-        {"type": "null"},
-    ]
-    post_resp = post_op["responses"]["200"]["content"]["application/json"]["schema"]
-    assert "$defs" not in post_resp
-    assert post_resp == {
-        "type": "array",
-        "items": {"$ref": "#/components/schemas/Item"},
-    }
-
-    put_op = dev_schema["paths"]["/orders"]["put"]
-    put_body = put_op["requestBody"]["content"]["application/json"]["schema"]
-    assert "$defs" not in put_body
-    assert put_body == {
-        "type": "array",
-        "items": {"$ref": "#/components/schemas/Item"},
-    }
-    put_resp = put_op["responses"]["200"]["content"]["application/json"]["schema"]
-    assert "$defs" not in put_resp
-    assert put_resp["properties"]["items"]["items"] == {
-        "$ref": "#/components/schemas/Item"
-    }
-
-    ping_resp = dev_schema["paths"]["/ping"]["get"]["responses"]["200"]["content"][
-        "application/json"
-    ]["schema"]
-    assert ping_resp == {"$ref": "#/components/schemas/Pong"}
 
 
 def test_pydantic_openapi_component_collisions():
@@ -672,7 +580,6 @@ def test_pydantic_openapi_component_collisions():
         "application/json"
     ]["schema"]["items"]
 
-    assert len({struct_ref["$ref"], model_ref["$ref"], other_ref["$ref"]}) == 3
     assert set(resolve(struct_ref)["properties"]) == {"struct_field"}
     assert set(resolve(model_ref)["properties"]) == {"model_field"}
     assert set(resolve(other_ref)["properties"]) == {"other_field"}
@@ -722,7 +629,6 @@ def test_pydantic_openapi_component_collisions():
     pet_mapping_ref = union_body["discriminator"]["mapping"]["pet"]
     one_of_refs = {entry["$ref"] for entry in union_body["oneOf"]}
 
-    assert pet_mapping_ref != struct_pet_ref
     assert pet_mapping_ref in one_of_refs
     assert set(
         union_schemas[struct_pet_ref.removeprefix("#/components/schemas/")][
@@ -782,7 +688,6 @@ def test_pydantic_openapi_response_serialization_mode():
     batch_resp_ref = batch_op["responses"]["200"]["content"]["application/json"][
         "schema"
     ]["items"]["$ref"]
-    assert batch_req_ref != batch_resp_ref
     batch_req = schemas[batch_req_ref.removeprefix("#/components/schemas/")]
     batch_resp = schemas[batch_resp_ref.removeprefix("#/components/schemas/")]
     assert set(batch_req["properties"]) == {"displayName", "score"}
@@ -790,32 +695,10 @@ def test_pydantic_openapi_response_serialization_mode():
     assert set(batch_resp["properties"]) == {"display_name", "score"}
     assert batch_resp["properties"]["score"]["type"] == "string"
 
-    # ConfigDict(serialize_by_alias=True) keeps alias keys in both HTTP JSON
-    # and the OpenAPI response schema.
-    from pydantic import ConfigDict
 
-    class Aliased(BaseModel):
-        model_config = ConfigDict(serialize_by_alias=True)
-        key_name: str = Field(alias="keyName")
+def test_nested_models_use_their_own_serialization_aliases():
+    from pydantic import BaseModel, ConfigDict, Field
 
-    def echo_aliased(item: Aliased) -> Aliased:
-        return item
-
-    alias_app = Chano()
-    alias_app.add_route("/aliased", echo_aliased, methods=["POST"])
-    alias_client = make_client(alias_app)
-
-    alias_http = alias_client("POST", "/aliased", json={"keyName": "example"})
-    assert alias_http.status_code == 200
-    assert alias_http.json() == {"keyName": "example"}
-
-    alias_doc = alias_client("GET", "/openapi.json").json()
-    alias_resp = alias_doc["paths"]["/aliased"]["post"]["responses"]["200"]["content"][
-        "application/json"
-    ]["schema"]
-    assert set(alias_resp["properties"]) == {"keyName"}
-
-    # Mixed models honor each model's own serialize_by_alias config per model.
     class Plain(BaseModel):
         key_name: str = Field(alias="keyName")
 

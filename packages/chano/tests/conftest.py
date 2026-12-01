@@ -2,17 +2,14 @@ from __future__ import annotations
 
 import sys
 import sysconfig
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from chano import build as build_module
 from chano import create_app
-from chano.build import build
 from tests.helpers import (
     EXAMPLE,
-    HOST_PYTHON,
     PREFIXED_FILES,
     make_client,
     write_project,
@@ -51,8 +48,8 @@ def _is_installed_module(mod: object) -> bool:
     return False
 
 
-@contextmanager
-def _isolated_project_import_scope():
+@pytest.fixture
+def isolated_project_imports():
     before_path = list(sys.path)
     before_modules = dict(sys.modules)
     try:
@@ -69,12 +66,6 @@ def _isolated_project_import_scope():
         sys.path[:] = before_path
         for name in to_evict:
             sys.modules.pop(name, None)
-
-
-@pytest.fixture
-def isolated_project_imports():
-    with _isolated_project_import_scope():
-        yield
 
 
 @pytest.fixture
@@ -107,33 +98,7 @@ def client(example_app):
 
 
 @pytest.fixture(scope="module")
-def output(tmp_path_factory: pytest.TempPathFactory):
-    # Vendor for this machine so the function can be invoked locally.
-    return build(
-        EXAMPLE,
-        python=HOST_PYTHON,
-        platform=None,
-        output=tmp_path_factory.mktemp("example-output"),
-    )
-
-
-@pytest.fixture(scope="module")
 def prefixed_project(tmp_path_factory: pytest.TempPathFactory):
     project = tmp_path_factory.mktemp("prefixed")
     write_project(project, PREFIXED_FILES)
     return project
-
-
-@pytest.fixture(scope="module")
-def prefixed_output(prefixed_project):
-    install = build_module._install_dependencies
-
-    def install_like_example(
-        workspace_root, vendor_dir, python, platform, package=None
-    ):
-        # Same dependencies as examples/hello, which has a lock to export.
-        install(EXAMPLE, vendor_dir, python, platform)
-
-    with _isolated_project_import_scope(), pytest.MonkeyPatch.context() as patch:
-        patch.setattr(build_module, "_install_dependencies", install_like_example)
-        return build(prefixed_project, python=HOST_PYTHON, platform=None)

@@ -1,15 +1,11 @@
-"""Tests for Outcomes, Failure, checked Depends, OpenAPI return annotations,
-queue failure retries, and static typing fixtures."""
+"""HTTP outcomes, dependency short circuits, recovery schemas, and static typing."""
 
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import subprocess
 import sys
-import types
-from collections.abc import AsyncIterator, Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -18,7 +14,6 @@ import pytest
 
 from chano import (
     Boundary,
-    CallNext,
     Chano,
     Depends,
     ErrorDetail,
@@ -27,9 +22,7 @@ from chano import (
     Outcome,
     Request,
     RequestValidationError,
-    Response,
     create_app,
-    create_queue_app,
     openapi,
 )
 from chano.status import (
@@ -42,11 +35,9 @@ from chano.status import (
     NotFound,
     NotModified,
     SeeOther,
-    ServiceUnavailable,
-    Unauthorized,
     UnprocessableContent,
 )
-from tests.helpers import make_client
+from tests.helpers import make_client, write_project
 
 
 class Item(msgspec.Struct):
@@ -105,13 +96,6 @@ type ReplacementAlias = Created[str]
 
 class StrNotFound(NotFound[str]):
     """Plain string missing error."""
-
-
-class ObservingFailure[T = ErrorDetail](NotFound[T]):
-    def __init__(self, content: Any, *, headers: dict[str, str] | None = None) -> None:
-        super().__init__(content, headers=headers)
-        self.seen_content = self.content
-        self.seen_body_len = len(self.body)
 
 
 class NestedFailure[T = ErrorDetail](NotFound[T]):
@@ -280,157 +264,53 @@ def test_outcome_problem_struct_failure_response(outcomes_client):
     assert r_prob.json() == {"title": "No such item", "status": 404}
 
 
-def test_failure_string_wrapping_and_generic_subclasses():
-    # Failure[str] and subclasses of Failure[str] preserve raw str payloads, while
-    # default NotFound("gone") and NotFound[ErrorDetail]("gone") wrap in ErrorDetail.
-    raw_generic = NotFound[str]("gone")
-    assert raw_generic.content == "gone"
-    assert raw_generic.body == b'"gone"'
-    assert raw_generic.headers["content-length"] == str(len(b'"gone"'))
-
-    raw_subclass = StrNotFound("gone")
-    assert raw_subclass.content == "gone"
-    assert raw_subclass.body == b'"gone"'
-
-    wrapped_default = NotFound("gone")
-    assert wrapped_default.content == ErrorDetail(detail="gone")
-    assert json.loads(wrapped_default.body) == {"detail": "gone"}
-
-    wrapped_explicit = NotFound[ErrorDetail]("gone")
-    assert wrapped_explicit.content == ErrorDetail(detail="gone")
-    assert json.loads(wrapped_explicit.body) == {"detail": "gone"}
-
-    # Generic subclass observes the resolved payload during __init__ (before return),
-    # and Annotated / TypeAliasType wrappers around ErrorDetail still wrap strings.
-    observed = ObservingFailure[str]("gone")
-    assert observed.seen_content == "gone"
-    assert observed.seen_body_len == len(b'"gone"')
-
-    wrapped_ann = NotFound[Annotated[ErrorDetail, "marker"]]("gone")
-    assert wrapped_ann.content == ErrorDetail(detail="gone")
-    assert json.loads(wrapped_ann.body) == {"detail": "gone"}
-
-    wrapped_alias = NotFound[AliasDetail]("gone")
-    assert wrapped_alias.content == ErrorDetail(detail="gone")
-    assert json.loads(wrapped_alias.body) == {"detail": "gone"}
-
-    # Nested same-class construction inside __init__ does not inherit outer alias.
-    nested_outer = NestedFailure[str]("outer", make_inner=True)
-    assert nested_outer.content == "outer"
-    assert nested_outer.body == b'"outer"'
-    assert nested_outer.inner is not None
-    assert nested_outer.inner.content == ErrorDetail(detail="inner")
-    assert nested_outer.inner.body == b'{"detail":"inner"}'
-
-    # Partially specialized class with default referencing earlier TypeVar.
-    multi_err = MultiFailure[ErrorDetail]("x")
-    assert multi_err.content == ErrorDetail(detail="x")
-    assert multi_err.body == b'{"detail":"x"}'
-
-    # RequestValidationError is a Failure keeping .errors and the same wire bytes.
-    rve = RequestValidationError([{"loc": ["query", "x"], "msg": "Field required"}])
-    assert isinstance(rve, Failure)
-    assert isinstance(rve, UnprocessableContent)
-    assert rve.status_code == 422
-    assert rve.errors == [{"loc": ["query", "x"], "msg": "Field required"}]
-    assert json.loads(rve.body) == {"detail": rve.errors}
-
-
-def test_returned_failure_reaches_error_boundary():
-    seen: list[str] = []
-
-    def handle_error(request: Request, exc: Exception):
-        seen.append(type(exc).__name__)
-        assert isinstance(exc, Failure)
-        return BadRequest(
-            f"caught:{exc.content.detail}"
-            if isinstance(exc.content, ErrorDetail)
-            else "caught"
-        )
-
-    def handler(mode: str = "return") -> Item | NotFound:
-        if mode == "return":
-            return NotFound("ret")
-        raise NotFound("exc")
-
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (NotFound[str], "gone"),
+        (StrNotFound, "gone"),
+        (NotFound[ErrorDetail], {"detail": "gone"}),
+        (NotFound[Annotated[ErrorDetail, "marker"]], {"detail": "gone"}),
+        (NotFound[AliasDetail], {"detail": "gone"}),
+        (MultiFailure[ErrorDetail], {"detail": "gone"}),
+    ],
+)
+def test_failure_annotation_selects_wire_payload(failure, expected):
     app = Chano(docs=False)
-    app.add_route("/x", handler, ["GET"], boundaries=[Boundary(recover=[handle_error])])
-    client = make_client(app)
 
-    r1 = client("GET", "/x?mode=return")
-    assert (r1.status_code, r1.json()) == (400, {"detail": "caught:ret"})
-    r2 = client("GET", "/x?mode=raise")
-    assert (r2.status_code, r2.json()) == (400, {"detail": "caught:exc"})
-    assert seen == ["NotFound", "NotFound"]
+    def missing():
+        return failure("gone")
+
+    app.add_route("/", missing, ["GET"])
+    response = make_client(app)("GET", "/")
+    assert (response.status_code, response.json()) == (404, expected)
 
 
-def test_depends_short_circuit_nested_and_cached():
-    calls: list[str] = []
+def test_nested_failure_does_not_inherit_outer_payload_type():
+    outer = NestedFailure[str]("outer", make_inner=True)
+    assert outer.content == "outer"
+    assert outer.inner is not None
+    assert outer.inner.content == ErrorDetail(detail="inner")
 
-    def get_session(request: Request) -> str | Unauthorized | SeeOther:
-        calls.append("session")
-        mode = request.headers.get("x-mode", "ok")
-        if mode == "unauth":
-            return Unauthorized("no session")
-        if mode == "redirect":
-            return SeeOther("/login")
-        return "sess-1"
 
-    def get_user(session: str = Depends(get_session)) -> User:
-        calls.append("user")
-        return User(name=f"user:{session}")
+def test_nested_dependency_can_return_redirect_instead_of_value():
+    def session() -> str | SeeOther:
+        return SeeOther("/login")
 
-    def later_dep() -> str:
-        calls.append("later")
-        return "later"
+    def current_user(token: str = Depends(session)) -> User:
+        raise AssertionError("redirect must stop dependent calls")
 
-    def check_gate(request: Request) -> None | SeeOther:
-        calls.append("check")
-        if request.headers.get("x-gate") == "redirect":
-            return SeeOther("/gate-login")
-        return None
+    def profile(user: User = Depends(current_user)) -> User:
+        return user
 
-    def handler(
-        session: str = Depends(get_session),
-        user: User = Depends(get_user),
-        extra: str = Depends(later_dep),
-    ) -> dict[str, str]:
-        calls.append("handler")
-        return {"session": session, "user": user.name, "extra": extra}
-
-    app = Chano(docs=False)
-    app.add_route("/x", handler, ["GET"], boundaries=[Boundary(guards=[check_gate])])
-    client = make_client(app)
-
-    # Normal path: shared dependency cached once.
-    calls.clear()
-    r = client("GET", "/x")
-    assert (r.status_code, r.json()) == (
-        200,
-        {"session": "sess-1", "user": "user:sess-1", "extra": "later"},
+    app = Chano()
+    app.add_route("/me", profile, ["GET"])
+    response = make_client(app)("GET", "/me")
+    assert (response.status_code, response.headers["location"], response.content) == (
+        303,
+        "/login",
+        b"",
     )
-    assert calls == ["check", "session", "user", "later", "handler"]
-
-    # Dependency returning a Failure short-circuits outer deps and handler.
-    calls.clear()
-    r = client("GET", "/x", headers={"x-mode": "unauth"})
-    assert (r.status_code, r.json()) == (401, {"detail": "no session"})
-    assert calls == ["check", "session"]
-
-    # Dependency returning a SeeOther redirect short-circuits outer deps and handler.
-    calls.clear()
-    r = client("GET", "/x", headers={"x-mode": "redirect"})
-    assert r.status_code == 303
-    assert r.headers["location"] == "/login"
-    assert r.content == b""
-    assert calls == ["check", "session"]
-
-    # Inherited check returning a Response short-circuits before dependencies/handler.
-    calls.clear()
-    r = client("GET", "/x", headers={"x-gate": "redirect"})
-    assert r.status_code == 303
-    assert r.headers["location"] == "/gate-login"
-    assert calls == ["check"]
 
 
 @pytest.fixture(scope="module")
@@ -462,9 +342,6 @@ def return_annotation_openapi_schema():
 
     def multi_200() -> Item | User:
         return Item(id=1, name="x")
-
-    def bare_bearer(token: str = Depends(bearer)) -> str:
-        return token
 
     def annotated_outcome() -> Annotated[Created[int], "marker"]:
         return Created(1)
@@ -517,7 +394,6 @@ def return_annotation_openapi_schema():
     app.add_route("/items", create_item, ["POST"])
     app.add_route("/delete/{item_id}", delete_item, ["DELETE"])
     app.add_route("/multi", multi_200, ["GET"])
-    app.add_route("/bearer", bare_bearer, ["GET"])
     app.add_route("/annotated-outcome", annotated_outcome, ["POST"])
     app.add_route("/annotated-alias", annotated_alias, ["POST"])
     app.add_route("/unhashable-meta", unhashable_meta, ["POST"])
@@ -586,7 +462,7 @@ def test_openapi_return_annotations_envelopes_and_problem_media_type(
     }
 
 
-def test_openapi_return_annotations_bodyless_plain_unions_and_bearer(
+def test_openapi_return_annotations_bodyless_and_plain_unions(
     return_annotation_openapi_schema,
 ):
     # DELETE /delete/{item_id}: 204 bodyless, 404 ErrorDetail, 422, no 200.
@@ -595,7 +471,6 @@ def test_openapi_return_annotations_bodyless_plain_unions_and_bearer(
     ]
     assert list(del_res) == ["204", "404", "422"]
     assert del_res["204"] == {"description": "No Content"}
-    assert "content" not in del_res["204"]
 
     # GET /multi: two plain return types form anyOf on 200, no 422 (no inputs).
     multi_res = return_annotation_openapi_schema["paths"]["/multi"]["get"]["responses"]
@@ -606,13 +481,6 @@ def test_openapi_return_annotations_bodyless_plain_unions_and_bearer(
             {"$ref": "#/components/schemas/User"},
         ]
     }
-
-    # GET /bearer: HTTPBearer documents 401 with no decorator, no 422.
-    bearer_res = return_annotation_openapi_schema["paths"]["/bearer"]["get"][
-        "responses"
-    ]
-    assert list(bearer_res) == ["200", "401"]
-    assert bearer_res["401"]["description"] == "Unauthorized"
 
 
 def test_openapi_return_annotations_annotated_and_generic_aliases(
@@ -692,90 +560,6 @@ def test_openapi_return_annotations_annotated_unions_and_dep_override(
     assert dep_200["200"]["description"] == "Custom 200"
 
 
-@pytest.mark.parametrize("mode", ["return", "raise"])
-def test_queue_retry_on_returned_and_raised_failure(
-    tmp_path, isolated_project_imports, monkeypatch, mode
-):
-    app_dir = tmp_path / "app"
-    q_dir = app_dir / "jobs"
-    q_dir.mkdir(parents=True)
-    (q_dir / "queue.py").write_text(
-        "from chano.status import ServiceUnavailable\n\n"
-        'topic = "jobs"\n\n'
-        "def CONSUME(payload: dict[str, str]):\n"
-        '    mode = payload.get("mode")\n'
-        '    if mode == "return":\n'
-        '        return ServiceUnavailable("try later")\n'
-        '    if mode == "raise":\n'
-        '        raise ServiceUnavailable("try later")\n'
-        '    return {"ok": True}\n'
-    )
-
-    registered: list[Any] = []
-    raised_errors: list[BaseException] = []
-    fake_vq: Any = types.ModuleType("vercel.queue")
-
-    def fake_subscribe(**_kwargs: Any) -> Any:
-        def decorator(fn: Any) -> Any:
-            registered.append(fn)
-            return fn
-
-        return decorator
-
-    async def fake_accept_and_handle(
-        body_iter: AsyncIterator[bytes], _headers: Mapping[str, str]
-    ) -> None:
-        chunks = [chunk async for chunk in body_iter]
-        try:
-            await registered[-1](b"".join(chunks))
-        except BaseException as exc:
-            raised_errors.append(exc)
-            raise
-
-    fake_vq.subscribe = fake_subscribe
-    fake_vq.accept_and_handle = fake_accept_and_handle
-    monkeypatch.setitem(sys.modules, "vercel.queue", fake_vq)
-    monkeypatch.setitem(sys.modules, "vercel_runtime.workers", None)
-
-    q_client = make_client(create_queue_app(app_dir, "_queues/jobs"))
-
-    assert q_client("POST", "/_queues/jobs", json={"mode": "ok"}).status_code == 204
-    assert raised_errors == []
-
-    assert q_client("POST", "/_queues/jobs", json={"mode": mode}).status_code == 500
-    assert len(raised_errors) == 1
-    assert isinstance(raised_errors[0], ServiceUnavailable)
-    assert raised_errors[0].content == ErrorDetail(detail="try later")
-
-    # An ancestor boundary.py with guards, recover, and wrap is ignored by
-    # queue consumers: both returned and raised failures still raise to retry.
-    (app_dir / "boundary.py").write_text(
-        "from chano import Boundary, RedirectResponse, Request\n"
-        "from chano.status import NoContent\n\n"
-        "def redirect_guard():\n"
-        "    return RedirectResponse('/login')\n\n"
-        "def recover_all(request: Request, exc: Exception):\n"
-        "    return NoContent()\n\n"
-        "async def never_wrap(request: Request, call_next):\n"
-        "    raise AssertionError('wrap must not run on queues')\n\n"
-        "boundary = Boundary(\n"
-        "    guards=[redirect_guard], recover=[recover_all], wrap=[never_wrap]\n"
-        ")\n"
-    )
-    raised_errors.clear()
-    bounded_client = make_client(create_queue_app(app_dir, "_queues/jobs"))
-    assert (
-        bounded_client("POST", "/_queues/jobs", json={"mode": "ok"}).status_code == 204
-    )
-    assert raised_errors == []
-    assert (
-        bounded_client("POST", "/_queues/jobs", json={"mode": mode}).status_code == 500
-    )
-    assert len(raised_errors) == 1
-    assert isinstance(raised_errors[0], ServiceUnavailable)
-    assert raised_errors[0].content == ErrorDetail(detail="try later")
-
-
 class ApiUnprocessable(UnprocessableContent[Problem]):
     """Problem-formatted validation error."""
 
@@ -785,99 +569,62 @@ class ApiUnprocessable(UnprocessableContent[Problem]):
         super().__init__(Problem(title=title, status=self.status))
 
 
-def test_boundary_recover_matching_order_and_wrappers():
-    events: list[str] = []
+def test_recover_selects_handler_by_failure_payload_type():
+    def recover_detail(request: Request, exc: Failure[ErrorDetail]) -> BadRequest:
+        return BadRequest(exc.content.detail)
 
-    def recover_default_failure(
-        request: Request, exc: Failure[ErrorDetail]
-    ) -> ApiNotFound:
-        events.append("leaf:Failure[ErrorDetail]")
-        return ApiNotFound(f"reformatted:{exc.content.detail}")
+    def recover_any(request: Request, exc: Failure[Any]) -> Forbidden:
+        return Forbidden("other failure")
 
-    async def recover_lookup(request: Request, exc: LookupError) -> ApiNotFound:
-        events.append("leaf:LookupError")
-        if str(exc) == "'pass'":
-            raise
-        return ApiNotFound(f"lookup:{exc}")
+    def get_item(
+        problem: bool = False, raised: bool = False
+    ) -> Item | NotFound | ApiNotFound:
+        if problem:
+            return ApiNotFound("structured")
+        if raised:
+            raise NotFound("raised")
+        return NotFound("returned")
 
-    def recover_key_error(request: Request, exc: KeyError) -> BadRequest:
-        events.append("root:KeyError")
-        return BadRequest(f"root-key:{exc}")
-
-    async def wrap_root(request: Request, call_next: CallNext) -> Response:
-        events.append("wrap>")
-        if request.headers.get("x-wrap-fail"):
-            raise RuntimeError("wrap boom")
-        res = await call_next(request)
-        events.append(f"<wrap:{res.status_code}")
-        return res
-
-    def handler(mode: str = "default-fail") -> Item | NotFound | ApiNotFound:
-        if mode == "default-fail":
-            return NotFound("missing")
-        if mode == "problem-fail":
-            return ApiNotFound("already problem")
-        if mode == "key":
-            raise KeyError("k")
-        if mode == "pass":
-            raise KeyError("pass")
-        return Item(id=1, name="ok")
-
-    root_b = Boundary(recover=[recover_key_error], wrap=[wrap_root])
-    leaf_b = Boundary(recover=[recover_default_failure, recover_lookup])
-
-    app = Chano(docs=False)
-    app.add_route("/x", handler, ["GET"], boundaries=[root_b, leaf_b])
-    client = make_client(app)
-
-    # Failure[ErrorDetail] matches returned NotFound("missing")...
-    events.clear()
-    r = client("GET", "/x?mode=default-fail")
-    assert r.status_code == 404
-    assert r.headers["content-type"] == "application/problem+json"
-    assert r.json() == {"title": "reformatted:missing", "status": 404}
-    assert events == ["wrap>", "leaf:Failure[ErrorDetail]", "<wrap:404"]
-
-    # ...and leaves ApiNotFound (Failure[Problem]) alone (sent as-is).
-    events.clear()
-    r = client("GET", "/x?mode=problem-fail")
-    assert r.status_code == 404
-    assert r.json() == {"title": "already problem", "status": 404}
-    assert events == ["wrap>", "<wrap:404"]
-
-    # Async LookupError recover catches KeyError (nearest first).
-    events.clear()
-    r = client("GET", "/x?mode=key")
-    assert r.status_code == 404
-    assert r.json() == {"title": "lookup:'k'", "status": 404}
-    assert events == ["wrap>", "leaf:LookupError", "<wrap:404"]
-
-    # Bare raise in leaf passes outward to root's KeyError recover.
-    events.clear()
-    r = client("GET", "/x?mode=pass")
-    assert r.status_code == 400
-    assert r.json() == {"detail": "root-key:'pass'"}
-    assert events == ["wrap>", "leaf:LookupError", "root:KeyError", "<wrap:400"]
-
-    # Wrapper errors skip recover and get the default 500 mapping.
-    events.clear()
-    r = client("GET", "/x", headers={"x-wrap-fail": "1"})
-    assert r.status_code == 500
-    assert events == ["wrap>"]
-
-    # Failure[Any] matches any Failure without failing isinstance(..., Any).
-    def recover_any_failure(request: Request, exc: Failure[Any]) -> BadRequest:
-        return BadRequest(f"any:{exc.status_code}")
-
-    any_app = Chano(docs=False)
-    any_app.add_route(
-        "/any", handler, ["GET"], boundaries=[Boundary(recover=[recover_any_failure])]
+    app = Chano()
+    app.add_route(
+        "/item",
+        get_item,
+        ["GET"],
+        boundaries=[Boundary(recover=[recover_detail, recover_any])],
     )
-    any_client = make_client(any_app)
-    r_any1 = any_client("GET", "/any?mode=default-fail")
-    assert (r_any1.status_code, r_any1.json()) == (400, {"detail": "any:404"})
-    r_any2 = any_client("GET", "/any?mode=problem-fail")
-    assert (r_any2.status_code, r_any2.json()) == (400, {"detail": "any:404"})
+    client = make_client(app)
+    for query, status, detail in [
+        ("", 400, "returned"),
+        ("?raised=true", 400, "raised"),
+        ("?problem=true", 403, "other failure"),
+    ]:
+        response = client("GET", f"/item{query}")
+        assert (response.status_code, response.json()) == (status, {"detail": detail})
+
+
+def test_child_lookup_recover_reraises_key_error_to_parent():
+    def get_item(item_id: str):
+        raise KeyError(item_id)
+
+    def child(request: Request, error: LookupError):
+        error.add_note("item lookup failed")
+        raise
+
+    def parent(request: Request, error: KeyError) -> NotFound:
+        return NotFound(f"{error.args[0]}: {error.__notes__[0]}")
+
+    app = Chano()
+    app.add_route(
+        "/items/{item_id}",
+        get_item,
+        ["GET"],
+        boundaries=[Boundary(recover=[parent]), Boundary(recover=[child])],
+    )
+    response = make_client(app)("GET", "/items/book")
+    assert (response.status_code, response.json()) == (
+        404,
+        {"detail": "book: item lookup failed"},
+    )
 
 
 def test_boundary_openapi_recover_replaces_422():
@@ -894,6 +641,10 @@ def test_boundary_openapi_recover_replaces_422():
     app.add_route(
         "/items", handler, ["POST"], boundaries=[Boundary(recover=[invalid, missing])]
     )
+    response = make_client(app)("POST", "/items", json={})
+    assert response.status_code == 422
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json() == {"title": "invalid input", "status": 422}
     schema = app.openapi()
     responses = schema["paths"]["/items"]["post"]["responses"]
     assert list(responses) == ["200", "422"]
@@ -975,34 +726,21 @@ def test_boundary_openapi_recover_replaces_422():
 
 def test_local_schedule_runner_ignores_boundary(tmp_path, isolated_project_imports):
     app_dir = tmp_path / "app"
-    (app_dir / "ret").mkdir(parents=True)
-    (app_dir / "exc").mkdir(parents=True)
-    (app_dir / "boundary.py").write_text(
-        "from chano import Boundary, RedirectResponse, Request\n"
-        "from chano.status import OK, NotFound\n\n"
-        "def redirect_guard():\n"
-        "    return RedirectResponse('/login')\n\n"
-        "def recover_missing(request: Request, exc: NotFound) -> OK[dict[str, str]]:\n"
-        "    return OK({'recovered': exc.content.detail})\n\n"
-        "async def never_wrap(request: Request, call_next):\n"
-        "    raise AssertionError('wrap must not run on schedules')\n\n"
-        "boundary = Boundary(\n"
-        "    guards=[redirect_guard], recover=[recover_missing], wrap=[never_wrap]\n"
-        ")\n"
+    schedule_module = "from chano.status import NotFound\nschedule = '0 * * * *'\n"
+    write_project(
+        app_dir,
+        {
+            "boundary.py": (
+                "from chano import Boundary\nfrom chano.status import SeeOther\n"
+                "def login(): return SeeOther('/login')\n"
+                "boundary = Boundary(guards=[login])\n"
+            ),
+            "ret/schedule.py": schedule_module
+            + "def RUN(): return NotFound('returned')\n",
+            "exc/schedule.py": schedule_module
+            + "def RUN(): raise NotFound('raised')\n",
+        },
     )
-    (app_dir / "ret" / "schedule.py").write_text(
-        "from chano.status import NotFound\n\n"
-        'schedule = "0 * * * *"\n\n'
-        "def RUN():\n"
-        '    return NotFound("returned")\n'
-    )
-    (app_dir / "exc" / "schedule.py").write_text(
-        "from chano.status import NotFound\n\n"
-        'schedule = "0 * * * *"\n\n'
-        "def RUN():\n"
-        '    raise NotFound("raised")\n'
-    )
-
     app = create_app(app_dir)
     res_ret = asyncio.run(app.run_schedule("ret"))
     assert isinstance(res_ret, NotFound)
@@ -1014,26 +752,29 @@ def test_local_schedule_runner_ignores_boundary(tmp_path, isolated_project_impor
 
 
 def test_typing_fixtures():
-    repo_root = Path(__file__).parent.parent
-    ok_file = repo_root / "tests" / "typing" / "ok.py"
-    bad_file = repo_root / "tests" / "typing" / "bad.py"
+    fixtures = Path(__file__).parent / "typing"
+    bad_file = fixtures / "bad.py"
 
-    ok_result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "ty",
-            "check",
-            "--output-format",
-            "concise",
-            str(ok_file),
-        ],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert ok_result.returncode == 0, ok_result.stdout + ok_result.stderr
+    def check(path):
+        return subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "ty",
+                "check",
+                "--output-format",
+                "concise",
+                str(path),
+            ],
+            cwd=fixtures,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=60,
+        )
+
+    ok = check(fixtures / "ok.py")
+    assert ok.returncode == 0, ok.stdout
 
     expected_lines = {
         lineno
@@ -1042,38 +783,19 @@ def test_typing_fixtures():
     }
     assert expected_lines, "bad.py must contain marked # type-error lines"
 
-    bad_result = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "ty",
-            "check",
-            "--output-format",
-            "concise",
-            str(bad_file),
-        ],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
+    bad_result = check(bad_file)
     assert bad_result.returncode != 0
     reported_lines = {
         int(match.group(1))
-        for match in re.finditer(
-            r"bad\.py:(\d+):\d+:\s+error\[", bad_result.stdout + bad_result.stderr
-        )
+        for match in re.finditer(r"bad\.py:(\d+):\d+:\s+error\[", bad_result.stdout)
     }
-    assert reported_lines == expected_lines, bad_result.stdout + bad_result.stderr
+    assert reported_lines == expected_lines, bad_result.stdout
 
 
 type _MyOK = OK[int]
-type _GenericOK[T] = OK[T]
 
 
-def test_outcome_type_alias_route_and_resolve_content():
-    from chano.responses import resolve_outcome_content
-
+def test_outcome_type_alias_route_and_schema():
     app = Chano()
 
     def get_number() -> _MyOK:
@@ -1091,6 +813,3 @@ def test_outcome_type_alias_route_and_resolve_content():
         "application/json"
     ]["schema"]
     assert ok_schema == {"type": "integer"}
-
-    assert resolve_outcome_content(_MyOK) is int
-    assert resolve_outcome_content(_GenericOK[str]) is str

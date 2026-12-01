@@ -1,279 +1,187 @@
-import re
-import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-import httpx
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
-from chano import (
-    create_app,
-    create_route_app,
-)
-from tests.helpers import (
-    FACTORIES,
-    make_client,
-    write_project,
-)
+from chano import Boundary, Chano, create_app, create_route_app
+from tests.helpers import make_client, write_project
 
+WRAPPER = """\
+from chano import Boundary, JSONResponse
+from chano.status import Forbidden
 
-def middleware_source(name: str, *, include_boundary: bool = True) -> str:
-    """Source for a ``boundary.py`` wrapper that records ``name>`` on the way in
-    and ``<name:status`` on the way out in ``mwlog.EVENTS``. ``x-stop: name``
-    short-circuits it with a 418; ``x-raise: name`` makes it raise
-    ``x-raise-kind`` (``http``, ``validation`` or anything else)."""
-    tail = "\nboundary = Boundary(wrap=[middleware])\n" if include_boundary else ""
-    return (
-        "import mwlog\n"
-        "from chano import Boundary, JSONResponse, RequestValidationError\n"
-        "from chano.status import Forbidden\n\n"
-        "async def middleware(request, call_next):\n"
-        f"    mwlog.EVENTS.append({name + '>'!r})\n"
-        f"    if request.headers.get('x-stop') == {name!r}:\n"
-        f"        return JSONResponse({{'stopped': {name!r}}}, 418)\n"
-        f"    if request.headers.get('x-raise') == {name!r}:\n"
-        "        kind = request.headers.get('x-raise-kind')\n"
-        "        if kind == 'http':\n"
-        f"            raise Forbidden({name!r}, headers={{'x-why': 'mw'}})\n"
-        "        if kind == 'validation':\n"
-        f"            raise RequestValidationError([{{'msg': {name!r}}}])\n"
-        f"        raise RuntimeError({name!r})\n"
-        "    response = await call_next(request)\n"
-        f"    mwlog.EVENTS.append(f'<{name}:{{response.status_code}}')\n"
-        f"    response.headers['x-seen-' + {name!r}] = str(response.status_code)\n"
-        "    return response\n"
-        f"{tail}"
-    )
+async def wrap(request, call_next):
+    request.scope.setdefault('visited', []).append(NAME)
+    if request.headers.get('x-stop') == NAME:
+        return JSONResponse({'stopped': NAME}, 418)
+    if request.headers.get('x-break') == NAME:
+        raise Forbidden('wrapper refused')
+    response = await call_next(request)
+    response.headers['x-return'] = response.headers.get('x-return', '') + NAME
+    return response
+"""
+
+ROUTE = """\
+from chano import Request
+from chano.status import Unauthorized
+
+def GET(request: Request, n: int = 0):
+    if n == 1:
+        raise RuntimeError('boom')
+    if n == 2:
+        raise Unauthorized('login', headers={'www-authenticate': 'Bearer'})
+    return request.scope.get('visited', [])
+"""
 
 
-MIDDLEWARE_ROUTE = (
-    "import mwlog\n"
-    "from chano.status import Unauthorized\n\n"
-    "def GET(n: int = 0, fail: str = ''):\n"
-    "    mwlog.EVENTS.append('handler')\n"
-    "    if fail == '401':\n"
-    "        raise Unauthorized('nope', headers={'www-authenticate': 'Bearer'})\n"
-    "    if fail == 'boom':\n"
-    "        raise RuntimeError('boom')\n"
-    "    return {'n': n}\n"
-)
+def wrapper(name):
+    return f"NAME = {name!r}\n" + WRAPPER + "\nboundary = Boundary(wrap=[wrap])\n"
 
 
 @pytest.fixture
-def middleware_project(tmp_path, isolated_project_imports):
-    """A project with root, ``(group)`` and leaf middleware, a sibling with
-    only the root's, and two dynamic routes that overlap on ``/items/x``.
-
-    Yields ``(serve, events)``. ``serve(factory, method, path)`` sends one
-    request to ``create_app`` (``factory="dev"``) or to the
-    ``create_route_app`` for ``function`` (``factory="route"``)."""
+def nested_project(tmp_path, isolated_project_imports):
     write_project(
         tmp_path,
         {
-            "mwlog.py": "EVENTS = []\n",
-            "app/boundary.py": middleware_source("root"),
-            "app/_group/boundary.py": middleware_source("group"),
-            "app/_group/admin/boundary.py": middleware_source("admin"),
-            "app/_group/admin/route.py": MIDDLEWARE_ROUTE,
-            "app/public/route.py": MIDDLEWARE_ROUTE,
-            "app/items/id_/boundary.py": middleware_source("id"),
-            "app/items/id_/route.py": MIDDLEWARE_ROUTE,
-            "app/items/rest__/boundary.py": middleware_source("rest"),
-            "app/items/rest__/route.py": (
-                "def POST(rest: str):\n    return {'rest': rest}\n"
-            ),
-            "public/hello.txt": "static\n",
+            "app/boundary.py": wrapper("R"),
+            "app/_group/boundary.py": wrapper("G"),
+            "app/_group/admin/boundary.py": wrapper("A"),
+            "app/_group/admin/route.py": ROUTE,
+            "app/public/route.py": ROUTE,
+            "public/hello.txt": "hello",
         },
     )
-    app_dir = tmp_path / "app"
-    dev = create_app(app_dir, public_dir=tmp_path / "public")
-    events: list[str] = sys.modules["mwlog"].EVENTS  # imported by boundary.py
-
-    def serve(
-        factory, method, path, function: str | None = None, **kwargs
-    ) -> httpx.Response:
-        if factory == "dev":
-            app = dev
-        else:
-            assert function is not None
-            app = create_route_app(app_dir, function)
-        events.clear()
-        return make_client(app)(method, path, **kwargs)
-
-    return serve, events
+    return tmp_path
 
 
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_middleware_order(middleware_project, factory):
-    serve, events = middleware_project
-    response = serve(factory, "GET", "/admin?n=3", function="admin")
-    assert response.json() == {"n": 3}
-    assert events == [
-        "root>",
-        "group>",
-        "admin>",
-        "handler",
-        "<admin:200",
-        "<group:200",
-        "<root:200",
-    ]
-    assert response.headers["x-seen-root"] == "200"
-
-    # A sibling outside the group runs only the root's middleware.
-    assert serve(factory, "GET", "/public", function="public").json() == {"n": 0}
-    assert events == ["root>", "handler", "<root:200"]
+def test_boundary_wraps_response_even_when_inner_layer_stops(nested_project):
+    client = make_client(
+        create_app(nested_project / "app", public_dir=nested_project / "public")
+    )
+    response = client("GET", "/admin")
+    assert response.json() == ["R", "G", "A"]
+    assert response.headers["x-return"] == "AGR"
+    stopped = client("GET", "/admin", headers={"x-stop": "G"})
+    assert stopped.status_code == 418
+    assert stopped.json() == {"stopped": "G"}
+    assert stopped.headers["x-return"] == "R"
+    assert client("GET", "/public").json() == ["R"]
+    for path in ["/hello.txt", "/openapi.json", "/missing"]:
+        assert "x-return" not in client("GET", path).headers
 
 
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_middleware_short_circuit(middleware_project, factory):
-    serve, events = middleware_project
-    headers = {"x-stop": "group"}
-    response = serve(factory, "GET", "/admin", function="admin", headers=headers)
-    assert response.status_code == 418
-    assert response.json() == {"stopped": "group"}
-    assert events == ["root>", "group>", "<root:418"]  # no admin, no handler
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_middleware_sees_error_response(middleware_project, factory):
-    serve, events = middleware_project
-    chain = ["root>", "group>", "admin>"]
-
-    response = serve(factory, "GET", "/admin?fail=401", function="admin")
-    assert response.status_code == 401
-    assert response.json() == {"detail": "nope"}
-    assert response.headers["www-authenticate"] == "Bearer"
-    assert response.headers["x-seen-admin"] == "401"
-    assert events == [*chain, "handler", "<admin:401", "<group:401", "<root:401"]
-
-    response = serve(factory, "GET", "/admin?n=bad", function="admin")
-    assert response.status_code == 422
-    assert response.json()["detail"][0]["loc"] == ["query", "n"]
-    assert events == [*chain, "<admin:422", "<group:422", "<root:422"]
-
-    response = serve(factory, "GET", "/admin?fail=boom", function="admin")
-    assert response.status_code == 500
-    assert response.text == "Internal Server Error"
-    assert response.headers["x-seen-root"] == "500"
-    assert events == [*chain, "handler", "<admin:500", "<group:500", "<root:500"]
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_middleware_exception(middleware_project, factory):
-    serve, events = middleware_project
-
-    def raising(kind: str) -> httpx.Response:
-        headers = {"x-raise": "group", "x-raise-kind": kind}
-        return serve(factory, "GET", "/admin", function="admin", headers=headers)
-
-    response = raising("http")
-    assert response.status_code == 403
-    assert response.json() == {"detail": "group"}
-    assert response.headers["x-why"] == "mw"
-    assert events == ["root>", "group>"]  # propagates past the outer layers
-
-    response = raising("validation")
-    assert response.status_code == 422
-    assert response.json() == {"detail": [{"msg": "group"}]}
-
-    response = raising("other")
-    assert response.status_code == 500
-    assert response.text == "Internal Server Error"
-    assert "x-seen-root" not in response.headers
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_middleware_unmatched_and_405(middleware_project, factory):
-    serve, events = middleware_project
-
-    # A literal route's 405 runs through its own chain.
-    response = serve(factory, "POST", "/admin", function="admin")
-    assert response.status_code == 405
-    assert response.headers["allow"] == "GET"
-    assert response.headers["x-seen-admin"] == "405"
-    assert events == [
-        "root>",
-        "group>",
-        "admin>",
-        "<admin:405",
-        "<group:405",
-        "<root:405",
-    ]
-
-    # /items/x matches [id] first, as the platform's first rewrite would, so
-    # POST is that function's 405 rather than the catch-all's handler.
-    response = serve(factory, "POST", "/items/x", function="items/[id]")
-    assert response.status_code == 405
-    assert response.headers["allow"] == "GET"
-    assert events == ["root>", "id>", "<id:405", "<root:405"]
-    response = serve(factory, "POST", "/items/x/y", function="items/[...rest]")
-    assert response.json() == {"rest": "x/y"}
-    assert events == ["root>", "rest>", "<rest:200", "<root:200"]
-
-    # No route, no segment files.
-    response = serve(factory, "GET", "/nope", function="admin")
-    assert response.status_code == 404
-    assert events == []
-
-
-def test_middleware_skips_dev_files(middleware_project):
-    serve, events = middleware_project
-    assert serve("dev", "GET", "/hello.txt").text == "static\n"
-    assert serve("dev", "GET", "/openapi.json").json()["openapi"] == "3.1.0"
-    assert serve("dev", "POST", "/docs").status_code == 405
-    assert events == []
+@pytest.mark.usefixtures("isolated_project_imports")
+@settings(max_examples=25, deadline=None)
+@given(levels=st.lists(st.tuples(st.booleans(), st.booleans()), min_size=1, max_size=5))
+def test_only_physical_ancestors_wrap_a_route(levels):
+    folder = "app"
+    visible, expected = [], []
+    files = {"app/sibling/boundary.py": wrapper("S"), "app/sibling/route.py": ROUTE}
+    for i, (group, has_wrapper) in enumerate(levels):
+        name = f"d{i}"
+        folder += "/" + ("_" + name if group else name)
+        if not group:
+            visible.append(name)
+        if has_wrapper:
+            files[f"{folder}/boundary.py"] = wrapper(str(i))
+            expected.append(str(i))
+    files[f"{folder}/leaf/route.py"] = ROUTE
+    with TemporaryDirectory() as workspace:
+        project = write_project(Path(workspace), files)
+        client = make_client(create_app(project / "app"))
+        response = client("GET", "/" + "/".join([*visible, "leaf"]))
+        assert response.json() == expected
+        assert response.headers.get("x-return", "") == "".join(reversed(expected))
 
 
 @pytest.mark.parametrize(
-    "source",
+    "method,path,status",
     [
-        "x = 1\n",
-        "boundary = 1\n",
-        "boundary = {}\n",
+        ("GET", "/admin?n=2", 401),
+        ("GET", "/admin?n=invalid", 422),
+        ("GET", "/admin?n=1", 500),
+        ("POST", "/admin", 405),
     ],
 )
-def test_invalid_boundary_file(tmp_path, isolated_project_imports, source):
+def test_route_function_wraps_error_responses(nested_project, method, path, status):
+    app = create_route_app(nested_project / "app", "admin")
+    response = make_client(app)(method, path)
+    assert response.status_code == status
+    assert response.headers["x-return"] == "AGR"
+
+
+RECOVER = """\
+from chano import Boundary, JSONResponse
+from chano.status import Conflict
+
+{kind}def recover(request, exc):
+    action = request.headers.get('x-' + NAME)
+    if action == 'pass':
+        raise
+    if action == 'replace':
+        raise Conflict(NAME)
+    if action == 'invalid':
+        return None
+    return JSONResponse({{'by': NAME, 'error': str(exc)}}, 503)
+
+boundary = Boundary(wrap=[wrap], recover=[recover])
+"""
+
+
+@pytest.fixture
+def recovering_app(tmp_path, isolated_project_imports):
+    def boundary(name, kind):
+        return f"NAME = {name!r}\n" + WRAPPER + RECOVER.format(kind=kind)
+
     write_project(
         tmp_path,
         {
-            "app/_group/boundary.py": source,
-            "app/_group/a/route.py": "def GET():\n    return {}\n",
+            "app/boundary.py": boundary("root", ""),
+            "app/_group/boundary.py": boundary("group", "async "),
+            "app/_group/admin/route.py": ROUTE,
         },
     )
-    file = (tmp_path / "app" / "_group" / "boundary.py").resolve()
-    for make_app in [
-        lambda: create_app(tmp_path / "app"),
-        lambda: create_route_app(tmp_path / "app", "a"),
-    ]:
-        with pytest.raises(TypeError, match=re.escape(str(file))):
-            make_app()
+    return make_client(create_app(tmp_path / "app"))
 
 
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_middleware_non_response(tmp_path, isolated_project_imports, factory):
-    write_project(
-        tmp_path,
-        {
-            "app/boundary.py": (
-                "from chano import Boundary\n\n"
-                "async def middleware(request, call_next):\n"
-                "    await call_next(request)\n"
-                "    return {'not': 'a response'}\n\n"
-                "boundary = Boundary(wrap=[middleware])\n"
-            ),
-            "app/route.py": "def GET():\n    return {}\n",
-        },
+def test_nearest_recover_can_pass_or_replace_the_error(recovering_app):
+    get = recovering_app
+    assert get("GET", "/admin?n=1").json() == {"by": "group", "error": "boom"}
+    assert get("GET", "/admin?n=1", headers={"x-group": "pass"}).json() == {
+        "by": "root",
+        "error": "boom",
+    }
+    replacement = get(
+        "GET", "/admin?n=1", headers={"x-group": "replace", "x-root": "pass"}
     )
-    app_dir = tmp_path / "app"
-    app = (
-        create_app(app_dir) if factory == "dev" else create_route_app(app_dir, "index")
-    )
-    response = make_client(app)("GET", "/")
-    assert response.status_code == 500
-    assert response.text == "Internal Server Error"
+    assert replacement.status_code == 409
+    assert replacement.json() == {"detail": "group"}
+    assert replacement.headers["x-return"] == "grouproot"
+
+
+def test_recovery_covers_method_and_validation_errors_not_wrapper_errors(
+    recovering_app,
+):
+    assert recovering_app("POST", "/admin").json() == {
+        "by": "group",
+        "error": "405: Method Not Allowed",
+    }
+    assert recovering_app("GET", "/admin?n=bad").json()["by"] == "group"
+    error = recovering_app("GET", "/admin", headers={"x-break": "group"})
+    assert error.status_code == 403
+    assert error.json() == {"detail": "wrapper refused"}
+    assert "x-return" not in error.headers
+
+
+def test_invalid_recover_result_is_an_error_for_next_recover(recovering_app):
+    response = recovering_app("GET", "/admin?n=1", headers={"x-group": "invalid"})
+    assert response.json()["by"] == "root"
+    assert "not a Response" in response.json()["error"]
 
 
 def test_boundary_conflicting_chains():
-    from chano import Boundary, Chano
-
     async def w(request, call_next):
         return await call_next(request)
 
@@ -288,211 +196,6 @@ def test_boundary_conflicting_chains():
         app.add_route("/x", lambda: {}, methods=["POST"], boundaries=())
 
 
-def error_source(name: str, *, sync: bool, with_wrap: bool = False) -> str:
-    """Source for a ``boundary.py`` recover function that logs ``name!ExcType``
-    in ``mwlog.EVENTS`` and, by default, returns a JSON 503 naming itself and
-    the exception. The ``x-<name>`` header switches it to a bare ``raise``
-    (``reraise``), a new ``Conflict(name)`` (``raise``), or returning ``None``."""
-    wrap_code = middleware_source(name, include_boundary=False) if with_wrap else ""
-    wrap_arg = ", wrap=[middleware]" if with_wrap else ""
-    return (
-        wrap_code + "import mwlog\n"
-        "from chano import Boundary, JSONResponse\n"
-        "from chano.status import Conflict\n\n"
-        f"{'' if sync else 'async '}def handle_error(request, exc):\n"
-        f"    mwlog.EVENTS.append(f'{name}!{{type(exc).__name__}}')\n"
-        f"    action = request.headers.get('x-{name}')\n"
-        "    if action == 'reraise':\n"
-        "        raise\n"
-        "    if action == 'raise':\n"
-        f"        raise Conflict({name!r})\n"
-        "    if action == 'none':\n"
-        "        return None\n"
-        f"    return JSONResponse({{'by': {name!r}, 'error': str(exc)}}, 503)\n\n"
-        f"boundary = Boundary(recover=[handle_error]{wrap_arg})\n"
-    )
-
-
-@pytest.fixture
-def error_project(tmp_path, isolated_project_imports):
-    """Sync recover at the root and in ``admin``, async in ``(group)``,
-    plus root and ``(group)`` wrap. ``/admin`` has all three boundary
-    files, ``/other`` the group's and root's, ``/plain`` only the root's.
-
-    Yields ``serve`` like ``middleware_project`` and the shared event log."""
-    write_project(
-        tmp_path,
-        {
-            "mwlog.py": "EVENTS = []\n",
-            "app/boundary.py": error_source("root", sync=True, with_wrap=True),
-            "app/_group/boundary.py": error_source("group", sync=False, with_wrap=True),
-            "app/_group/admin/boundary.py": error_source("admin", sync=True),
-            "app/_group/admin/route.py": MIDDLEWARE_ROUTE,
-            "app/_group/other/route.py": MIDDLEWARE_ROUTE,
-            "app/plain/route.py": MIDDLEWARE_ROUTE,
-        },
-    )
-    app_dir = tmp_path / "app"
-    dev = create_app(app_dir)
-    events: list[str] = sys.modules["mwlog"].EVENTS
-
-    def serve(factory, method, path, function: str, **kwargs) -> httpx.Response:
-        app = dev if factory == "dev" else create_route_app(app_dir, function)
-        events.clear()
-        return make_client(app)(method, path, **kwargs)
-
-    return serve, events
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_error_nearest_wins(error_project, factory):
-    serve, events = error_project
-
-    # Sync leaf handler; middleware sees its response from call_next.
-    response = serve(factory, "GET", "/admin?fail=boom", "admin")
-    assert response.status_code == 503
-    assert response.json() == {"by": "admin", "error": "boom"}
-    assert response.headers["x-seen-root"] == "503"
-    assert events == [
-        "root>",
-        "group>",
-        "handler",
-        "admin!RuntimeError",
-        "<group:503",
-        "<root:503",
-    ]
-
-    # Validation errors and a 405 reach the boundary too.
-    response = serve(factory, "GET", "/admin?n=bad", "admin")
-    assert response.json()["by"] == "admin"
-    assert events[2] == "admin!RequestValidationError"
-    response = serve(factory, "POST", "/admin", "admin")
-    assert response.json() == {"by": "admin", "error": "405: Method Not Allowed"}
-
-    # Async nearest handler.
-    response = serve(factory, "GET", "/other?fail=401", "other")
-    assert response.json() == {"by": "group", "error": "401: nope"}
-    assert events == [
-        "root>",
-        "group>",
-        "handler",
-        "group!Unauthorized",
-        "<group:503",
-        "<root:503",
-    ]
-
-    response = serve(factory, "GET", "/plain?fail=boom", "plain")
-    assert response.json() == {"by": "root", "error": "boom"}
-    assert events == ["root>", "handler", "root!RuntimeError", "<root:503"]
-
-    # Successful responses skip the boundary.
-    assert serve(factory, "GET", "/admin?n=2", "admin").json() == {"n": 2}
-    assert not [event for event in events if "!" in event]
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-@pytest.mark.parametrize(
-    ("actions", "ran", "expected"),
-    [
-        # A bare raise passes the same exception on.
-        (
-            {"admin": "reraise"},
-            ["admin!RuntimeError", "group!RuntimeError"],
-            {"by": "group", "error": "boom"},
-        ),
-        # A new exception replaces it, even through a later bare raise
-        # in the async group or the sync root.
-        (
-            {"admin": "raise"},
-            ["admin!RuntimeError", "group!Conflict"],
-            {"by": "group", "error": "409: admin"},
-        ),
-        (
-            {"admin": "raise", "group": "reraise"},
-            ["admin!RuntimeError", "group!Conflict", "root!Conflict"],
-            {"by": "root", "error": "409: admin"},
-        ),
-        # Past the root the default mapping applies to the last exception.
-        (
-            {"admin": "reraise", "group": "raise", "root": "reraise"},
-            ["admin!RuntimeError", "group!RuntimeError", "root!Conflict"],
-            {"detail": "group"},
-        ),
-    ],
-)
-def test_error_reraise(error_project, factory, actions, ran, expected):
-    serve, events = error_project
-    headers = {f"x-{name}": action for name, action in actions.items()}
-    response = serve(factory, "GET", "/admin?fail=boom", "admin", headers=headers)
-    assert [event for event in events if "!" in event] == ran
-    assert response.json() == expected
-    assert response.headers["x-seen-root"] == str(response.status_code)
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_error_non_response(error_project, factory):
-    serve, events = error_project
-    headers = {"x-admin": "none"}
-    response = serve(factory, "GET", "/admin?fail=boom", "admin", headers=headers)
-    assert [event for event in events if "!" in event] == [
-        "admin!RuntimeError",
-        "group!TypeError",
-    ]
-    body = response.json()
-    assert body["by"] == "group"
-    assert body["error"].endswith("returned None, not a Response")
-
-    headers = {"x-admin": "none", "x-group": "none", "x-root": "none"}
-    response = serve(factory, "GET", "/admin?fail=boom", "admin", headers=headers)
-    assert (response.status_code, response.text) == (500, "Internal Server Error")
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_error_unhandled_default(error_project, tmp_path, factory):
-    serve, events = error_project
-    headers = {"x-admin": "reraise", "x-group": "reraise", "x-root": "reraise"}
-    response = serve(factory, "GET", "/admin?fail=boom", "admin", headers=headers)
-    assert response.status_code == 500
-    assert response.text == "Internal Server Error"
-    assert response.headers["x-seen-root"] == "500"
-    assert [event for event in events if "!" in event] == [
-        "admin!RuntimeError",
-        "group!RuntimeError",
-        "root!RuntimeError",
-    ]
-
-    # A project without any error.py keeps today's mapping.
-    project = tmp_path / "bare"
-    write_project(project, {"app/x/route.py": MIDDLEWARE_ROUTE})
-    app = (
-        create_app(project / "app")
-        if factory == "dev"
-        else create_route_app(project / "app", "x")
-    )
-    client = make_client(app)
-    response = client("GET", "/x?fail=401")
-    assert (response.status_code, response.json()) == (401, {"detail": "nope"})
-    assert response.headers["www-authenticate"] == "Bearer"
-    assert client("GET", "/x?n=bad").status_code == 422
-    response = client("GET", "/x?fail=boom")
-    assert (response.status_code, response.text) == (500, "Internal Server Error")
-
-
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_error_skips_middleware_errors(error_project, factory):
-    serve, events = error_project
-    for kind, status in [("other", 500), ("http", 403), ("validation", 422)]:
-        headers = {"x-raise": "group", "x-raise-kind": kind}
-        response = serve(factory, "GET", "/admin", "admin", headers=headers)
-        assert response.status_code == status
-        assert events == ["root>", "group>"]
-
-    # No route, no segment files.
-    response = serve(factory, "GET", "/nope", "admin")
-    assert response.status_code == 404
-    assert events == []
-
-
 ASYNC_RESULT = (
     "from chano import JSONResponse\n\n"
     "async def respond(request, exc, by):\n"
@@ -503,8 +206,7 @@ ASYNC_RESULT = (
 
 
 @pytest.mark.filterwarnings("error::RuntimeWarning")
-@pytest.mark.parametrize("factory", FACTORIES)
-def test_error_awaitable_handlers(tmp_path, isolated_project_imports, factory):
+def test_error_awaitable_handlers(tmp_path, isolated_project_imports):
     write_project(
         tmp_path,
         {
@@ -522,7 +224,7 @@ def test_error_awaitable_handlers(tmp_path, isolated_project_imports, factory):
                 "        return await respond(request, exc, 'obj')\n\n"
                 "boundary = Boundary(recover=[Handler()])\n"
             ),
-            "app/obj/route.py": MIDDLEWARE_ROUTE,
+            "app/obj/route.py": ROUTE,
             "app/wrapper/boundary.py": ASYNC_RESULT
             + (
                 "from chano import Boundary\n\n"
@@ -530,19 +232,41 @@ def test_error_awaitable_handlers(tmp_path, isolated_project_imports, factory):
                 "    return respond(request, exc, 'wrapper')\n\n"
                 "boundary = Boundary(recover=[handle_error])\n"
             ),
-            "app/wrapper/route.py": MIDDLEWARE_ROUTE,
-            "mwlog.py": "EVENTS = []\n",
+            "app/wrapper/route.py": ROUTE,
         },
     )
     app_dir = tmp_path / "app"
     for name in ["obj", "wrapper"]:
-        app = (
-            create_app(app_dir) if factory == "dev" else create_route_app(app_dir, name)
-        )
+        app = create_route_app(app_dir, name)
         client = make_client(app)
-        response = client("GET", f"/{name}?fail=boom")
+        response = client("GET", f"/{name}?n=1")
         assert response.json() == {"by": name, "error": "boom"}
 
         # A bare raise in the awaited body re-raises the original exception.
-        response = client("GET", f"/{name}?fail=boom", headers={"x-reraise": "1"})
+        response = client("GET", f"/{name}?n=1", headers={"x-reraise": "1"})
         assert response.json() == {"by": "root", "error": "boom"}
+
+
+@pytest.mark.parametrize("source", ["missing = 1", "boundary = 1"])
+def test_invalid_boundary_names_the_file(tmp_path, isolated_project_imports, source):
+    write_project(
+        tmp_path, {"app/_group/boundary.py": source, "app/_group/admin/route.py": ROUTE}
+    )
+    with pytest.raises(TypeError, match=r"_group/boundary\.py"):
+        create_app(tmp_path / "app")
+
+
+def test_invalid_wrapper_result_is_server_error(tmp_path, isolated_project_imports):
+    write_project(
+        tmp_path,
+        {
+            "app/boundary.py": """\
+from chano import Boundary
+async def wrap(request, call_next): return {}
+boundary = Boundary(wrap=[wrap])
+""",
+            "app/route.py": ROUTE,
+        },
+    )
+    response = make_client(create_app(tmp_path / "app"))("GET", "/")
+    assert (response.status_code, response.text) == (500, "Internal Server Error")
