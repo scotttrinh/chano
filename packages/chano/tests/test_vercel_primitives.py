@@ -2998,3 +2998,62 @@ def test_workflow_mount_workflows_edge_cases(
     client = make_client(app_nm)
     assert client("POST", "/.well-known/workflow/v1/flow").text == "flow-ok"
     assert client("GET", "/.well-known/workflow/v1/manifest.json").status_code == 404
+
+
+# @lat: [[tests#Build-resolved entrypoints#Built primitive entrypoints skip discovery]]
+def test_resolved_queue_and_schedule_entrypoints_skip_discovery(
+    tmp_path: Path,
+    isolated_project_imports: None,
+    stub_build_install: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import chano.queues as queues_module
+    import chano.schedules as schedules_module
+
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("vercel-queue", "vercel_queue"),
+        }
+    )
+
+    project = tmp_path / "resolved-primitives"
+    write_project(
+        project,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "resolved-primitives"\nversion = "0"\n'
+            ),
+            "app/orders/queue.py": (
+                'topic = "orders"\n\n'
+                'def CONSUME(payload: dict):\n    return {"order": payload["id"]}\n'
+            ),
+            "app/cleanup/schedule.py": (
+                'schedule = "0 * * * *"\n\ndef RUN():\n    return {"cleaned": True}\n'
+            ),
+        },
+    )
+
+    out = build(project, platform=None, output=tmp_path / "out")
+
+    def fail_discover(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("discovery must not run in deployed entrypoints")
+
+    monkeypatch.setattr(queues_module, "discover_queues", fail_discover)
+    monkeypatch.setattr(schedules_module, "discover_schedules", fail_discover)
+    monkeypatch.setitem(sys.modules, "vercel.queue", None)
+
+    def load_entrypoint(func_rel: str) -> Any:
+        entry = out / "functions" / f"{func_rel}.func" / "index.py"
+        ns: dict[str, Any] = {"__file__": str(entry), "__name__": "index"}
+        exec(compile(entry.read_text(), str(entry), "exec"), ns)
+        return ns["app"]
+
+    q_app = load_entrypoint("_queues/orders")
+    assert make_client(q_app)("POST", "/_queues/orders", json={"id": "7"}).json() == {
+        "order": "7"
+    }
+
+    s_app = load_entrypoint("_schedules/cleanup")
+    assert make_client(s_app)("POST", "/_schedules/cleanup").json() == {"cleaned": True}

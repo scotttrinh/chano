@@ -24,14 +24,17 @@ from __future__ import annotations
 
 import contextlib
 import re
-import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, TypedDict
 
-from chano._primitives import load_module
+from chano._primitives import (
+    ensure_project_root_on_path,
+    load_module,
+    resolve_app_relpath,
+)
 from chano.app import AfterBackend, Boundary, Chano
 from chano.config import normalize_base_path, project_base_path, project_config
 from chano.layouts import check_boundary_error_views, check_route_layouts
@@ -153,12 +156,92 @@ def discover_routes(app_dir: str | Path, base_path: str = "") -> list[Route]:
         raise FileNotFoundError(f"app directory not found: {app_dir}")
 
     # Let route modules import sibling packages from the project root.
-    project_root = str(app_dir.parent)
-    if project_root not in sys.path:
-        sys.path.insert(0, project_root)
+    ensure_project_root_on_path(app_dir)
 
     routes = [_route(app_dir, file, base_path) for file in app_dir.rglob(ROUTE_FILE)]
     return sorted(routes, key=lambda route: (route.rank, route.url_path, route.file))
+
+
+class ResolvedRoute(TypedDict):
+    """Build-resolved route entry passed to ``create_resolved_app``."""
+
+    url_path: str
+    function: str
+    file: str
+    boundaries: Sequence[str]
+
+
+def _pattern_and_rank(
+    url_path: str, base_path: str = ""
+) -> tuple[str | None, tuple[int, ...]]:
+    """Recompute ``Route.pattern`` and ``Route.rank`` from a resolved
+    ``url_path`` and normalized ``base_path``."""
+    if not url_path.startswith("/"):
+        raise ValueError(f"resolved route url_path must start with '/': {url_path!r}")
+    if base_path:
+        if url_path == base_path:
+            rel_path = ""
+        elif url_path.startswith(f"{base_path}/"):
+            rel_path = url_path[len(base_path) + 1 :]
+        else:
+            raise ValueError(
+                f"resolved route url_path {url_path!r} does not match "
+                f"base_path {base_path!r}"
+            )
+    else:
+        rel_path = url_path.lstrip("/")
+    parts = rel_path.split("/") if rel_path else []
+    regex: list[str] = []
+    rank: list[int] = []
+    for part in parts:
+        if part.startswith("{") and part.endswith(":path}"):
+            regex.append("(.+)")
+            rank.append(2)
+        elif part.startswith("{") and part.endswith("}"):
+            regex.append("([^/]+)")
+            rank.append(1)
+        else:
+            regex.append(re.escape(part))
+            rank.append(0)
+    pattern = f"^{re.escape(base_path)}/{'/'.join(regex)}$" if any(rank) else None
+    return pattern, tuple(rank)
+
+
+def route_to_resolved(route: Route) -> ResolvedRoute:
+    """Serialize a discovered ``Route`` into a build-resolved entry with
+    app-relative POSIX paths."""
+    app_dir = route.segments[0]
+    return {
+        "url_path": route.url_path,
+        "function": route.function,
+        "file": route.file.relative_to(app_dir).as_posix(),
+        "boundaries": [
+            path.relative_to(app_dir).as_posix()
+            for path in route.segment_files(BOUNDARY_FILE)
+        ],
+    }
+
+
+def _rebuild_resolved_route(
+    app_dir: Path, entry: ResolvedRoute, base_path: str
+) -> tuple[Route, tuple[Path, ...]]:
+    route_file, pure_file = resolve_app_relpath(app_dir, entry["file"])
+    segments = [app_dir]
+    for part in pure_file.parent.parts:
+        segments.append(segments[-1] / part)
+    pattern, rank = _pattern_and_rank(entry["url_path"], base_path)
+    boundary_files = tuple(
+        resolve_app_relpath(app_dir, boundary)[0] for boundary in entry["boundaries"]
+    )
+    route = Route(
+        url_path=entry["url_path"],
+        file=route_file,
+        function=entry["function"],
+        pattern=pattern,
+        rank=rank,
+        segments=tuple(segments),
+    )
+    return route, boundary_files
 
 
 def load_segment_boundaries(modules: Sequence[ModuleType]) -> tuple[Boundary, ...]:
@@ -182,8 +265,21 @@ def _is_cached_module(module: ModuleType) -> bool:
     )
 
 
-def _add_route(app: Chano, route: Route, *, production: bool = False) -> None:
-    boundaries = load_segment_boundaries(route.load_segments(BOUNDARY_FILE))
+def _add_route(
+    app: Chano,
+    route: Route,
+    *,
+    production: bool = False,
+    boundary_files: Sequence[Path] | None = None,
+) -> None:
+    if boundary_files is None:
+        boundary_modules = route.load_segments(BOUNDARY_FILE)
+    else:
+        app_dir = route.segments[0]
+        boundary_modules = [
+            load_module(path, app_dir=app_dir) for path in boundary_files
+        ]
+    boundaries = load_segment_boundaries(boundary_modules)
     check_boundary_error_views(
         boundaries=boundaries,
         route_path=route.url_path,
@@ -348,6 +444,62 @@ def create_app(
     return app
 
 
+def create_resolved_app(
+    app_dir: str | Path,
+    routes: Sequence[ResolvedRoute],
+    *,
+    base_path: str | None = None,
+    after_backend: AfterBackend = "local",
+    body_decoders: Sequence[BodyDecoder] = (),
+    cross_origin: CrossOrigin | None = None,
+) -> Chano:
+    """Build the ASGI app for a deployed route or bundle function from
+    build-resolved route entries without walking ``app_dir``.
+
+    Each entry provides ``url_path``, ``function``, ``file``, and
+    ``boundaries`` (all POSIX paths relative to ``app_dir``). ``pattern`` and
+    ``rank`` are recomputed from ``url_path`` and only the listed files are
+    imported.
+    """
+    if isinstance(routes, (str, bytes, bytearray)):
+        raise TypeError(
+            "create_resolved_app expects a sequence of resolved route entries"
+        )
+    entries = tuple(routes)
+    if not entries:
+        raise ValueError("create_resolved_app requires at least one route")
+
+    resolved_app = Path(app_dir).resolve()
+    if not resolved_app.is_dir():
+        raise FileNotFoundError(f"app directory not found: {resolved_app}")
+    ensure_project_root_on_path(resolved_app)
+
+    if base_path is None:
+        base_path = project_base_path(app_dir)
+    app = Chano(
+        docs=False,
+        base_path=base_path,
+        after_backend=after_backend,
+        body_decoders=body_decoders,
+        cross_origin=cross_origin,
+    )
+    manifest_path = Path(app_dir).parent / ASSET_MANIFEST_FILE
+    if manifest_path.is_file():
+        app._asset_manifest = _load_manifest_file(manifest_path)
+    manifest_ctx = (
+        _asset_manifest_scope(app._asset_manifest)
+        if app._asset_manifest is not None
+        else contextlib.nullcontext()
+    )
+    with manifest_ctx:
+        for entry in entries:
+            route, boundary_files = _rebuild_resolved_route(
+                resolved_app, entry, app.base_path
+            )
+            _add_route(app, route, production=True, boundary_files=boundary_files)
+    return app
+
+
 def create_bundle_app(
     app_dir: str | Path,
     functions: Sequence[str],
@@ -374,35 +526,29 @@ def create_bundle_app(
 
     if base_path is None:
         base_path = project_base_path(app_dir)
-    app = Chano(
-        docs=False,
-        base_path=base_path,
-        after_backend=after_backend,
-        body_decoders=body_decoders,
-        cross_origin=cross_origin,
-    )
-    manifest_path = Path(app_dir).parent / ASSET_MANIFEST_FILE
-    if manifest_path.is_file():
-        app._asset_manifest = _load_manifest_file(manifest_path)
-    manifest_ctx = (
-        _asset_manifest_scope(app._asset_manifest)
-        if app._asset_manifest is not None
-        else contextlib.nullcontext()
-    )
+    normalized_base = normalize_base_path(base_path)
+
     wanted_set = set(wanted)
+    matched: list[ResolvedRoute] = []
     found: set[str] = set()
-    with manifest_ctx:
-        for route in discover_routes(app_dir, app.base_path):
-            if route.function in wanted_set:
-                _add_route(app, route, production=True)
-                found.add(route.function)
+    for route in discover_routes(app_dir, normalized_base):
+        if route.function in wanted_set:
+            matched.append(route_to_resolved(route))
+            found.add(route.function)
     missing = [name for name in wanted if name not in found]
     if missing:
         if len(missing) == 1:
             raise LookupError(f"no route for function {missing[0]!r} in {app_dir}")
         joined = ", ".join(repr(name) for name in missing)
         raise LookupError(f"no routes for functions {joined} in {app_dir}")
-    return app
+    return create_resolved_app(
+        app_dir,
+        matched,
+        base_path=normalized_base,
+        after_backend=after_backend,
+        body_decoders=body_decoders,
+        cross_origin=cross_origin,
+    )
 
 
 def create_route_app(

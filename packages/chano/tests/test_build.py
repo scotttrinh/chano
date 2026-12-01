@@ -61,11 +61,12 @@ def test_build_plan(tmp_path, isolated_project_imports):
     assert orders.route is not None
     assert order.route is not None
     assert plan.config == ChanoConfig()
-    assert "create_route_app(" in order.entrypoint
-    assert (
-        "'orders/[order_id]',\n    base_path='',\n    after_backend=\"wait_until\",\n)"
-        in order.entrypoint
-    )
+    assert "create_resolved_app(" in order.entrypoint
+    assert "\"url_path\": '/orders/{order_id}'," in order.entrypoint
+    assert "\"function\": 'orders/[order_id]'," in order.entrypoint
+    assert "\"file\": 'orders/[order_id]/route.py'," in order.entrypoint
+    assert '"boundaries": [],' in order.entrypoint
+    assert "base_path='',\n    after_backend=\"wait_until\",\n)" in order.entrypoint
     assert order.vc_config == {
         "runtime": "python3.13",
         "handler": "vc__handler__python.vc_handler",
@@ -1789,3 +1790,82 @@ def test_build_bundle_route_map_and_deployed_app(
         [404, {"detail": "Not Found"}],
         [404, {"detail": "Not Found"}],
     ]
+
+
+# @lat: [[tests#Build-resolved entrypoints#Built route entrypoints skip discovery]]
+def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
+    tmp_path: Path,
+    isolated_project_imports: None,
+    stub_build_install: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import chano.routing as routing_module
+
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+        }
+    )
+
+    project = tmp_path / "resolved-build"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "resolved-build"\nversion = "0"\n',
+            "app/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_root(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-root"] = "1"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_root])\n"
+            ),
+            "app/good/route.py": 'def GET():\n    return {"good": True}\n',
+            "app/(console)/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/(console)/items/new/route.py": (
+                'def GET():\n    return {"item": "new"}\n'
+            ),
+            "app/(console)/items/[item_id]/route.py": (
+                'def GET(item_id: str):\n    return {"item": item_id}\n'
+            ),
+            "app/sibling/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary()\n"
+            ),
+            "app/sibling/route.py": 'def GET():\n    return {"sibling": True}\n',
+        },
+    )
+
+    out = build(project, platform=None, output=tmp_path / "out")
+
+    def fail_discover(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("discover_routes must not be called")
+
+    monkeypatch.setattr(routing_module, "discover_routes", fail_discover)
+
+    for func_rel in ("good", "_bundles/(console)"):
+        func_dir = out / "functions" / f"{func_rel}.func"
+        # Simulate a sibling boundary whose dependency was tree-shaken out.
+        sibling_boundary = func_dir / "app" / "sibling" / "boundary.py"
+        sibling_boundary.unlink()
+        sibling_boundary.write_text('raise RuntimeError("sibling boom")\n')
+
+    def load_entrypoint(func_rel: str) -> Any:
+        entry = out / "functions" / f"{func_rel}.func" / "index.py"
+        ns: dict[str, Any] = {"__file__": str(entry), "__name__": "index"}
+        exec(compile(entry.read_text(), str(entry), "exec"), ns)
+        return ns["app"]
+
+    good_app = load_entrypoint("good")
+    good_resp = make_client(good_app)("GET", "/good")
+    assert good_resp.status_code == 200
+    assert good_resp.headers["x-root"] == "1"
+    assert good_resp.json() == {"good": True}
+
+    bundle_app = load_entrypoint("_bundles/(console)")
+    bundle_client = make_client(bundle_app)
+    assert bundle_client("GET", "/items/new").json() == {"item": "new"}
+    assert bundle_client("GET", "/items/42").json() == {"item": "42"}
+    assert bundle_client("GET", "/good").status_code == 404

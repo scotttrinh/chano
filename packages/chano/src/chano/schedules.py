@@ -23,7 +23,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from chano._primitives import (
     discover_app_files,
+    ensure_project_root_on_path,
     load_module,
+    resolve_app_relpath,
     synthetic_post_request,
     validate_handler,
 )
@@ -345,21 +347,55 @@ async def invoke_schedule(
     )
 
 
+def _build_schedule_asgi_app(
+    job: ScheduleJob, after_backend: AfterBackend
+) -> EndpointASGIApp:
+    loaded = load_schedule(job)
+    return EndpointASGIApp(
+        loaded.endpoint,
+        methods=("POST", "GET"),
+        after_backend=after_backend,
+    )
+
+
 def create_schedule_app(
     app_dir: str | Path,
     function: str,
     *,
+    file: str | None = None,
+    name: str | None = None,
     after_backend: AfterBackend = "local",
 ) -> EndpointASGIApp:
-    """Build the single-job ASGI app that runs inside a deployed schedule function."""
+    """Build the single-job ASGI app that runs inside a deployed schedule function.
+
+    When ``file`` is provided (a POSIX path relative to ``app_dir``, emitted by
+    ``chano build``), loads that job directly without walking ``app_dir``.
+    Otherwise falls back to ``discover_schedules(app_dir)`` for dev and tests.
+    """
+    if file is not None:
+        resolved_app = Path(app_dir).resolve()
+        if not resolved_app.is_dir():
+            raise FileNotFoundError(f"app directory not found: {resolved_app}")
+        ensure_project_root_on_path(resolved_app)
+        schedule_file, _ = resolve_app_relpath(resolved_app, file)
+        job_name = (
+            name
+            if name is not None
+            else function.removeprefix(f"{SCHEDULE_FUNCTION_PREFIX}/")
+        )
+        return _build_schedule_asgi_app(
+            ScheduleJob(
+                name=job_name,
+                file=schedule_file,
+                function=function,
+                app_dir=resolved_app,
+            ),
+            after_backend,
+        )
+
     for job in discover_schedules(app_dir):
         if job.function == function:
-            loaded = load_schedule(job)
-            return EndpointASGIApp(
-                loaded.endpoint,
-                methods=("POST", "GET"),
-                after_backend=after_backend,
-            )
+            return _build_schedule_asgi_app(job, after_backend)
     raise ScheduleNotFoundError(
         f"no schedule job for function {function!r} in {app_dir}"
     )

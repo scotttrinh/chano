@@ -81,6 +81,7 @@ from chano.routing import (
     create_app,
     discover_routes,
     load_segment_boundaries,
+    route_to_resolved,
 )
 from chano.schedules import LoadedSchedule, load_all_schedules
 from chano.workflows import (
@@ -102,28 +103,17 @@ ROOT_IGNORE = frozenset({"public", "tests"})
 ENTRYPOINT_SOURCE = """\
 import os
 
-from chano import create_route_app
+from chano.routing import create_resolved_app
 
-app = create_route_app(
+app = create_resolved_app(
     os.path.join(os.path.dirname(__file__), "app"),
-    {function!r},
+    routes={routes},
     base_path={base_path!r},
     after_backend="wait_until",
 )
 """
 
-BUNDLE_ENTRYPOINT_SOURCE = """\
-import os
-
-from chano import create_bundle_app
-
-app = create_bundle_app(
-    os.path.join(os.path.dirname(__file__), "app"),
-    {functions!r},
-    base_path={base_path!r},
-    after_backend="wait_until",
-)
-"""
+BUNDLE_ENTRYPOINT_SOURCE = ENTRYPOINT_SOURCE
 
 QUEUE_ENTRYPOINT_SOURCE = """\
 import os
@@ -133,6 +123,7 @@ from chano.queues import create_queue_app
 app = create_queue_app(
     os.path.join(os.path.dirname(__file__), "app"),
     {function!r},
+    file={file!r},
     after_backend="wait_until",
 )
 """
@@ -145,6 +136,8 @@ from chano.schedules import create_schedule_app
 app = create_schedule_app(
     os.path.join(os.path.dirname(__file__), "app"),
     {function!r},
+    file={file!r},
+    name={name!r},
     after_backend="wait_until",
 )
 """
@@ -484,6 +477,26 @@ def _package_init_files(file: Path, app_dir: Path | None) -> tuple[Path, ...]:
     return tuple(inits)
 
 
+def _format_resolved_routes(routes: Sequence[Route]) -> str:
+    entries = [route_to_resolved(route) for route in routes]
+    lines = ["["]
+    for entry in entries:
+        lines.append("        {")
+        lines.append(f'            "url_path": {entry["url_path"]!r},')
+        lines.append(f'            "function": {entry["function"]!r},')
+        lines.append(f'            "file": {entry["file"]!r},')
+        if entry["boundaries"]:
+            lines.append('            "boundaries": [')
+            for boundary in entry["boundaries"]:
+                lines.append(f"                {boundary!r},")
+            lines.append("            ],")
+        else:
+            lines.append('            "boundaries": [],')
+        lines.append("        },")
+    lines.append("    ]")
+    return "\n".join(lines)
+
+
 def _plan_function(
     route: Route,
     python: str,
@@ -498,7 +511,8 @@ def _plan_function(
         route=route,
         routes=(route,),
         entrypoint=ENTRYPOINT_SOURCE.format(
-            function=route.function, base_path=base_path
+            routes=_format_resolved_routes((route,)),
+            base_path=base_path,
         ),
         vc_config=config,
         trace_roots=tuple(
@@ -542,7 +556,7 @@ def _plan_bundle_function(
         route=None,
         routes=routes_tuple,
         entrypoint=BUNDLE_ENTRYPOINT_SOURCE.format(
-            functions=tuple(route.function for route in routes_tuple),
+            routes=_format_resolved_routes(routes_tuple),
             base_path=base_path,
         ),
         vc_config=_bundle_vc_config(python, bundle),
@@ -558,10 +572,15 @@ def _plan_queue_function(loaded: LoadedQueue, python: str) -> FunctionSpec:
     user_include = _read_module_include(loaded.module, loaded.spec.file)
     vercel_queue = normalize_dist_name("vercel-queue")
     include = tuple(dict.fromkeys((*user_include, vercel_queue)))
+    assert loaded.spec.app_dir is not None
+    rel_file = loaded.spec.file.relative_to(loaded.spec.app_dir).as_posix()
     return FunctionSpec(
         name=loaded.spec.function,
         route=None,
-        entrypoint=QUEUE_ENTRYPOINT_SOURCE.format(function=loaded.spec.function),
+        entrypoint=QUEUE_ENTRYPOINT_SOURCE.format(
+            function=loaded.spec.function,
+            file=rel_file,
+        ),
         vc_config=config,
         trace_roots=tuple(
             dict.fromkeys(
@@ -580,10 +599,16 @@ def _plan_queue_function(loaded: LoadedQueue, python: str) -> FunctionSpec:
 def _plan_schedule_function(loaded: LoadedSchedule, python: str) -> FunctionSpec:
     config = _base_vc_config(python, loaded.module)
     config["experimentalTriggers"] = [loaded.trigger.to_vc_trigger()]
+    assert loaded.spec.app_dir is not None
+    rel_file = loaded.spec.file.relative_to(loaded.spec.app_dir).as_posix()
     return FunctionSpec(
         name=loaded.spec.function,
         route=None,
-        entrypoint=SCHEDULE_ENTRYPOINT_SOURCE.format(function=loaded.spec.function),
+        entrypoint=SCHEDULE_ENTRYPOINT_SOURCE.format(
+            function=loaded.spec.function,
+            file=rel_file,
+            name=loaded.spec.name,
+        ),
         vc_config=config,
         trace_roots=tuple(
             dict.fromkeys(

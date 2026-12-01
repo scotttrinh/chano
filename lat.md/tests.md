@@ -1427,3 +1427,31 @@ Verify a route file beside a sibling directory without `__init__.py` (such as `a
 ### Bracket fallback binds current app
 
 Verify loading a bracket-only second project with no `app/__init__.py` binds `sys.modules["app"]` to the second project's directory so `from app.views` does not re-import an earlier project's regular `app/__init__.py` package from `sys.path`.
+
+## Build-resolved entrypoints
+
+Verify deployed route, bundle, queue, and schedule entrypoints load from build-resolved manifests without running filesystem discovery or importing sibling boundaries.
+
+### Resolved app parity with discovery
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] registers the exact same routes in the same order as [[packages/chano/src/chano/routing.py#create_route_app]] and [[packages/chano/src/chano/routing.py#create_bundle_app]], preserving boundaries and asset manifests.
+
+### Resolved app skips discovery and siblings
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] never calls [[packages/chano/src/chano/routing.py#discover_routes]] and never imports a sibling `boundary.py` that raises on import.
+
+### Built route entrypoints skip discovery
+
+Verify `chano build` emits route and bundle `index.py` entrypoints that serve requests when `discover_routes` is patched to fail and sibling `boundary.py` files raise on import.
+
+### Built primitive entrypoints skip discovery
+
+Verify `chano build` emits queue and schedule `index.py` entrypoints that serve requests when `discover_queues` and `discover_schedules` are patched to fail.
+
+### Resolved app allows POSIX backslashes
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] loads relative POSIX route paths containing backslashes while rejecting empty, absolute, and `..`-escaping paths.
+
+### Resolved app symlink manifest
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] loads `_chano_asset_manifest.json` from `Path(app_dir).parent` when `app_dir` is a symlink so `static_url()` returns fingerprinted URLs.

@@ -1503,6 +1503,255 @@ def test_colocated_stem_non_package_dir_keeps_relative_imports(
     assert make_client(app)("GET", "/").json() == {"label": "from-views"}
 
 
+# @lat: [[tests#Build-resolved entrypoints#Resolved app parity with discovery]]
+def test_create_resolved_app_matches_discovered_route_and_bundle(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano.responses import ASSET_MANIFEST_FILE
+    from chano.routing import create_bundle_app, create_resolved_app
+
+    project = tmp_path / "resolved-parity"
+    write_project(
+        project,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "resolved-parity"\nversion = "0"\n\n'
+                '[tool.chano]\nbase_path = "/v1"\n'
+            ),
+            ASSET_MANIFEST_FILE: json.dumps({"app.css": "deadbeef"}),
+            "app/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_root(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-root"] = "1"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_root])\n"
+            ),
+            "app/(console)/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_console(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-console"] = "1"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_console], bundle=True)\n"
+            ),
+            "app/(console)/items/new/route.py": (
+                "from chano import static_url\n"
+                "def GET():\n"
+                '    return {"route": "new", "css": static_url("app.css")}\n'
+            ),
+            "app/(console)/items/[item_id]/route.py": (
+                "def GET(item_id: str):\n"
+                '    return {"item_id": item_id}\n'
+                "def POST(item_id: str):\n"
+                '    return {"updated": item_id}\n'
+            ),
+            "app/(console)/files/[...path]/route.py": (
+                'def GET(path: str):\n    return {"path": path}\n'
+            ),
+            "app/outside/route.py": 'def GET():\n    return {"outside": True}\n',
+        },
+    )
+
+    app_dir = project / "app"
+
+    def route_signature(app: Chano) -> list[tuple[str, frozenset[str]]]:
+        return [(path, frozenset(endpoints)) for path, _, endpoints in app.routes]
+
+    # Single-route parity
+    discovered_single = create_route_app(app_dir, "v1/items/[item_id]")
+    resolved_single = create_resolved_app(
+        app_dir,
+        routes=[
+            {
+                "url_path": "/v1/items/{item_id}",
+                "function": "v1/items/[item_id]",
+                "file": "(console)/items/[item_id]/route.py",
+                "boundaries": ["boundary.py", "(console)/boundary.py"],
+            }
+        ],
+        base_path="/v1",
+    )
+    assert route_signature(resolved_single) == route_signature(discovered_single)
+    single_client = make_client(resolved_single)
+    r_item = single_client("GET", "/v1/items/42")
+    assert r_item.status_code == 200
+    assert r_item.headers["x-root"] == "1"
+    assert r_item.headers["x-console"] == "1"
+    assert r_item.json() == {"item_id": "42"}
+    assert single_client("GET", "/v1/outside").status_code == 404
+
+    # Bundle parity (same routes in exact discover_routes order)
+    discovered_bundle = create_bundle_app(
+        app_dir,
+        ("v1/files/[...path]", "v1/items/[item_id]", "v1/items/new"),
+    )
+    resolved_bundle = create_resolved_app(
+        app_dir,
+        routes=[
+            {
+                "url_path": "/v1/items/new",
+                "function": "v1/items/new",
+                "file": "(console)/items/new/route.py",
+                "boundaries": ["boundary.py", "(console)/boundary.py"],
+            },
+            {
+                "url_path": "/v1/items/{item_id}",
+                "function": "v1/items/[item_id]",
+                "file": "(console)/items/[item_id]/route.py",
+                "boundaries": ["boundary.py", "(console)/boundary.py"],
+            },
+            {
+                "url_path": "/v1/files/{path:path}",
+                "function": "v1/files/[...path]",
+                "file": "(console)/files/[...path]/route.py",
+                "boundaries": ["boundary.py", "(console)/boundary.py"],
+            },
+        ],
+        base_path="/v1",
+    )
+    assert route_signature(resolved_bundle) == route_signature(discovered_bundle)
+    bundle_client = make_client(resolved_bundle)
+    r_new = bundle_client("GET", "/v1/items/new")
+    assert r_new.status_code == 200
+    assert r_new.json() == {"route": "new", "css": "/app.css?v=deadbeef"}
+    assert bundle_client("GET", "/v1/items/99").json() == {"item_id": "99"}
+    assert bundle_client("GET", "/v1/files/a/b/c").json() == {"path": "a/b/c"}
+    assert bundle_client("GET", "/v1/outside").status_code == 404
+
+
+# @lat: [[tests#Build-resolved entrypoints#Resolved app skips discovery and siblings]]
+def test_create_resolved_app_skips_discovery_and_sibling_boundaries(
+    tmp_path: Path, isolated_project_imports: None, monkeypatch: pytest.MonkeyPatch
+):
+    import chano.routing as routing_module
+    from chano.routing import create_resolved_app
+
+    write_project(
+        tmp_path,
+        {
+            "app/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_root(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-root"] = "yes"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_root])\n"
+            ),
+            "app/ok/route.py": 'def GET():\n    return {"ok": True}\n',
+            "app/broken/boundary.py": 'raise RuntimeError("sibling must not load")\n',
+            "app/broken/route.py": 'def GET():\n    return {"broken": True}\n',
+        },
+    )
+
+    def fail_discover(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("discover_routes must not be called")
+
+    monkeypatch.setattr(routing_module, "discover_routes", fail_discover)
+
+    app = create_resolved_app(
+        tmp_path / "app",
+        routes=[
+            {
+                "url_path": "/ok",
+                "function": "ok",
+                "file": "ok/route.py",
+                "boundaries": ["boundary.py"],
+            }
+        ],
+        base_path="",
+    )
+    resp = make_client(app)("GET", "/ok")
+    assert resp.status_code == 200
+    assert resp.headers["x-root"] == "yes"
+    assert resp.json() == {"ok": True}
+    assert "app.broken.boundary" not in sys.modules
+
+
+# @lat: [[tests#Build-resolved entrypoints#Resolved app allows POSIX backslashes]]
+def test_create_resolved_app_allows_posix_backslash_path(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano.routing import create_resolved_app
+
+    write_project(
+        tmp_path,
+        {
+            "app/legacy\\path/route.py": 'def GET():\n    return {"ok": True}\n',
+        },
+    )
+
+    app = create_resolved_app(
+        tmp_path / "app",
+        routes=[
+            {
+                "url_path": "/legacy\\path",
+                "function": "legacy\\path",
+                "file": "legacy\\path/route.py",
+                "boundaries": [],
+            }
+        ],
+        base_path="",
+    )
+    assert make_client(app)("GET", "/legacy\\path").json() == {"ok": True}
+
+    for bad_file in ("", "/abs/route.py", "../escape/route.py"):
+        with pytest.raises(ValueError, match="relative POSIX path"):
+            create_resolved_app(
+                tmp_path / "app",
+                routes=[
+                    {
+                        "url_path": "/ok",
+                        "function": "ok",
+                        "file": bad_file,
+                        "boundaries": [],
+                    }
+                ],
+                base_path="",
+            )
+
+
+# @lat: [[tests#Build-resolved entrypoints#Resolved app symlink manifest]]
+def test_create_resolved_app_reads_manifest_beside_symlinked_app_dir(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano.responses import ASSET_MANIFEST_FILE
+    from chano.routing import create_resolved_app
+
+    target_root = tmp_path / "target"
+    write_project(
+        target_root,
+        {
+            "app/items/route.py": (
+                "from chano import static_url\n\n"
+                'def GET():\n    return {"css": static_url("app.css")}\n'
+            ),
+        },
+    )
+    project = tmp_path / "project"
+    write_project(
+        project,
+        {
+            ASSET_MANIFEST_FILE: json.dumps({"app.css": "12345678"}),
+        },
+    )
+    (project / "app").symlink_to(target_root / "app")
+
+    app = create_resolved_app(
+        project / "app",
+        routes=[
+            {
+                "url_path": "/items",
+                "function": "items",
+                "file": "items/route.py",
+                "boundaries": [],
+            }
+        ],
+        base_path="",
+    )
+    assert make_client(app)("GET", "/items").json() == {"css": "/app.css?v=12345678"}
+
+
 # @lat: [[tests#Colocated imports#Bracket fallback binds current app]]
 def test_colocated_bracket_fallback_binds_app_over_prior_regular_package(
     tmp_path, isolated_project_imports

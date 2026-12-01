@@ -613,7 +613,9 @@ def test_build_import_check_catches_computed_import(
     (api / "app" / "computed" / "route.py").write_text(
         'include = ["pkg-a"]\n' + computed_route
     )
-    for mod_name in [k for k in sys.modules if k.startswith("chano_routes.")]:
+    for mod_name in [
+        k for k in sys.modules if k == "app" or k.startswith(("app.", "chano_routes."))
+    ]:
         sys.modules.pop(mod_name, None)
     out_route = build(
         api, python=host_python, platform=None, output=tmp_path / "out-route-inc"
@@ -626,7 +628,9 @@ def test_build_import_check_catches_computed_import(
 
     # Project-level `[tool.chano] include` also satisfies the check.
     (api / "app" / "computed" / "route.py").write_text(computed_route)
-    for mod_name in [k for k in sys.modules if k.startswith("chano_routes.")]:
+    for mod_name in [
+        k for k in sys.modules if k == "app" or k.startswith(("app.", "chano_routes."))
+    ]:
         sys.modules.pop(mod_name, None)
     (api / "pyproject.toml").write_text(
         base_pyproject + '\n[tool.chano]\ninclude = ["pkg-a"]\n'

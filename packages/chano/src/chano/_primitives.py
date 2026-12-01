@@ -7,12 +7,35 @@ import importlib.util
 import keyword
 import sys
 from collections.abc import Callable, Mapping
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any
 
 from chano.params import is_generator_callable
 from chano.requests import Message, Receive, Request, Scope, Send
+
+
+def ensure_project_root_on_path(app_dir: Path) -> None:
+    """Ensure ``app_dir.parent`` is on ``sys.path`` so app modules can import
+    sibling project packages."""
+    project_root = str(app_dir.parent)
+    if project_root not in sys.path:
+        sys.path.insert(0, project_root)
+
+
+def resolve_app_relpath(app_dir: Path, rel: str) -> tuple[Path, PurePosixPath]:
+    """Resolve a POSIX path relative to ``app_dir``, rejecting absolute or
+    escaping paths."""
+    if not rel:
+        raise ValueError(
+            f"resolved path {rel!r} must be a relative POSIX path under {app_dir}"
+        )
+    pure = PurePosixPath(rel)
+    if pure.is_absolute() or ".." in pure.parts or not pure.parts:
+        raise ValueError(
+            f"resolved path {rel!r} must be a relative POSIX path under {app_dir}"
+        )
+    return app_dir.joinpath(*pure.parts), pure
 
 
 def _is_valid_module_part(part: str) -> bool:
@@ -150,9 +173,7 @@ def discover_app_files(
     if not app_path.is_dir():
         raise FileNotFoundError(f"app directory not found: {app_path}")
 
-    project_root = str(app_path.parent)
-    if project_root not in sys.path:
-        sys.path.insert(0, project_root)
+    ensure_project_root_on_path(app_path)
 
     discovered: list[tuple[str, Path]] = []
     for file in app_path.rglob(filename):
