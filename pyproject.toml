@@ -3,6 +3,7 @@ dev = [
     "chano[dev]",
     "chano-docs",
     "chano-htmx",
+    "htmx-incidents",
     "httpx>=0.27",
     "pydantic>=2.14.4",
     "pytest>=8",
@@ -24,6 +25,7 @@ members = ["packages/*", "apps/*"]
 chano = { workspace = true }
 chano-docs = { workspace = true }
 chano-htmx = { workspace = true }
+htmx-incidents = { path = "examples/htmx-incidents" }
 
 [tool.pytest.ini_options]
 testpaths = ["packages/chano/tests", "packages/chano-htmx/tests"]
