@@ -5,12 +5,15 @@ import json
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote
 
 import msgspec
 
 from chano.exceptions import ClientDisconnect
+
+if TYPE_CHECKING:
+    from chano.representations import SelectedRepresentation
 
 Scope = MutableMapping[str, Any]
 Message = MutableMapping[str, Any]
@@ -59,6 +62,8 @@ class Request:
         self._body_done = asyncio.Event()
         self._disconnected = False
         self.path_params: dict[str, str] = {}
+        self.base_path: str = (scope.get("root_path") or "").rstrip("/")
+        self.representation: SelectedRepresentation | None = None
         # Generated eagerly so concurrent first reads of ``id`` agree.
         self._generated_id = uuid.uuid4().hex
 

@@ -9,15 +9,24 @@ nav_title: Routing and special files
 
 ## File-system routing
 
-Chano discovers every `route.py` file under `app/` and maps its directory path to a URL pattern:
+Every directory under `app/` is a valid Python identifier, enabling standard relative imports (`from .views import ...`) from colocated modules. Chano discovers every `route.py` file under `app/` and maps its directory path to a URL pattern:
 
 | File path | URL path | Function name | Notes |
 | --- | --- | --- | --- |
 | `app/route.py` | `/` | `index` | Root endpoint |
 | `app/health/route.py` | `/health` | `health` | Static segment (rank `0`) |
-| `app/items/[item_id]/route.py` | `/items/{item_id}` | `items/[item_id]` | Dynamic segment (rank `1`, matches `[^/]+`) |
-| `app/files/[...path]/route.py` | `/files/{path:path}` | `files/[...path]` | Catch-all segment (rank `2`, matches `.+`) |
-| `app/(admin)/users/route.py` | `/users` | `users` | Route group; stripped from URL and function name |
+| `app/items/item_id_/route.py` | `/items/{item_id}` | `items/[item_id]` | Dynamic segment (trailing `_`, rank `1`, matches `[^/]+`) |
+| `app/files/path__/route.py` | `/files/{path:path}` | `files/[...path]` | Catch-all segment (trailing `__`, rank `2`, matches `.+`) |
+| `app/_admin/users/route.py` | `/users` | `users` | Route group (leading `_`); stripped from URL and function name |
+
+To declare a URL segment containing hyphens, dots, or underscores that collide with markers (such as `/sign-in`, `/status.json`, or `/_health`), or an explicit dynamic/catch-all segment on an unmarked folder, set `segment` on that folder's `Boundary`:
+
+```python
+# app/status_json/boundary.py
+from chano import Boundary
+
+boundary = Boundary(segment="status.json")
+```
 
 Static files in `public/` are served at `/` (or `{base_path}/` when `base_path` is configured).
 
@@ -25,12 +34,18 @@ Static files in `public/` are served at `/` (or `{base_path}/` when `base_path` 
 
 Both `chano dev` and the generated Vercel Build Output `config.json` resolve paths in this order:
 
-1. **Literal routes** (routes with no `[param]` segments)
+1. **Literal routes** (routes with no dynamic segments)
 2. **Generated docs** (`/openapi.json`, `/docs.html`, `/docs`) and **`public/` static files**
-3. **Dynamic routes** (`[param]`), sorted by specificity rank then path
-4. **Catch-all routes** (`[...param]`)
+3. **Dynamic routes** (`param_/` or `Boundary(segment="{param}")`), sorted by specificity rank then path
+4. **Catch-all routes** (`path__/` or `Boundary(segment="{path:path}")`)
 
 First matching route wins. If a matched route does not define the requested HTTP method, Chano returns `405 Method Not Allowed` with a sorted `Allow` header rather than falling through to a less specific route.
+
+To inspect what your `app/` tree resolves to (URL path, discovery-time `Route.function` name before build-time bundling or prerendering, and project-relative file path, in match order, with any `[tool.chano]` `base_path` applied), run:
+
+```sh
+uv run chano routes [--app app]
+```
 
 ## HTTP method handlers
 
@@ -86,7 +101,7 @@ Stacking `@openapi(...)` decorators lets the outermost decorator override each s
 
 ## Folder-scoped `boundary.py`
 
-A `boundary.py` placed in any folder under `app/` exports `boundary = Boundary(guards=..., recover=..., wrap=...)` and applies to every HTTP route (`route.py`) in that folder and all nested subfolders, including inside route groups `(group)` and dynamic segments `[param]`. Private `queue.py` and `schedule.py` functions do not inherit `boundary.py`, and sibling folders are never affected. Missing or non-`Boundary` exports raise `TypeError` naming the file.
+A `boundary.py` placed in any folder under `app/` exports `boundary = Boundary(guards=..., recover=..., wrap=..., segment=...)` and applies to every HTTP route (`route.py`) in that folder and all nested subfolders, including inside route groups (`_group`) and dynamic segments (`param_`). Private `queue.py` and `schedule.py` functions do not inherit `boundary.py` hooks, and sibling folders are never affected. Missing or non-`Boundary` exports raise `TypeError` naming the file.
 
 ### `guards`
 
@@ -112,7 +127,7 @@ A `boundary.py` placed in any folder under `app/` exports `boundary = Boundary(g
 
 ## Private Vercel primitive files
 
-Queue consumers (`queue.py`) and private schedules (`schedule.py`) live under `app/` alongside routes, do not inherit ancestor `boundary.py` files (which apply to HTTP routes only), support `max_duration`, `memory`, `regions`, and `include`, and are excluded from public HTTP routes and OpenAPI. Route groups `(group)` are stripped from function names; dynamic `[param]` segments are rejected.
+Queue consumers (`queue.py`) and private schedules (`schedule.py`) live under `app/` alongside routes, do not inherit ancestor `boundary.py` hooks (which apply to HTTP routes only), support `max_duration`, `memory`, `regions`, and `include`, and are excluded from public HTTP routes and OpenAPI. Route groups (`_group`) are stripped from function names; dynamic and catch-all segments (by name marker or `Boundary(segment=...)`) are rejected.
 
 ### `queue.py` (Vercel Queues)
 

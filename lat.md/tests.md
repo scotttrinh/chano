@@ -76,11 +76,11 @@ Non-`GET`/`HEAD` requests to those files get `405` with `Allow: GET, HEAD` befor
 
 ## Route load cache
 
-Verify [[packages/chano/src/chano/routing.py#Route#load]] returns one module for a file discovered under two prefixes, and that a failing import leaves `sys.modules` unchanged and raises again on retry.
+Verify [[packages/chano/src/chano/routing.py#Route#load]] returns one module for a file discovered under two prefixes, and that a failing import removes the failing route entry from `sys.modules` and raises again on retry.
 
 ## Route segments
 
-Verify `Route.segments` lists the directories from `app/` to the route's own directory, root to leaf, for the root route, nested routes, `(group)` directories, and `[id]` and `[...path]` segments, with and without `base_path`.
+Verify `Route.segments` lists the directories from `app/` to the route's own directory, root to leaf, for the root route, nested routes, `_group` directories, and `id_` and `path__` segments, with and without `base_path`.
 
 ## Segment module loading
 
@@ -96,7 +96,7 @@ Exercise `boundary.py` `wrap` chains ([[routing#Boundary]]); each request test r
 
 ### Runs outer to inner
 
-Root, `(group)` and leaf wrappers enter outermost first, the handler runs, and they exit in reverse; a sibling outside the group runs only the root's wrapper.
+Root, `_group` and leaf wrappers enter outermost first, the handler runs, and they exit in reverse; a sibling outside the group runs only the root's wrapper.
 
 ### Short-circuits
 
@@ -156,7 +156,7 @@ Verify an ancestor `boundary.py` applies `guards`, `recover`, and `wrap` to `rou
 
 ## Error boundaries
 
-Exercise `boundary.py` `recover` chains ([[routing#Boundary]]) with sync root and leaf handlers and an async `(group)` handler; request tests run against both factories to prove parity.
+Exercise `boundary.py` `recover` chains ([[routing#Boundary]]) with sync root and leaf handlers and an async `_group` handler; request tests run against both factories to prove parity.
 
 ### Nearest recover wins
 
@@ -496,7 +496,7 @@ Verify through the generated schema that a handler's outcome docstring beats its
 
 ## Inherited typed dependencies
 
-Verify `boundary.py` guards on a project with a protected `(group)`, a nested `admin` guard, a handler requesting the inherited callable, a newly added route and a public sibling.
+Verify `boundary.py` guards on a project with a protected `_group`, a nested `admin` guard, a handler requesting the inherited callable, a newly added route and a public sibling.
 
 ### Run root to leaf before the handler
 
@@ -722,7 +722,7 @@ Tests for `app/**/queue.py` discovery, validation, local/SDK delivery, tree-shak
 
 ### Discovery and OpenAPI isolation
 
-Verify [[packages/chano/src/chano/queues.py#discover_queues]] strips `(group)` segments, maps to `_queues/...`, and keeps queue consumers and dev triggers out of public routes, `openapi.json`, and `/docs`.
+Verify [[packages/chano/src/chano/queues.py#discover_queues]] strips `_group` segments, maps to `_queues/...`, and keeps queue consumers and dev triggers out of public routes, `openapi.json`, and `/docs`.
 
 ### Sync, async, validation, and Depends
 
@@ -778,7 +778,7 @@ Tests for `app/**/schedule.py` private jobs, cron/timezone/name validation, buil
 
 ### Discovery and OpenAPI isolation
 
-Verify [[packages/chano/src/chano/schedules.py#discover_schedules]] strips `(group)` segments, maps to `_schedules/...`, and keeps private schedules and dev triggers out of public routes and `openapi.json`.
+Verify [[packages/chano/src/chano/schedules.py#discover_schedules]] strips `_group` segments, maps to `_schedules/...`, and keeps private schedules and dev triggers out of public routes and `openapi.json`.
 
 ### Sync, async, Depends, and ASGI app
 
@@ -970,6 +970,10 @@ Verify an empty request body reports `Field required` for each missing embedded 
 
 Verify [[packages/chano/src/chano/build.py#_project_ignore]] ignores `public` and `tests` only at the project root while ignoring dotfiles, `__pycache__`, `*.pyc`, `node_modules`, and `uv.lock` at every depth.
 
+## Sibling dotted and dynamic format routes
+
+Verify sibling routes `app/status/route.py`, `app/status_json/route.py` (with `Boundary(segment="status.json")`), and `app/items/item_id_/json/route.py` build with ISR configs and are reachable in both [[packages/chano/src/chano/routing.py#create_app]] and [[packages/chano/src/chano/routing.py#create_route_app]].
+
 Invokes built functions in a fresh interpreter after deleting the source tree to cover `app/public/` importing a nested `tests/` package alongside nested `node_modules`, a dangling symlink inside nested `subpkg/tests/fixtures/`, `public -> app/images`, and `public -> shared` with an imported `shared` package.
 
 ## Checked Depends
@@ -1007,3 +1011,519 @@ Verify `chano schedule run` prints nothing for `None` or empty `Response`, print
 ### Invalid arguments exit with usage error
 
 Verify missing or unknown subcommands exit with code `2` and print `usage: chano` to stderr.
+
+### Routes command lists discovered routes in match order
+
+Verify `chano routes` prints one tab-separated line per route (`url`, `function`, project-relative `file`) in match order for an app mixing `param_`, `path__`, `Boundary(segment=...)`, and `_group`, with `--app`, `--app-dir`, or default `app`.
+
+### Routes command respects base_path and empty apps
+
+Verify `chano routes` applies `[tool.chano]` `base_path` from `pyproject.toml` and prints `(no routes)` when `app/` has no `route.py` files.
+
+## Form body and media types
+
+Tests for [[packages/chano/src/chano/params.py#FormBodyDecoder]] form coercion contract, `Body(media_types=...)` filtering, and `406`/`415` exports.
+
+### Form urlencoded decoding and coercion
+
+Verify `application/x-www-form-urlencoded` decodes scalars, repeated list fields, single list items, and defaults with lenient type coercion.
+
+### Unsupported media types return 415
+
+Verify unsupported request `content-type` headers and `Body(media_types=...)` rejections return `415` [[packages/chano/src/chano/status.py#UnsupportedMediaType]].
+
+### Form validation returns 422
+
+Verify empty form bodies, missing required form fields, and invalid field values return `422` `RequestValidationError`.
+
+### Form bool coercion and absent checkbox
+
+Verify `"on"`, `"true"`, and `"1"` coerce to `True`, absent plain `bool` fields coerce to `False`, and absent optional `bool | None` fields stay `None`.
+
+### Empty string coercion in forms
+
+Verify empty strings coerce to `None` for optional non-string fields, remain `""` for string fields (`str` and `str | None`), and fail with `422` for required non-string fields.
+
+### Repeated scalars and sequences
+
+Verify repeated form keys pass the last value to scalar fields and all coerced values to sequence fields.
+
+### Flat forms reject nested structs
+
+Verify dotted or bracketed form keys are not decoded into nested structs.
+
+### Status 406 and 415 exports
+
+Verify [[packages/chano/src/chano/status.py#NotAcceptable]] (`406`) and [[packages/chano/src/chano/status.py#UnsupportedMediaType]] (`415`) are re-exported from `chano`.
+
+## Body decoders
+
+Tests for the [[packages/chano/src/chano/params.py#BodyDecoder]] protocol, `Chano(body_decoders=...)` registry, streaming access, missing `Content-Type` handling, and OpenAPI `requestBody.content`.
+
+### Custom decoder decodes and appears in OpenAPI
+
+Verify a custom [[packages/chano/src/chano/params.py#BodyDecoder]] registered via `Chano(body_decoders=[...])` decodes its media type alongside core defaults and appears in OpenAPI `requestBody.content`.
+
+### Body media_types restricts allowed decoders
+
+Verify `Body(media_types=...)` intersects with registered decoders at runtime (`415` when disallowed or unregistered) and in OpenAPI `requestBody.content`.
+
+### Decoder streams request without pre-read
+
+Verify decoders receive the [[packages/chano/src/chano/requests.py#Request]] without pre-reading bytes so `request.stream()` yields individual chunks.
+
+### Missing Content-Type handling
+
+Verify non-empty bodies without `Content-Type` return `415`, while empty bodies without `Content-Type` behave as a missing body (`422` when required, `None` when optional).
+
+## Representations
+
+Tests for declared representations, views, `Rendered`, and pre-handler RFC 9110 `Accept` selection via [[packages/chano/src/chano/representations.py]].
+
+### Undecorated route produces JSON only
+
+Verify handlers with no representation decorators serve `application/json` for matching `Accept` headers and reject non-matching or `q=0` headers with `406`.
+
+### Stack is the complete list
+
+Verify `@represent_html(view)` alone serves `text/html` and rejects `application/json` with `406`.
+
+### Selection by q-value, specificity, and stack order
+
+Verify [[packages/chano/src/chano/representations.py#select_representation]] uses RFC 9110 specificity to resolve each candidate's q-value, picks the highest q-value, respects `q=0` exclusions, and breaks equal-q ties by top-to-bottom decorator order.
+
+### Missing, empty, and wildcard Accept
+
+Verify absent, empty, whitespace-only, and `*/*` `Accept` headers all select the top decorator.
+
+### Browser Accept selects HTML
+
+Verify a standard browser `Accept` header selects `text/html` when present in the stack even when `@represent_json` is stacked above it.
+
+### Duplicate media types fail at load
+
+Verify stacking two decorators or passing duplicate media types to [[packages/chano/src/chano/representations.py#represent]] raises `ValueError` at load time.
+
+### Third-party representation factory and object
+
+Verify custom decorators built with [[packages/chano/src/chano/representations.py#representation]] and [[packages/chano/src/chano/representations.py#Representation]] work end-to-end and set `request.representation`.
+
+### 406 runs before handler and guards
+
+Verify `406` [[packages/chano/src/chano/status.py#NotAcceptable]] returns a JSON body directly before guards, body decoding, handlers, or `Boundary.recover` execute.
+
+### Outcome status, headers, cookies, and Rendered headers
+
+Verify a view preserves outcome status, headers, and cookies, merges `Rendered.headers` without letting it override `Content-Type` or `Content-Length`, renders `SupportsHtml`, and leaves plain `str` unescaped.
+
+### Views receive Request and shared Depends cache
+
+Verify views receive `Request` (with `request.representation`) and `Depends` parameters sharing the per-request dependency cache with guards and handlers.
+
+### Sync and async views
+
+Verify both sync and async views returning `str`, `SupportsHtml`, or `Rendered` execute and produce responses with the selected media type.
+
+### Bodyless outcomes and raw Responses skip views
+
+Verify `NoContent`, `SeeOther`, `NotModified`, empty `Accepted()`, and raw `Response` returns skip views, while non-empty `Accepted(payload)` runs views and undecorated raw `Response` routes opt out of `Accept` rejection.
+
+### Vary Accept only with multiple representations
+
+Verify `Vary: Accept` is omitted on single-representation routes and added (or merged) on all responses from multi-representation routes, including wrapper short-circuits, `405`, `406`, and failures.
+
+### Failures reach recover with request.representation
+
+Verify returned `Failure`, raised `Failure`, and `RequestValidationError` reach `Boundary.recover` with `request.representation` populated.
+
+### Pinned static signature traps
+
+Verify `ty` rejects a mismatched stacked view on a union-returning handler (guarding against the bounded-type-variable trap) and rejects `Rendered("x")` where `Rendered[PageMeta]` is expected.
+
+## OpenAPI media types
+
+Tests for `Outcome.media_type`, `application/x-www-form-urlencoded` request bodies, and `Body(media_types=...)` in OpenAPI 3.1.
+
+### Emits Outcome media_type and form requestBody
+
+Verify non-JSON `Outcome.media_type` (`text/html`) emits a string schema and `Body()` documents both JSON and form-urlencoded content types.
+
+### Restricts and intersects Body media_types
+
+Verify `Body(media_types=...)` narrows `requestBody.content` and intersects media types across handler and dependency consumers.
+
+### Combines negotiated Outcome media types
+
+Verify union return annotations with distinct `Outcome.media_type` values emit separate media-type entries per status code.
+
+### Lists declared representations per success status
+
+Verify stacked representations populate `responses[status].content` for each success status with the payload schema for JSON and `{"type": "string"}` for views, leaving failure responses on JSON.
+
+### Omits JSON when represent_json is absent
+
+Verify a representation stack without `represent_json` omits `application/json` for success outcomes and plain returns while leaving bodyless outcomes without content and failures on JSON.
+
+### Keeps recovered outcomes on JSON
+
+Verify an HTML-only route whose `Boundary.recover` hook maps a `Failure` to a non-failure `Outcome` documents the recovered status as `application/json` rather than `text/html`.
+
+## Load-time view type check
+
+Tests for [[packages/chano/src/chano/representations.py#check_route_representations]] running during route loading in [[packages/chano/src/chano/routing.py#create_app]] and [[packages/chano/src/chano/routing.py#create_route_app]].
+
+### Rejects mismatched view parameter type
+
+Verify loading a route whose view expects a different payload type raises `TypeError` naming the route file, view, parameter type, and handler payload type.
+
+### Checks union and generic payloads
+
+Verify mismatched branches in union outcomes, `Annotated` wrappers, and parameterized generics (such as `list[Other]` vs `list[Item]`) are rejected at load time.
+
+### Allows compatible and Any types
+
+Verify subclasses, covering unions, covariant generic sequences, `Any`, bodyless/failure branches, and unannotated handlers or views load without false positives.
+
+### Handles recursive type aliases
+
+Verify recursive PEP 695 type aliases (such as `type Node = list[Node] | int`) load without `RecursionError` when matched and report a clean `TypeError` when mismatched.
+
+### Checks tuple against Sequence
+
+Verify homogeneous `tuple[T, ...]` and heterogeneous `tuple[T1, T2]` payloads are checked elementwise against `Sequence[U]` (and `Collection`/`Iterable`) at load time.
+
+## Static assets and ISR
+
+Tests for `[[tool.chano.assets]]`, [[packages/chano/src/chano/responses.py#static_url]], static `prerender`, and `revalidate`/`bypass_token` ISR outputs.
+
+### Asset config and static_url hashing
+
+Verify `[[tool.chano.assets]]` config parsing/validation and [[packages/chano/src/chano/responses.py#static_url]] `base_path`, SHA-256 `?v=` hashing, and traversal safety.
+
+### Build hooks and dev watchers
+
+Verify [[packages/chano/src/chano/build.py#_write_static]] runs asset build commands before copying `public/` and [[packages/chano/src/chano/cli.py#_cmd_dev]] spawns and terminates `dev` watchers.
+
+### Prerender and ISR build outputs
+
+Verify `prerender = True` writes static files/rewrites without a `.func` for GET-only routes and `revalidate`/`bypass_token` emit `.prerender-config.json`.
+
+### Prerender mixed methods and validation
+
+Verify prerendered routes with `POST` keep their `.func`, honor `base_path`, and reject dynamic `prerender` or boolean `revalidate`.
+
+### Cached route single representation
+
+Verify `prerender = True` and `revalidate` enforce a single representation, send an explicit `Accept` header when prerendering, avoid doubling matching extensions, and reject colliding output paths.
+
+### Cached route layouts and Accept
+
+Verify cached routes (`prerender = True` and `revalidate`) always render full layouts without layout `Vary` headers, and that production ISR functions via [[packages/chano/src/chano/routing.py#create_route_app]] do not reject mismatched `Accept` headers.
+
+### Asset manifest written into function bundles
+
+Verify `chano build` computes a `{path: hash}` manifest from `public/` (including files produced by `[[tool.chano.assets]]` hooks and symlinked files/directories) and writes `_chano_asset_manifest.json` into every `.func` bundle.
+
+### static_url manifest lookup and missing paths
+
+Verify [[packages/chano/src/chano/responses.py#static_url]] resolves hashed URLs from `_chano_asset_manifest.json` (or an explicit `manifest`) without a `public/` directory and raises `FileNotFoundError` for unknown or traversal paths.
+
+### static_url disk mtime caching
+
+Verify [[packages/chano/src/chano/responses.py#static_url]] hashes from disk when no manifest is present, avoids re-reading unchanged files, and recomputes the hash after modification.
+
+### Prerender and function static_url parity
+
+Verify a prerendered route and a built function route emit identical `base_path`-prefixed `?v=<hash>` asset URLs even when built and served without `public/` in the working directory.
+
+## Chano HTMX
+
+Tests for the [[packages/chano-htmx]] workspace package (`chano_htmx`).
+
+### HTMX request metadata and base_path URLs
+
+Verify [[packages/chano-htmx/src/chano_htmx/request.py#get_htmx]] parses `HX-*` headers into [[packages/chano-htmx/src/chano_htmx/request.py#Htmx]] and prefixes `url()` with `base_path` inside `Depends`.
+
+### Fragments, partials, OOB, and HX headers
+
+Verify [[packages/chano-htmx/src/chano_htmx/responses.py#Fragment]], [[packages/chano-htmx/src/chano_htmx/responses.py#Partial]], [[packages/chano-htmx/src/chano_htmx/responses.py#OOB]] single/multi-root wrapping, and [[packages/chano-htmx/src/chano_htmx/responses.py#HxHeaders]] builders.
+
+### SSE fragment helpers
+
+Verify [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment]] and [[packages/chano-htmx/src/chano_htmx/responses.py#sync_sse_fragment]] format already-rendered `str` and `SupportsHtml` markup into `ServerSentEvent`.
+
+### HTML error recovery and JSON passthrough
+
+Verify [[packages/chano-htmx/src/chano_htmx/errors.py#html_error_recover]] renders HTML errors with an explicit view when `request.representation` is `text/html`, preserves headers and `validation_status`, participates in load-time layout metadata checks, and re-raises failures for JSON callers.
+
+### HTMX-aware core layout rules
+
+Verify [[packages/chano-htmx/src/chano_htmx/layout.py#layout]] returns a core `Layout` whose matcher emits `FULL`, `SLOT`, and `PARTIAL` for HTMX 4 headers, runs `on_slot`, and merges `Vary`.
+
+## Cross-origin protection
+
+Tests for [[packages/chano/src/chano/security.py#CrossOrigin]] enforcement across `Chano`, `Boundary`, `create_app`, and `create_route_app`.
+
+### Sec-Fetch-Site rules
+
+Verify `POST`, `PUT`, `PATCH`, and `DELETE` allow `Sec-Fetch-Site: same-origin` and `none` (case-insensitive) and reject `cross-site`, `same-site`, and unknown values with `403`.
+
+### Origin fallback without Sec-Fetch-Site
+
+Verify that without `Sec-Fetch-Site`, `POST`, `PUT`, `PATCH`, and `DELETE` allow an `Origin` whose host matches `Host` (case-insensitive) and reject mismatched, `null`, port-mismatched, or malformed IPv6 origins with `403`.
+
+### Requests without origin headers pass
+
+Verify `POST`, `PUT`, `PATCH`, and `DELETE` pass when neither `Sec-Fetch-Site` nor `Origin` is present.
+
+### GET and HEAD are never checked
+
+Verify `GET` and `HEAD` pass even with `Sec-Fetch-Site: cross-site` and a cross-origin `Origin` header.
+
+### Trusted origins and app factories
+
+Verify `CrossOrigin(trusted_origins=...)` allows listed origins with or without `Sec-Fetch-Site`, rejects unlisted origins, and forwards cleanly through `create_app` and `create_route_app`.
+
+### Boundary overrides and nearest wins
+
+Verify `Boundary(cross_origin=CrossOrigin.allow_all())` allows cross-site requests in its folder and nested `cross_origin=None` boundaries, while a nearer `Boundary(cross_origin=CrossOrigin())` and sibling folders reject them.
+
+### Pipeline order
+
+Verify method check (`405`) runs before cross-origin (`403`), and cross-origin (`403`) runs before representation selection (`406`), guards, body decoding (`415`), and the handler.
+
+### Pre-selection 403 bypasses recover
+
+Verify a cross-origin `403` is returned directly without invoking `Boundary.recover` hooks that handle `Forbidden`.
+
+## Layouts
+
+Tests for [[packages/chano/src/chano/layouts.py#Layout]], [[packages/chano/src/chano/layouts.py#LayoutMatch]], `Boundary(layouts=...)`, `on_slot`, `Rendered[M]` metadata, and load-time validation ([[layouts]]).
+
+### Match matrix across three nested layouts
+
+Verify three nested layouts apply innermost-first when all return `FULL`, apply only inner layouts on `SLOT` (root, middle, leaf), and apply none when all return `PARTIAL`.
+
+### Mixed FULL/PARTIAL and multiple SLOTs
+
+Verify a mix of `FULL` and `PARTIAL` with no `SLOT` applies no layouts, and multiple `SLOT` matches select only the innermost `SLOT` layout and its `on_slot`.
+
+### Media type filtering
+
+Verify layouts only apply to responses matching their `media_type` (`text/html` vs `text/markdown`) and leave JSON untouched.
+
+### Sync/async, SupportsHtml, Request, and shared Depends
+
+Verify sync and async layouts returning `str` or `SupportsHtml` resolve `Request` and `Depends` sharing the per-request dependency cache with handlers and views.
+
+### Vary headers for custom match
+
+Verify default `match` leaves `Vary` untouched while non-default `match` merges `Layout.vary` across `FULL`, `SLOT`, and `PARTIAL` without leaking to JSON responses.
+
+### Preserves status, headers, cookies and skips non-views
+
+Verify layout wrapping preserves outcome status, headers, `Rendered.headers`, and cookies while never wrapping JSON, bodyless outcomes, or raw `Response` returns.
+
+### on_slot runs for innermost SLOT with metadata and Depends
+
+Verify `on_slot` runs only for the innermost `SLOT` layout, appends its output after inner-wrapped content, and resolves `Request`, `Depends`, and `Rendered.meta`.
+
+### Required and optional Rendered metadata
+
+Verify required metadata parameters receive `Rendered.meta` and optional parameters receive compatible metadata or fall back to their default for bare, empty, or mismatched views.
+
+### Load-time metadata check for views
+
+Verify [[packages/chano/src/chano/layouts.py#check_route_layouts]] accepts `Rendered[PageMeta]` views (and unrelated media types) and rejects bare, unannotated, `Rendered[None]`, union, and mismatched views naming route, view, and layout.
+
+### Load-time metadata check covers on_slot and error views
+
+Verify load-time validation enforces metadata required by `on_slot` and checks error views attached to `Boundary.recover` hooks via `__chano_error_view__`.
+
+### Recover responses follow layout rules
+
+Verify string-backed HTML responses from `Boundary.recover` (`render_view_result` and `HTMLResponse`) apply layouts, `on_slot`, and `Vary`, while bytes-backed `Response` and JSON recover responses are never re-decoded or wrapped.
+
+### Filesystem boundaries collect layouts root to leaf
+
+Verify `create_app` and `create_route_app` collect `Boundary(layouts=...)` root to leaf across nested folders and `_group` directories without leaking to siblings.
+
+## Opt-in bundling
+
+Tests for [[packages/chano/src/chano/app.py#Bundle]], `Boundary(bundle=...)`, `isolate = True`, [[packages/chano/src/chano/routing.py#create_bundle_app]], bundle build planning, collision checks, tree-shaking unions, and route-to-function reporting ([[build#Opt-In Function Bundling]]).
+
+### Bundle and Boundary validation
+
+Verify [[packages/chano/src/chano/app.py#Bundle]] defaults, sequence-to-tuple `regions` normalization, invalid `regions` rejection, and [[packages/chano/src/chano/app.py#Boundary]] `bundle` validation.
+
+### Bundle app factory
+
+Verify [[packages/chano/src/chano/routing.py#create_bundle_app]] serves member routes in specificity order, preserves `base_path`, `cross_origin`, `body_decoders`, `Boundary` hooks, and `_chano_asset_manifest.json`, returns `404` outside the bundle, and rejects missing or invalid function lists.
+
+### Bundle plan, nesting, isolation, and rewrites
+
+Verify route-group bundling, nested bundle splitting, `bundle=False` opt-outs, `bundle=None` inheritance, `isolate = True`, `revalidate`, `prerender = True`, unbundled queues/schedules/workflows, `Bundle` `.vc-config.json`, and rank-ordered rewrites.
+
+### Bundle config conflicts and output collisions
+
+Verify a bundled route setting `max_duration`, `memory`, or `regions` at module level fails [[packages/chano/src/chano/build.py#plan_build]] with an error naming the setting, `Bundle(...)`, and `isolate = True`.
+
+### Bundle collision detection
+
+Verify [[packages/chano/src/chano/build.py#_check_output_collisions]] rejects bundled routes colliding with prerendered files or duplicate route paths, invalid `isolate` values raise `ValueError`, root vs `index/` bundles and `app/_bundles/...` routes never collide, and empty bundles are omitted.
+
+### Route-to-function map and deployed bundle app
+
+Verify `chano build` prints the `Routes:` map and the emitted bundle function serves member routes while returning `404` for paths outside the bundle.
+
+### Bundled tree-shaking union
+
+Verify a bundled function vendors the union of its member routes' traced imports, `include` lists, and ancestor boundaries without leaking across nested bundles, isolated routes, or unbundled routes, and supports `--explain`.
+
+## Colocated imports
+
+Verify [[packages/chano/src/chano/_primitives.py#load_module]] loads identifier-named app files under their real package name (`app.<...>`) for relative imports, shared module identity, user `__init__.py`, eviction, retries, and build vendoring.
+
+### Relative imports and shared identity
+
+Verify `from .views` in `route.py` and `boundary.py`, `from ..views` from child routes and colocated helpers, `from .helpers` in `queue.py` and `schedule.py`, and shared module identity across routes importing the same module.
+
+### Direct import after app loads
+
+Verify `import app.<...>.views` after [[packages/chano/src/chano/routing.py#create_app]] returns the running app's module object so monkeypatching it changes responses.
+
+### Direct import before app loads
+
+Verify importing `app.<...>.views` before [[packages/chano/src/chano/routing.py#create_app]] reuses the existing namespace package and module object so monkeypatching it changes responses.
+
+### User init files execute
+
+Verify user-provided `app/__init__.py` and nested `__init__.py` files execute once when loading routes beneath them.
+
+### Second app evicts first
+
+Verify loading a second app directory with the same package name evicts the first project's `app.*` modules from `sys.modules` while keeping the earlier app instance serving requests.
+
+### Failed colocated import retries
+
+Verify a route that fails during package-based import leaves no entry in `sys.modules`, re-runs on retry, and succeeds once the failure clears.
+
+### Colocated views build vendoring
+
+Verify `chano build` traces relative imports into colocated `views.py` files, vendors third-party dependencies only for functions that reach them, reports the chain in `--explain`, and serves the built route.
+
+### Package init build vendoring
+
+Verify `chano build` includes existing `app/__init__.py` and intermediate `__init__.py` files in `trace_roots` so third-party dependencies imported only by package `__init__.py` files are vendored into route, bundle, queue, and schedule functions.
+
+### Non-package sibling directory keeps relative imports
+
+Verify a route file beside a sibling directory without `__init__.py` (such as `app/route.py` beside `app/route/assets.txt`) still loads as a package module so relative imports like `from .views` resolve.
+
+### Second app binds over prior regular package
+
+Verify loading a second project with no `app/__init__.py` binds `sys.modules["app"]` to the second project's directory so `from app.views` does not re-import an earlier project's regular `app/__init__.py` package from `sys.path`.
+
+## Build-resolved entrypoints
+
+Verify deployed route, bundle, queue, and schedule entrypoints load from build-resolved manifests without running filesystem discovery or importing sibling boundaries.
+
+### Resolved app parity with discovery
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] registers the exact same routes in the same order as [[packages/chano/src/chano/routing.py#create_route_app]] and [[packages/chano/src/chano/routing.py#create_bundle_app]], preserving boundaries and asset manifests.
+
+### Resolved app skips discovery and siblings
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] never calls [[packages/chano/src/chano/routing.py#discover_routes]] and never imports a sibling `boundary.py` that raises on import.
+
+### Built route entrypoints skip discovery
+
+Verify `chano build` emits route and bundle `index.py` entrypoints that serve requests when `discover_routes` is patched to fail and sibling `boundary.py` files raise on import.
+
+### Built primitive entrypoints skip discovery
+
+Verify `chano build` emits queue and schedule `index.py` entrypoints that serve requests when `discover_queues` and `discover_schedules` are patched to fail.
+
+### Resolved app rejects invalid paths
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] rejects empty, absolute, and `..`-escaping relative paths.
+
+### Resolved app symlink manifest
+
+Verify [[packages/chano/src/chano/routing.py#create_resolved_app]] loads `_chano_asset_manifest.json` from `Path(app_dir).parent` when `app_dir` is a symlink so `static_url()` returns fingerprinted URLs.
+
+### Plan build avoids redundant discovery
+
+Verify [[packages/chano/src/chano/build.py#plan_build]] shares a per-build [[packages/chano/src/chano/_primitives.py#AppDiscoveryCache]] and reuses discovered routes, queues, and schedules without re-walking `app/` or using a process-global cache.
+
+## Directory conventions
+
+Verify identifier-only directory classification, `Boundary(segment=...)` grammar and agreement, and discovery error and warning checks.
+
+### Valid directory markers
+
+Verify `_group`, `name_`, `name__`, and literal folders with inner underscores resolve to the expected URL paths, function names, ranks, and regex patterns.
+
+### Rejected directory names
+
+Verify `_`, `__*`, `_x_`, `_x__`, `x___`, invalid marker names, Python keywords, and legacy names (`(group)`, `[param]`, `[...path]`, `status.json`, `sign-in`) raise `ValueError` with migration guidance.
+
+### App dir name and ignored directories
+
+Verify non-identifier or keyword `app_dir.name` raises `ValueError` and `.`-prefixed directories plus `__pycache__` are ignored by discovery.
+
+### Boundary segment grammar
+
+Verify `Boundary(segment=...)` accepts valid literal, dynamic (`{param}`), and catch-all (`{param:path}`) segment strings.
+
+### Boundary segment invalid grammar
+
+Verify `Boundary(segment=...)` rejects empty strings, `.`/`..`, invalid characters, partial-segment templates, unsupported converters, and invalid or keyword parameter names.
+
+### Boundary segment agreement
+
+Verify `Boundary(segment=...)` overrides literal folders with literals, dynamic, or catch-all segments and accepts exact-matching declarations on marked folders.
+
+### Boundary segment conflicts
+
+Verify conflicting `Boundary(segment=...)` values on marked folders, any `segment` on a route group, and any `segment` on the root `app/boundary.py` raise `ValueError`.
+
+### Boundary segment child inheritance and unused
+
+Verify child routes inherit a parent directory's `Boundary(segment=...)` without a parent `route.py`, `segment` is not inherited onto children, and unused `segment` folders do not fail discovery.
+
+### Duplicate URLs rejected
+
+Verify duplicate URLs across route groups, parameter-name-only dynamic/catch-all duplicates, and duplicate `Boundary(segment=...)` literals raise `ValueError` naming both files.
+
+### Module directory collisions rejected
+
+Verify `x.py` beside `x/` on discovered route, queue, or schedule paths and `route.py` beside `route/__init__.py` raise `ValueError`.
+
+### Queues and schedules conventions
+
+Verify `_group` omission, literal `Boundary(segment=...)` preservation of directory names, and rejection of dynamic/catch-all directories (by marker or `Boundary(segment=...)`) for queues and schedules.
+
+### Literal folder matching parameter warns
+
+Verify an unmarked literal directory matching a handler candidate path parameter with no such URL parameter emits `UserWarning` suggesting `name_`, while dynamic folders and explicit `segment` emit no warning.
+
+### Non-ASCII dynamic parameter identifiers
+
+Verify non-ASCII Python identifier segments (`a·b_`, `K_`) NFKC-normalize in `url_path`, OpenAPI, [[packages/chano/src/chano/app.py#_compile_path]], and [[packages/chano/src/chano/_primitives.py#load_module]] so dispatch and Python imports share module identity.
+
+### Orphan boundary directories validated
+
+Verify `boundary.py` files with no routes beneath them still have their directory names and `Boundary(segment=...)` agreement validated during discovery.
+
+### Literal folder warning follows method aliases
+
+Verify top-level `METHOD = func` and `METHOD: Any = func` aliases in `route.py` still trigger the literal-directory-matching-parameter warning.
+
+### NFKC-colliding sibling names rejected
+
+Verify NFKC-equivalent sibling directories (`K/` vs `Ｋ/`), NFKC-equivalent module/directory pairs (`K.py` vs `Ｋ/`), and direct [[packages/chano/src/chano/_primitives.py#load_module]] reuse of colliding subpackages or files raise `ValueError`.
+
+### Routes load before queues and schedules
+
+Verify [[packages/chano/src/chano/routing.py#create_app]] loads routes before loading `queue.py` and `schedule.py` modules so primitives can import routes under non-NFKC directories like `app.Ｋ.route`.

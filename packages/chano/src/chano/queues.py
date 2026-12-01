@@ -35,10 +35,13 @@ from typing import Any, cast
 import msgspec
 
 from chano._primitives import (
+    AppDiscoveryCache,
     discover_app_files,
+    ensure_project_root_on_path,
     handle_noop_lifespan,
     headers_from_scope,
     load_module,
+    resolve_app_relpath,
     synthetic_post_request,
     try_import_optional,
     validate_handler,
@@ -75,9 +78,10 @@ class QueueConsumer:
     file: Path
     function: str
     """Function path in the build output, e.g. ``_queues/orders``."""
+    app_dir: Path | None = None
 
     def load(self) -> ModuleType:
-        return load_module(self.file)
+        return load_module(self.file, app_dir=self.app_dir)
 
 
 @dataclass(frozen=True)
@@ -115,11 +119,20 @@ class LoadedQueue:
     module: ModuleType
 
 
-def discover_queues(app_dir: str | Path) -> list[QueueConsumer]:
+def discover_queues(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[QueueConsumer]:
     """Find all ``queue.py`` consumers under ``app_dir``, sorted deterministically."""
+    resolved_app = Path(app_dir).resolve()
     return [
-        QueueConsumer(file=file, function=f"{QUEUE_FUNCTION_PREFIX}/{suffix}")
-        for suffix, file in discover_app_files(app_dir, QUEUE_FILE, label="queue")
+        QueueConsumer(
+            file=file,
+            function=f"{QUEUE_FUNCTION_PREFIX}/{suffix}",
+            app_dir=resolved_app,
+        )
+        for suffix, file in discover_app_files(
+            resolved_app, QUEUE_FILE, label="queue", _cache=_cache
+        )
     ]
 
 
@@ -255,12 +268,14 @@ def _topics_overlap(first: str, second: str) -> bool:
     return p1.startswith(p2) or p2.startswith(p1)
 
 
-def load_all_queues(app_dir: str | Path) -> list[LoadedQueue]:
+def load_all_queues(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[LoadedQueue]:
     """Discover and load every ``queue.py`` under ``app_dir``, rejecting
     duplicate or overlapping topic registrations for the same consumer group."""
     loaded: list[LoadedQueue] = []
     by_consumer: dict[str, list[LoadedQueue]] = {}
-    for queue in discover_queues(app_dir):
+    for queue in discover_queues(app_dir, _cache=_cache):
         item = load_queue(queue)
         consumer = item.trigger.consumer
         for existing in by_consumer.get(consumer, ()):
@@ -637,13 +652,46 @@ class _BoundQueueASGIApp:
         await self._inner(scope, receive, send)
 
 
+def _build_queue_asgi_app(queue: QueueConsumer, after_backend: AfterBackend) -> ASGIApp:
+    loaded = load_queue(queue)
+    queue_module = try_import_optional("vercel.queue")
+    if queue_module is not None and hasattr(queue_module, "subscribe"):
+        subscriber = _register_vercel_queue_subscriber(
+            queue_module, loaded, after_backend
+        )
+        workers_module = try_import_optional("vercel_runtime.workers")
+        if workers_module is not None and hasattr(
+            workers_module, "create_queue_service_app"
+        ):
+            return _BoundQueueASGIApp(
+                cast("ASGIApp", workers_module.create_queue_service_app()),
+                subscriber,
+            )
+        if hasattr(queue_module, "accept_and_handle"):
+            return _BoundQueueASGIApp(
+                _VercelQueueCallbackASGIApp(queue_module), subscriber
+            )
+    return _LocalQueueASGIApp(
+        EndpointASGIApp(
+            loaded.endpoint,
+            methods=("POST",),
+            after_backend=after_backend,
+        )
+    )
+
+
 def create_queue_app(
     app_dir: str | Path,
     function: str,
     *,
+    file: str | None = None,
     after_backend: AfterBackend = "local",
 ) -> ASGIApp:
     """Build the single-consumer ASGI app that runs inside a deployed queue function.
+
+    When ``file`` is provided (a POSIX path relative to ``app_dir``, emitted by
+    ``chano build``), loads that consumer directly without walking ``app_dir``.
+    Otherwise falls back to ``discover_queues(app_dir)`` for dev and tests.
 
     When ``vercel-queue`` is installed (always true in Vercel builds), registers
     the consumer via ``vercel.queue.subscribe`` and returns the platform queue
@@ -651,33 +699,24 @@ def create_queue_app(
     an ``accept_and_handle`` adapter) so deliveries are accepted, leases are
     renewed, successes are acknowledged, and failures trigger retries.
     """
+    if file is not None:
+        resolved_app = Path(app_dir).resolve()
+        if not resolved_app.is_dir():
+            raise FileNotFoundError(f"app directory not found: {resolved_app}")
+        ensure_project_root_on_path(resolved_app)
+        queue_file, _ = resolve_app_relpath(resolved_app, file)
+        return _build_queue_asgi_app(
+            QueueConsumer(
+                file=queue_file,
+                function=function,
+                app_dir=resolved_app,
+            ),
+            after_backend,
+        )
+
     for queue in discover_queues(app_dir):
         if queue.function == function:
-            loaded = load_queue(queue)
-            queue_module = try_import_optional("vercel.queue")
-            if queue_module is not None and hasattr(queue_module, "subscribe"):
-                subscriber = _register_vercel_queue_subscriber(
-                    queue_module, loaded, after_backend
-                )
-                workers_module = try_import_optional("vercel_runtime.workers")
-                if workers_module is not None and hasattr(
-                    workers_module, "create_queue_service_app"
-                ):
-                    return _BoundQueueASGIApp(
-                        cast("ASGIApp", workers_module.create_queue_service_app()),
-                        subscriber,
-                    )
-                if hasattr(queue_module, "accept_and_handle"):
-                    return _BoundQueueASGIApp(
-                        _VercelQueueCallbackASGIApp(queue_module), subscriber
-                    )
-            return _LocalQueueASGIApp(
-                EndpointASGIApp(
-                    loaded.endpoint,
-                    methods=("POST",),
-                    after_backend=after_backend,
-                )
-            )
+            return _build_queue_asgi_app(queue, after_backend)
     raise QueueNotFoundError(
         f"no queue consumer for function {function!r} in {app_dir}"
     )

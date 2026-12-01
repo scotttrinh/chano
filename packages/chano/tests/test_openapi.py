@@ -55,7 +55,7 @@ def test_include_in_schema_false(tmp_path, isolated_project_imports):
                 "def DELETE(secret: Secret) -> dict[str, bool]:\n"
                 "    return {'deleted': bool(secret.token)}\n"
             ),
-            "app/internal/[key]/route.py": (
+            "app/internal/key_/route.py": (
                 "from chano import openapi\n"
                 "from schema_models import Secret, SecretReply, Shared\n\n"
                 "@openapi(include_in_schema=False)\n"

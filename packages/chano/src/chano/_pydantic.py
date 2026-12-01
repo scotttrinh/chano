@@ -6,6 +6,7 @@ user code has already loaded it.
 
 from __future__ import annotations
 
+import functools
 import sys
 from collections.abc import Iterator
 from types import ModuleType
@@ -118,8 +119,13 @@ def json_schema(
     return adapter.json_schema(**kwargs)
 
 
+@functools.lru_cache(maxsize=256)
+def _cached_adapter(adapter_cls: Any, annotation: Any) -> Any:
+    return adapter_cls(annotation)
+
+
 def pydantic_adapter(annotation: Any) -> Any:
-    """Return a cached-ready ``pydantic.TypeAdapter`` for Pydantic annotations."""
+    """Return a cached ``pydantic.TypeAdapter`` for Pydantic annotations."""
     if not contains_pydantic_model(annotation):
         return None
     pydantic = pydantic_module()
@@ -128,7 +134,10 @@ def pydantic_adapter(annotation: Any) -> Any:
     adapter_cls = getattr(pydantic, "TypeAdapter", None)
     if adapter_cls is None:
         return None
-    return adapter_cls(annotation)
+    try:
+        return _cached_adapter(adapter_cls, annotation)
+    except TypeError:
+        return adapter_cls(annotation)
 
 
 def _validation_error_type() -> tuple[type[BaseException], ...]:

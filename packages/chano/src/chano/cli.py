@@ -4,16 +4,20 @@ import argparse
 import asyncio
 import json
 import os
+import signal
+import subprocess
 import sys
 from importlib.util import find_spec
+from pathlib import Path
 
 import msgspec
 
 from chano._pydantic import enc_hook as _pydantic_enc_hook
 from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, build
-from chano.config import PYPROJECT
+from chano.config import PYPROJECT, ChanoConfig, load_config, project_base_path
 from chano.queues import invoke_queue, load_all_queues
 from chano.responses import Response
+from chano.routing import discover_routes
 from chano.schedules import invoke_schedule, load_all_schedules
 
 
@@ -67,6 +71,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="explain why each distribution was included or excluded for a function",
     )
 
+    routes_cmd = commands.add_parser(
+        "routes", help="list discovered HTTP routes in match order"
+    )
+    routes_cmd.add_argument(
+        "--app",
+        "--app-dir",
+        dest="app",
+        default="app",
+        help="path to app directory",
+    )
+
     queue_cmd = commands.add_parser("queue", help="inspect or invoke local queues")
     queue_sub = queue_cmd.add_subparsers(dest="queue_command", required=True)
 
@@ -107,6 +122,48 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _spawn_watcher(command: str, cwd: Path) -> subprocess.Popen[bytes]:
+    if os.name != "nt":
+        return subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            start_new_session=True,
+        )
+    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    return subprocess.Popen(
+        command,
+        shell=True,
+        cwd=cwd,
+        creationflags=creationflags,
+    )
+
+
+def _stop_watcher(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is not None:
+        return
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                return
+            proc.wait()
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+
+
 def _cmd_dev(args: argparse.Namespace) -> None:
     try:
         import uvicorn
@@ -115,19 +172,31 @@ def _cmd_dev(args: argparse.Namespace) -> None:
             raise
         raise SystemExit("chano dev requires uvicorn; install chano[dev]") from None
 
-    sys.path.insert(0, os.getcwd())
+    project_dir = Path.cwd()
+    pyproject = project_dir / PYPROJECT
+    config = load_config(pyproject) if pyproject.is_file() else ChanoConfig()
+
+    sys.path.insert(0, str(project_dir))
     # base_path lives in pyproject.toml. Only the watchfiles reloader
     # honors non-.py patterns; uvicorn warns about them otherwise.
     includes = ["*.py", PYPROJECT] if find_spec("watchfiles") else None
-    uvicorn.run(
-        "chano.cli:dev_app",
-        factory=True,
-        host=args.host,
-        port=args.port,
-        reload=True,
-        reload_dirs=[os.getcwd()],
-        reload_includes=includes,
-    )
+    watchers: list[subprocess.Popen[bytes]] = []
+    try:
+        for asset in config.assets:
+            if asset.dev is not None:
+                watchers.append(_spawn_watcher(asset.dev, project_dir))
+        uvicorn.run(
+            "chano.cli:dev_app",
+            factory=True,
+            host=args.host,
+            port=args.port,
+            reload=True,
+            reload_dirs=[str(project_dir)],
+            reload_includes=includes,
+        )
+    finally:
+        for proc in watchers:
+            _stop_watcher(proc)
 
 
 def _cmd_build(args: argparse.Namespace) -> None:
@@ -141,6 +210,16 @@ def _cmd_build(args: argparse.Namespace) -> None:
     )
     print(f"Build output written to {os.path.relpath(output)}")
     print("Deploy with: vercel deploy --prebuilt")
+
+
+def _cmd_routes(args: argparse.Namespace) -> None:
+    routes = discover_routes(args.app, base_path=project_base_path(args.app))
+    if not routes:
+        print("(no routes)")
+        return
+    for route in routes:
+        rel_file = route.file.relative_to(route.segments[0].parent).as_posix()
+        print(f"{route.url_path}\t{route.function}\t{rel_file}")
 
 
 def _cmd_queue(args: argparse.Namespace) -> None:
@@ -186,6 +265,7 @@ def main(argv: list[str] | None = None) -> None:
     handlers = {
         "dev": _cmd_dev,
         "build": _cmd_build,
+        "routes": _cmd_routes,
         "queue": _cmd_queue,
         "schedule": _cmd_schedule,
     }

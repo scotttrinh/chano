@@ -25,17 +25,22 @@ what Vercel's own Python builder produces.
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from chano._importcheck import _check_function_imports
+from chano._primitives import AppDiscoveryCache, load_module
 from chano._report import (
     FunctionExplanation,
     FunctionReport,
@@ -54,6 +59,7 @@ from chano._vendor import (
     _install_dependencies,
     _project_name,
 )
+from chano.app import Bundle, Chano
 from chano.config import (
     PYPROJECT,
     ChanoConfig,
@@ -62,11 +68,20 @@ from chano.config import (
 )
 from chano.openapi import swagger_html
 from chano.queues import LoadedQueue, load_all_queues
+from chano.representations import DeclaredRepresentation, declared_representations
+from chano.responses import (
+    ASSET_MANIFEST_FILE,
+    _asset_manifest_scope,
+    _hash_bytes,
+)
 from chano.routing import (
     BOUNDARY_FILE,
+    HTTP_METHODS,
     Route,
-    create_app,
+    _assemble_app,
     discover_routes,
+    load_segment_boundaries,
+    route_to_resolved,
 )
 from chano.schedules import LoadedSchedule, load_all_schedules
 from chano.workflows import (
@@ -80,6 +95,7 @@ from chano.workflows import (
 
 OUTPUT_DIR = Path(".vercel") / "output"
 HANDLER_MODULE = "vc__handler__python"
+BUNDLE_FUNCTION_PREFIX = "_bundles"
 
 IGNORE = shutil.ignore_patterns(".*", "__pycache__", "*.pyc", "node_modules", "uv.lock")
 ROOT_IGNORE = frozenset({"public", "tests"})
@@ -87,15 +103,17 @@ ROOT_IGNORE = frozenset({"public", "tests"})
 ENTRYPOINT_SOURCE = """\
 import os
 
-from chano import create_route_app
+from chano.routing import create_resolved_app
 
-app = create_route_app(
+app = create_resolved_app(
     os.path.join(os.path.dirname(__file__), "app"),
-    {function!r},
+    routes={routes},
     base_path={base_path!r},
     after_backend="wait_until",
 )
 """
+
+BUNDLE_ENTRYPOINT_SOURCE = ENTRYPOINT_SOURCE
 
 QUEUE_ENTRYPOINT_SOURCE = """\
 import os
@@ -105,6 +123,7 @@ from chano.queues import create_queue_app
 app = create_queue_app(
     os.path.join(os.path.dirname(__file__), "app"),
     {function!r},
+    file={file!r},
     after_backend="wait_until",
 )
 """
@@ -117,6 +136,8 @@ from chano.schedules import create_schedule_app
 app = create_schedule_app(
     os.path.join(os.path.dirname(__file__), "app"),
     {function!r},
+    file={file!r},
+    name={name!r},
     after_backend="wait_until",
 )
 """
@@ -185,10 +206,14 @@ class BuildPlan:
     functions: tuple[FunctionSpec, ...]
     static_files: tuple[StaticFile, ...]
     """Generated files written into ``static/`` over ``public/``."""
-    routes: tuple[dict[str, str], ...]
+    routes: tuple[dict[str, object], ...]
     """The ``routes`` array of ``config.json``."""
     schedules: tuple[tuple[str, dict[str, str]], ...] = ()
     """Sorted ``(name, config)`` pairs for ``config.json["schedules"]``."""
+    asset_manifest: tuple[tuple[str, str], ...] = ()
+    """Sorted ``(path, hash)`` pairs for ``public/`` written into function bundles."""
+    route_map: tuple[tuple[str, str], ...] = ()
+    """Ordered ``(url_path, target)`` route-to-function mapping."""
 
 
 def _clone_config(value: object) -> object:
@@ -260,22 +285,284 @@ def _base_vc_config(python: str, module: ModuleType | None = None) -> dict[str, 
     return config
 
 
-def _plan_function(route: Route, python: str, base_path: str) -> FunctionSpec:
+def _read_prerender(module: ModuleType, route: Route) -> bool:
+    """Read and validate module-level ``prerender`` from a route module."""
+    if not hasattr(module, "prerender"):
+        return False
+    raw = module.prerender
+    if not isinstance(raw, bool):
+        raise ValueError(f"invalid `prerender` in {route.file}: expected a bool")
+    if raw and (
+        route.pattern is not None or not callable(getattr(module, "GET", None))
+    ):
+        raise ValueError(
+            f"prerender = True in {route.file} requires a static route "
+            "with a GET handler"
+        )
+    return raw
+
+
+def _read_prerender_config(module: ModuleType, file: Path) -> dict[str, object] | None:
+    """Read and validate module-level ``revalidate`` (and optional ``bypass_token``)."""
+    has_bypass = hasattr(module, "bypass_token")
+    if has_bypass:
+        token = module.bypass_token
+        if not isinstance(token, str) or not token.strip():
+            raise ValueError(
+                f"invalid `bypass_token` in {file}: expected a non-empty string"
+            )
+    if not hasattr(module, "revalidate"):
+        if has_bypass:
+            raise ValueError(
+                f"`bypass_token` in {file} requires `revalidate` to be set"
+            )
+        return None
+    raw = module.revalidate
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        raise ValueError(f"invalid `revalidate` in {file}: expected a positive number")
+    config: dict[str, object] = {"expiration": raw}
+    if has_bypass:
+        config["bypassToken"] = module.bypass_token
+    return config
+
+
+def _is_get_only_route(module: ModuleType) -> bool:
+    """Return True when a route module defines no HTTP handlers beyond GET/HEAD."""
+    return not any(
+        method not in ("GET", "HEAD") and callable(getattr(module, method, None))
+        for method in HTTP_METHODS
+    )
+
+
+def _check_cached_representations(
+    module: ModuleType,
+    route: Route,
+    *,
+    kind: str,
+) -> DeclaredRepresentation | None:
+    """Ensure a cached route declares at most one representation on GET/HEAD.
+
+    When both ``GET`` and ``HEAD`` are defined, they must agree on the same
+    representation. Returns the single ``DeclaredRepresentation`` for ``GET``,
+    or ``None`` when ``GET`` returns raw ``Response`` subclasses (opting out
+    of selection).
+    """
+    method_reps: dict[str, tuple[DeclaredRepresentation, ...]] = {}
+    for method in ("GET", "HEAD"):
+        handler = getattr(module, method, None)
+        if not callable(handler):
+            continue
+        reps = declared_representations(handler)
+        if len(reps) > 1:
+            names = ", ".join(rep.media_type for rep in reps)
+            raise ValueError(
+                f"{kind} in {route.file} allows only one representation, "
+                f"but {method} declares {len(reps)}: {names}"
+            )
+        method_reps[method] = reps
+
+    if "GET" in method_reps and "HEAD" in method_reps:
+        get_media = method_reps["GET"][0].media_type if method_reps["GET"] else None
+        head_media = method_reps["HEAD"][0].media_type if method_reps["HEAD"] else None
+        if get_media != head_media:
+            get_desc = get_media or "raw Response"
+            head_desc = head_media or "raw Response"
+            raise ValueError(
+                f"{kind} in {route.file} allows only one representation, "
+                f"but GET ({get_desc}) and HEAD ({head_desc}) declare different "
+                "representations"
+            )
+
+    get_reps = method_reps.get("GET", ())
+    return get_reps[0] if get_reps else None
+
+
+def _read_isolate(module: ModuleType, file: Path) -> bool:
+    """Read and validate module-level ``isolate`` from a route module."""
+    if not hasattr(module, "isolate"):
+        return False
+    raw = module.isolate
+    if not isinstance(raw, bool):
+        raise ValueError(f"invalid `isolate` in {file}: expected a bool")
+    return raw
+
+
+def _resolve_route_bundle(route: Route) -> tuple[Path, Bundle] | None:
+    """Return the nearest enclosing ``(bundle_dir, Bundle)`` for ``route``, or None."""
+    active: tuple[Path, Bundle] | None = None
+    app_dir = route.segments[0]
+    for segment in route.segments:
+        boundary_file = segment / BOUNDARY_FILE
+        if not boundary_file.is_file():
+            continue
+        boundary = load_segment_boundaries(
+            (load_module(boundary_file, app_dir=app_dir),)
+        )[0]
+        if boundary.bundle is None:
+            continue
+        if boundary.bundle is False:
+            active = None
+        elif boundary.bundle is True:
+            active = (segment, Bundle())
+        else:
+            active = (segment, boundary.bundle)
+    return active
+
+
+def _func_parent_stems(func_name: str) -> Iterator[str]:
+    """Yield stems of ``<func_name>.func`` parent directories ending in ``.func``."""
+    parts = func_name.split("/")
+    for i in range(1, len(parts)):
+        if parts[i - 1].endswith(".func"):
+            yield "/".join((*parts[: i - 1], parts[i - 1].removesuffix(".func")))
+
+
+def _bundle_function_name(
+    app_dir: Path,
+    bundle_dir: Path,
+    base_path: str,
+    reserved: set[str],
+) -> str:
+    """Compute a collision-free function path under ``_bundles`` for a boundary dir."""
+    rel_parts = bundle_dir.relative_to(app_dir).parts
+    base_parts = base_path.split("/")[1:]
+    candidate = "/".join([*base_parts, BUNDLE_FUNCTION_PREFIX, *rel_parts])
+    if any(stem in reserved for stem in _func_parent_stems(candidate)):
+        safe_rel = tuple(
+            f"{part}_" if idx < len(rel_parts) - 1 and part.endswith(".func") else part
+            for idx, part in enumerate(rel_parts)
+        )
+        candidate = "/".join([*base_parts, BUNDLE_FUNCTION_PREFIX, *safe_rel])
+    if candidate not in reserved:
+        return candidate
+    suffix = 2
+    while f"{candidate}-{suffix}" in reserved:
+        suffix += 1
+    return f"{candidate}-{suffix}"
+
+
+def _bundle_vc_config(python: str, bundle: Bundle) -> dict[str, object]:
+    config = _base_vc_config(python)
+    if bundle.max_duration is not None:
+        config["maxDuration"] = _clone_config(bundle.max_duration)
+    if bundle.memory is not None:
+        config["memory"] = _clone_config(bundle.memory)
+    if bundle.regions is not None:
+        config["regions"] = list(bundle.regions)
+    return config
+
+
+INIT_FILE = "__init__.py"
+
+
+def _package_init_files(file: Path, app_dir: Path | None) -> tuple[Path, ...]:
+    """Return existing ``__init__.py`` files from ``app_dir`` down to
+    ``file.parent``, root to leaf."""
+    if app_dir is None:
+        return ()
+    resolved_app = app_dir.resolve()
+    resolved_file = file.resolve()
+    try:
+        rel = resolved_file.relative_to(resolved_app)
+    except ValueError:
+        return ()
+    inits: list[Path] = []
+    current = resolved_app
+    if (current / INIT_FILE).is_file():
+        inits.append(current / INIT_FILE)
+    for part in rel.parent.parts:
+        current = current / part
+        if (current / INIT_FILE).is_file():
+            inits.append(current / INIT_FILE)
+    return tuple(inits)
+
+
+def _format_resolved_routes(routes: Sequence[Route]) -> str:
+    entries = [route_to_resolved(route) for route in routes]
+    lines = ["["]
+    for entry in entries:
+        lines.append("        {")
+        lines.append(f'            "url_path": {entry["url_path"]!r},')
+        lines.append(f'            "function": {entry["function"]!r},')
+        lines.append(f'            "file": {entry["file"]!r},')
+        if entry["boundaries"]:
+            lines.append('            "boundaries": [')
+            for boundary in entry["boundaries"]:
+                lines.append(f"                {boundary!r},")
+            lines.append("            ],")
+        else:
+            lines.append('            "boundaries": [],')
+        lines.append("        },")
+    lines.append("    ]")
+    return "\n".join(lines)
+
+
+def _plan_function(
+    route: Route,
+    python: str,
+    base_path: str,
+    *,
+    prerender_config: dict[str, object] | None = None,
+) -> FunctionSpec:
     module = route.load()
     config = _base_vc_config(python, module)
     return FunctionSpec(
         name=route.function,
         route=route,
+        routes=(route,),
         entrypoint=ENTRYPOINT_SOURCE.format(
-            function=route.function, base_path=base_path
+            routes=_format_resolved_routes((route,)),
+            base_path=base_path,
         ),
         vc_config=config,
-        trace_roots=(
-            route.file,
-            *route.segment_files(BOUNDARY_FILE),
+        trace_roots=tuple(
+            dict.fromkeys(
+                (
+                    route.file,
+                    *route.segment_files(BOUNDARY_FILE),
+                    *_package_init_files(route.file, route.segments[0]),
+                )
+            )
         ),
         include=_read_module_include(module, route.file),
         source_file=route.file,
+        prerender_config=prerender_config,
+    )
+
+
+def _plan_bundle_function(
+    name: str,
+    bundle_dir: Path,
+    bundle: Bundle,
+    member_routes: Sequence[Route],
+    member_includes: Sequence[str],
+    python: str,
+    base_path: str,
+) -> FunctionSpec:
+    routes_tuple = tuple(member_routes)
+    trace_roots = tuple(
+        dict.fromkeys(
+            path
+            for route in routes_tuple
+            for path in (
+                route.file,
+                *route.segment_files(BOUNDARY_FILE),
+                *_package_init_files(route.file, route.segments[0]),
+            )
+        )
+    )
+    return FunctionSpec(
+        name=name,
+        route=None,
+        routes=routes_tuple,
+        entrypoint=BUNDLE_ENTRYPOINT_SOURCE.format(
+            routes=_format_resolved_routes(routes_tuple),
+            base_path=base_path,
+        ),
+        vc_config=_bundle_vc_config(python, bundle),
+        trace_roots=trace_roots,
+        include=tuple(dict.fromkeys(member_includes)),
+        source_file=bundle_dir / BOUNDARY_FILE,
     )
 
 
@@ -285,12 +572,24 @@ def _plan_queue_function(loaded: LoadedQueue, python: str) -> FunctionSpec:
     user_include = _read_module_include(loaded.module, loaded.spec.file)
     vercel_queue = normalize_dist_name("vercel-queue")
     include = tuple(dict.fromkeys((*user_include, vercel_queue)))
+    assert loaded.spec.app_dir is not None
+    rel_file = loaded.spec.file.relative_to(loaded.spec.app_dir).as_posix()
     return FunctionSpec(
         name=loaded.spec.function,
         route=None,
-        entrypoint=QUEUE_ENTRYPOINT_SOURCE.format(function=loaded.spec.function),
+        entrypoint=QUEUE_ENTRYPOINT_SOURCE.format(
+            function=loaded.spec.function,
+            file=rel_file,
+        ),
         vc_config=config,
-        trace_roots=(loaded.spec.file,),
+        trace_roots=tuple(
+            dict.fromkeys(
+                (
+                    loaded.spec.file,
+                    *_package_init_files(loaded.spec.file, loaded.spec.app_dir),
+                )
+            )
+        ),
         include=include,
         required_distributions=(vercel_queue,),
         source_file=loaded.spec.file,
@@ -300,12 +599,25 @@ def _plan_queue_function(loaded: LoadedQueue, python: str) -> FunctionSpec:
 def _plan_schedule_function(loaded: LoadedSchedule, python: str) -> FunctionSpec:
     config = _base_vc_config(python, loaded.module)
     config["experimentalTriggers"] = [loaded.trigger.to_vc_trigger()]
+    assert loaded.spec.app_dir is not None
+    rel_file = loaded.spec.file.relative_to(loaded.spec.app_dir).as_posix()
     return FunctionSpec(
         name=loaded.spec.function,
         route=None,
-        entrypoint=SCHEDULE_ENTRYPOINT_SOURCE.format(function=loaded.spec.function),
+        entrypoint=SCHEDULE_ENTRYPOINT_SOURCE.format(
+            function=loaded.spec.function,
+            file=rel_file,
+            name=loaded.spec.name,
+        ),
         vc_config=config,
-        trace_roots=(loaded.spec.file,),
+        trace_roots=tuple(
+            dict.fromkeys(
+                (
+                    loaded.spec.file,
+                    *_package_init_files(loaded.spec.file, loaded.spec.app_dir),
+                )
+            )
+        ),
         include=_read_module_include(loaded.module, loaded.spec.file),
         source_file=loaded.spec.file,
     )
@@ -377,30 +689,270 @@ def _static_prefix(base_path: str) -> str:
     return f"{base_path.lstrip('/')}/" if base_path else ""
 
 
+def _invoke_asgi_get(
+    app: Chano, path: str, *, accept: str | None = None
+) -> tuple[int, dict[str, str], bytes]:
+    """Invoke an ASGI app with a synthetic ``GET`` request at build time."""
+
+    async def _call() -> tuple[int, dict[str, str], bytes]:
+        request_headers: list[tuple[bytes, bytes]] = []
+        if accept is not None:
+            request_headers.append((b"accept", accept.encode("latin-1")))
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": path,
+            "raw_path": path.encode("utf-8"),
+            "query_string": b"",
+            "root_path": "",
+            "headers": request_headers,
+            "server": ("localhost", 80),
+        }
+        status = 500
+        headers: dict[str, str] = {}
+        body_parts: list[bytes] = []
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: MutableMapping[str, Any]) -> None:
+            nonlocal status
+            msg_type = message.get("type")
+            if msg_type == "http.response.start":
+                raw_status = message.get("status", 500)
+                if isinstance(raw_status, int):
+                    status = raw_status
+                raw_headers = message.get("headers", ())
+                if isinstance(raw_headers, Sequence):
+                    for pair in raw_headers:
+                        if isinstance(pair, (tuple, list)) and len(pair) == 2:
+                            k, v = pair
+                            if isinstance(k, bytes) and isinstance(v, bytes):
+                                headers[k.decode("latin-1").lower()] = v.decode(
+                                    "latin-1"
+                                )
+            elif msg_type == "http.response.body":
+                chunk = message.get("body", b"")
+                if isinstance(chunk, (bytes, bytearray)) and chunk:
+                    body_parts.append(bytes(chunk))
+
+        await app(scope, receive, send)
+        return status, headers, b"".join(body_parts)
+
+    def _run() -> tuple[int, dict[str, str], bytes]:
+        return asyncio.run(_call())
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return _run()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(_run).result()
+
+
+_PRERENDER_EXTENSIONS: dict[str, str] = {
+    "text/html": ".html",
+    "application/json": ".json",
+    "text/markdown": ".md",
+    "text/plain": ".txt",
+    "text/csv": ".csv",
+    "application/xml": ".xml",
+    "text/xml": ".xml",
+}
+
+
+def _prerender_extension(content_type: str) -> str:
+    media_type = content_type.split(";", 1)[0].strip().lower()
+    return _PRERENDER_EXTENSIONS.get(media_type, "")
+
+
+def _prerender_static_path(url_path: str, base_path: str, ext: str) -> str:
+    if url_path == "/":
+        rel = "index"
+    elif base_path and url_path == base_path:
+        rel = f"{_static_prefix(base_path)}index"
+    else:
+        rel = url_path.lstrip("/")
+    if ext and rel.lower().endswith(ext):
+        return rel
+    return f"{rel}{ext}"
+
+
+def _prerender_route(
+    app: Chano,
+    route: Route,
+    base_path: str,
+    *,
+    has_function: bool = False,
+    media_type: str | None = None,
+) -> tuple[StaticFile, dict[str, object] | None]:
+    status, headers, body = _invoke_asgi_get(app, route.url_path, accept=media_type)
+    if status != 200:
+        raise RuntimeError(
+            f"prerender of {route.url_path} ({route.file}) returned status {status}"
+        )
+    ext = _prerender_extension(headers.get("content-type", ""))
+    static_path = _prerender_static_path(route.url_path, base_path, ext)
+    static_file = StaticFile(static_path, body.decode("utf-8"))
+    needs_rewrite = f"/{static_path}" != route.url_path and (
+        has_function or not (route.url_path == "/" and static_path == "index.html")
+    )
+    if needs_rewrite:
+        rewrite: dict[str, object] | None = {
+            "src": f"^{re.escape(route.url_path)}$",
+            "dest": f"/{static_path}",
+            "methods": ["GET", "HEAD"],
+        }
+    else:
+        rewrite = None
+    return static_file, rewrite
+
+
+def _iter_public_files(public_dir: Path) -> Iterator[tuple[str, Path]]:
+    """Yield ``(rel_posix, path)`` for non-directory entries under ``public_dir``,
+    following symlinks while guarding against directory cycles."""
+    ancestors: set[tuple[int, int]] = set()
+
+    def walk(directory: Path) -> Iterator[tuple[str, Path]]:
+        try:
+            st = os.stat(directory)
+        except OSError:
+            return
+        dir_key = (st.st_dev, st.st_ino)
+        if dir_key in ancestors:
+            return
+        ancestors.add(dir_key)
+        try:
+            try:
+                with os.scandir(directory) as it:
+                    entries = sorted(it, key=lambda e: e.name)
+            except OSError:
+                return
+            for entry in entries:
+                entry_path = directory / entry.name
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=True)
+                except OSError:
+                    continue
+                if is_dir:
+                    yield from walk(entry_path)
+                else:
+                    yield entry_path.relative_to(public_dir).as_posix(), entry_path
+        finally:
+            ancestors.remove(dir_key)
+
+    yield from walk(public_dir)
+
+
+def _build_asset_manifest(public_dir: Path | None) -> tuple[tuple[str, str], ...]:
+    """Compute sorted ``(rel_posix, hash)`` pairs for all files under ``public_dir``."""
+    if public_dir is None or not public_dir.is_dir():
+        return ()
+    entries: list[tuple[str, str]] = []
+    for rel, entry_path in _iter_public_files(public_dir):
+        try:
+            if not entry_path.is_file():
+                continue
+            digest = _hash_bytes(entry_path.read_bytes())
+        except OSError:
+            continue
+        entries.append((rel, digest))
+    entries.sort(key=lambda item: item[0])
+    return tuple(entries)
+
+
+def _check_output_collisions(
+    functions: Sequence[FunctionSpec],
+    prerendered: Sequence[tuple[StaticFile, Route, bool]],
+    base_path: str,
+    public_dir: Path | None = None,
+) -> None:
+    """Fail if two build outputs claim the same public output path."""
+    claimed: dict[str, str] = {}
+
+    def claim(path: str, source: str) -> None:
+        previous = claimed.get(path)
+        if previous is not None:
+            raise ValueError(
+                f"build output path {path!r} is claimed by both {previous} and {source}"
+            )
+        claimed[path] = source
+
+    prefix = _static_prefix(base_path)
+    claim(f"/{prefix}openapi.json", "generated OpenAPI schema")
+    claim(f"/{prefix}docs.html", "generated API docs")
+
+    if public_dir is not None and public_dir.is_dir():
+        for rel, entry_path in _iter_public_files(public_dir):
+            claim(f"/{prefix}{rel}", str(entry_path))
+
+    for spec in functions:
+        source = (
+            str(spec.source_file)
+            if spec.source_file is not None
+            else f"function {spec.name!r}"
+        )
+        claim(f"/{spec.name}", source)
+        if spec.route is None and spec.routes:
+            for member in spec.routes:
+                claim(f"/{member.function}", str(member.file))
+
+    for static_file, route, has_function in prerendered:
+        static_url_path = f"/{static_file.path}"
+        source = f"{route.file} (prerendered)"
+        claim(static_url_path, source)
+        if not has_function and route.url_path != static_url_path:
+            claim(route.url_path, source)
+
+
 def _plan_static(
-    project_dir: Path, app_dir: Path, base_path: str
+    app: Chano,
+    base_path: str,
+    prerender_files: Sequence[StaticFile] = (),
 ) -> tuple[StaticFile, ...]:
-    """Render the API docs once, at build time, as static files."""
-    app = create_app(app_dir, title=project_dir.name, base_path=base_path)
+    """Render the API docs and any prerendered routes at build time."""
     prefix = _static_prefix(base_path)
     openapi_url = f"{base_path}/openapi.json"
     return (
         StaticFile(f"{prefix}openapi.json", _dump_json(app.openapi())),
         StaticFile(f"{prefix}docs.html", swagger_html(app.title, openapi_url)),
+        *prerender_files,
     )
 
 
-def _plan_routes(routes: list[Route], base_path: str) -> tuple[dict[str, str], ...]:
-    # Static files and static-path functions are matched by the filesystem
-    # check; only dynamic routes need a rewrite to their function.
+def _plan_routes(
+    routes: list[Route],
+    base_path: str,
+    *,
+    prerender_rewrites: Sequence[dict[str, object]] = (),
+    bundled_functions: Mapping[Route, str] | None = None,
+) -> tuple[dict[str, object], ...]:
+    # Prerender rewrites run before the filesystem check with GET/HEAD
+    # method restrictions so a retained function (e.g. for POST on the same
+    # path) does not shadow the prerendered static file. Static files and
+    # static-path functions are then matched by the filesystem check; /docs,
+    # dynamic routes, and every bundled member route need a post-filesystem
+    # rewrite, ordered by the existing route rank rules.
     docs = re.escape(f"{base_path}/docs")
-    rewrites = [{"src": f"^{docs}$", "dest": f"{base_path}/docs.html"}]
-    rewrites += [
-        {"src": route.pattern, "dest": f"/{route.function}"}
-        for route in routes
-        if route.pattern
+    rewrites: list[dict[str, object]] = [
+        {"src": f"^{docs}$", "dest": f"{base_path}/docs.html"}
     ]
-    return ({"handle": "filesystem"}, *rewrites)
+    bundled = bundled_functions or {}
+    for route in routes:
+        bundle_fn = bundled.get(route)
+        if bundle_fn is not None:
+            src = (
+                route.pattern
+                if route.pattern is not None
+                else f"^{re.escape(route.url_path)}$"
+            )
+            rewrites.append({"src": src, "dest": f"/{bundle_fn}"})
+        elif route.pattern:
+            rewrites.append({"src": route.pattern, "dest": f"/{route.function}"})
+    return (*prerender_rewrites, {"handle": "filesystem"}, *rewrites)
 
 
 def _validate_output_dir(
@@ -481,41 +1033,191 @@ def plan_build(
         package = None
     base_path = config.base_path
     app_dir = project_dir / "app"
-    public: Path | None = project_dir / "public"
-    if not public.is_dir():
-        public = None
     output_dir = (
         Path(output).resolve() if output is not None else project_dir / OUTPUT_DIR
     )
-    _validate_output_dir(output_dir, project_dir, app_dir, public)
-    routes = discover_routes(app_dir, base_path)
-    queues = load_all_queues(app_dir)
-    schedules = load_all_schedules(app_dir)
+    _validate_output_dir(output_dir, project_dir, app_dir, None)
+    _run_asset_builds(config, project_dir)
+    public: Path | None = project_dir / "public"
+    if not public.is_dir():
+        public = None
+    asset_manifest = _build_asset_manifest(public)
+    with _asset_manifest_scope(dict(asset_manifest)):
+        discovery_cache = AppDiscoveryCache(app_dir.resolve())
+        routes = discover_routes(app_dir, base_path, _cache=discovery_cache)
 
-    route_functions = tuple(
-        _plan_function(route, python, base_path) for route in routes
-    )
-    queue_functions = tuple(_plan_queue_function(q, python) for q in queues)
-    schedule_functions = tuple(_plan_schedule_function(s, python) for s in schedules)
-    schedule_entries = tuple(
-        sorted(
-            ((s.schedule_name, s.to_config_schedule()) for s in schedules),
-            key=lambda item: item[0],
+        planned_slots: list[FunctionSpec | Path] = []
+        bundle_groups: dict[Path, tuple[Bundle, list[Route], list[str]]] = {}
+        bundled_functions: dict[Route, str] = {}
+        prerender_routes: list[tuple[Route, bool, str | None]] = []
+        for route in routes:
+            module = route.load()
+            is_prerender = _read_prerender(module, route)
+            prerender_config = _read_prerender_config(module, route.file)
+            is_isolate = _read_isolate(module, route.file)
+            if is_prerender and prerender_config is not None:
+                raise ValueError(
+                    f"cannot set both `prerender` and `revalidate` in {route.file}"
+                )
+            if is_prerender:
+                rep = _check_cached_representations(
+                    module, route, kind="prerender = True"
+                )
+                has_function = not _is_get_only_route(module)
+                prerender_routes.append(
+                    (route, has_function, rep.media_type if rep is not None else None)
+                )
+                if not has_function:
+                    continue
+            elif prerender_config is not None:
+                _check_cached_representations(module, route, kind="revalidate")
+
+            resolved_bundle = (
+                None
+                if (is_isolate or prerender_config is not None)
+                else _resolve_route_bundle(route)
+            )
+            if resolved_bundle is not None:
+                route_configs = [name for name in ROUTE_CONFIG if hasattr(module, name)]
+                if route_configs:
+                    settings = ", ".join(f"`{name}`" for name in route_configs)
+                    raise ValueError(
+                        f"bundled route {route.file} cannot set {settings} at "
+                        "module level; move the setting to `Bundle(...)` on the "
+                        "enclosing boundary or set `isolate = True` on the route"
+                    )
+                bundle_dir, bundle_cfg = resolved_bundle
+                if bundle_dir not in bundle_groups:
+                    bundle_groups[bundle_dir] = (bundle_cfg, [], [])
+                    planned_slots.append(bundle_dir)
+                _, members, includes = bundle_groups[bundle_dir]
+                members.append(route)
+                includes.extend(_read_module_include(module, route.file))
+            else:
+                planned_slots.append(
+                    _plan_function(
+                        route,
+                        python,
+                        base_path,
+                        prerender_config=prerender_config,
+                    )
+                )
+
+        queues = load_all_queues(app_dir, _cache=discovery_cache)
+        schedules = load_all_schedules(app_dir, _cache=discovery_cache)
+        queue_functions = tuple(_plan_queue_function(q, python) for q in queues)
+        schedule_functions = tuple(
+            _plan_schedule_function(s, python) for s in schedules
         )
-    )
-    workflow_functions = _plan_workflow_functions(config.workflows, project_dir, python)
+        schedule_entries = tuple(
+            sorted(
+                ((s.schedule_name, s.to_config_schedule()) for s in schedules),
+                key=lambda item: item[0],
+            )
+        )
+        workflow_functions = _plan_workflow_functions(
+            config.workflows, project_dir, python
+        )
 
-    all_functions = (
-        *route_functions,
-        *queue_functions,
-        *schedule_functions,
-        *workflow_functions,
+        app = _assemble_app(
+            app_dir,
+            config=config,
+            routes=routes,
+            queues=queues,
+            schedules=schedules,
+            title=project_dir.name,
+            base_path=base_path,
+        )
+        prerender_static_files: list[StaticFile] = []
+        prerendered_pairs: list[tuple[StaticFile, Route, bool]] = []
+        prerender_rewrites: list[dict[str, object]] = []
+        prerender_static_by_route: dict[Route, str] = {}
+        for route, has_function, media_type in prerender_routes:
+            static_file, rewrite = _prerender_route(
+                app,
+                route,
+                base_path,
+                has_function=has_function,
+                media_type=media_type,
+            )
+            prerender_static_files.append(static_file)
+            prerendered_pairs.append((static_file, route, has_function))
+            if not has_function:
+                prerender_static_by_route[route] = f"static/{static_file.path}"
+            if rewrite is not None:
+                prerender_rewrites.append(rewrite)
+
+        prefix = _static_prefix(base_path)
+        reserved_paths: set[str] = {
+            f"{prefix}openapi.json",
+            f"{prefix}docs.html",
+            *(route.function for route in routes),
+            *(spec.name for spec in queue_functions),
+            *(spec.name for spec in schedule_functions),
+            *(spec.name for spec in workflow_functions),
+            *(static_file.path for static_file, _, _ in prerendered_pairs),
+        }
+        effective_public = public or (project_dir / "public")
+        if effective_public.is_dir():
+            for rel, _ in _iter_public_files(effective_public):
+                reserved_paths.add(f"{prefix}{rel}")
+        for name in tuple(reserved_paths):
+            reserved_paths.update(_func_parent_stems(name))
+
+        route_functions_list: list[FunctionSpec] = []
+        for slot in planned_slots:
+            if isinstance(slot, Path):
+                bundle_cfg, members, includes = bundle_groups[slot]
+                bundle_name = _bundle_function_name(
+                    app_dir, slot, base_path, reserved_paths
+                )
+                reserved_paths.add(bundle_name)
+                reserved_paths.update(_func_parent_stems(bundle_name))
+                for member in members:
+                    bundled_functions[member] = bundle_name
+                route_functions_list.append(
+                    _plan_bundle_function(
+                        bundle_name,
+                        slot,
+                        bundle_cfg,
+                        members,
+                        includes,
+                        python,
+                        base_path,
+                    )
+                )
+            else:
+                route_functions_list.append(slot)
+        route_functions = tuple(route_functions_list)
+
+        all_functions = (
+            *route_functions,
+            *queue_functions,
+            *schedule_functions,
+            *workflow_functions,
+        )
+        seen_functions: set[str] = set()
+        for spec in all_functions:
+            if spec.name in seen_functions:
+                raise ValueError(f"duplicate function path {spec.name!r} in build plan")
+            seen_functions.add(spec.name)
+
+    _check_output_collisions(
+        all_functions,
+        prerendered_pairs,
+        base_path,
+        public or (project_dir / "public"),
     )
-    seen_functions: set[str] = set()
-    for spec in all_functions:
-        if spec.name in seen_functions:
-            raise ValueError(f"duplicate function path {spec.name!r} in build plan")
-        seen_functions.add(spec.name)
+
+    route_map = tuple(
+        (
+            route.url_path,
+            prerender_static_by_route.get(
+                route, bundled_functions.get(route, route.function)
+            ),
+        )
+        for route in routes
+    )
 
     # Plan.
     return BuildPlan(
@@ -529,9 +1231,16 @@ def plan_build(
         python=python,
         platform=platform,
         functions=all_functions,
-        static_files=_plan_static(project_dir, app_dir, base_path),
-        routes=_plan_routes(routes, base_path),
+        static_files=_plan_static(app, base_path, prerender_static_files),
+        routes=_plan_routes(
+            routes,
+            base_path,
+            prerender_rewrites=prerender_rewrites,
+            bundled_functions=bundled_functions,
+        ),
         schedules=schedule_entries,
+        asset_manifest=asset_manifest,
+        route_map=route_map,
     )
 
 
@@ -584,7 +1293,16 @@ def _write_function(spec: FunctionSpec, shared: Path, functions_dir: Path) -> Pa
     shutil.copytree(shared, func_dir, copy_function=os.link)
     (func_dir / ENTRYPOINT).write_text(spec.entrypoint)
     (func_dir / ".vc-config.json").write_text(_dump_json(spec.vc_config, indent=2))
+    if spec.prerender_config is not None:
+        prerender_path = functions_dir / f"{spec.name}.prerender-config.json"
+        prerender_path.write_text(_dump_json(spec.prerender_config, indent=2))
     return func_dir
+
+
+def _run_asset_builds(config: ChanoConfig, project_dir: Path) -> None:
+    """Run ``[[tool.chano.assets]]`` build hooks before prerendering and static copy."""
+    for asset in config.assets:
+        subprocess.run(asset.build, shell=True, cwd=project_dir, check=True)
 
 
 def _write_static(plan: BuildPlan, static_dir: Path) -> None:
@@ -646,6 +1364,9 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
             ignore_dangling_symlinks=True,
         )
         (shared / f"{HANDLER_MODULE}.py").write_text(TRAMPOLINE_SOURCE)
+        (shared / ASSET_MANIFEST_FILE).write_text(
+            _dump_json(dict(plan.asset_manifest), indent=2)
+        )
         store_dir = Path(tmp) / "store"
         _install_dependencies(
             plan.workspace_root,
@@ -700,7 +1421,7 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
                 )
             )
 
-    _report_functions(reports, store, explanation=explanation)
+    _report_functions(reports, store, route_map=plan.route_map, explanation=explanation)
     _check_function_imports(plan.platform, plan.python, plan.workspace_root, func_dirs)
 
     _write_static(plan, output / "static")

@@ -83,6 +83,18 @@ uv run chano build [--python 3.13] [--platform x86_64-manylinux_2_28] [--output 
 
 `chano build` exports locked dependencies with `uv export --locked --no-dev` (supporting `uv` workspaces automatically), hard-links shared payloads and tree-shaken `_vendor/` trees into each `.func` directory, pre-renders static `openapi.json` and `docs.html`, and reports uncompressed function sizes against Vercel's limits.
 
+### `chano routes`
+
+Prints one tab-separated line per discovered HTTP route (`<url>\t<function>\t<file>`) in match order, applying any `base_path` configured in `[tool.chano]`. The `<function>` column is the discovery-time `Route.function` name (before build-time bundling or static prerendering):
+
+```sh
+uv run chano routes [--app app]
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--app`, `--app-dir` | `"app"` | Path to the `app/` directory |
+
 ### `chano queue`
 
 Inspect or deliver messages to local `app/**/queue.py` consumers:
@@ -123,8 +135,9 @@ During `chano dev`, Chano also exposes a hidden `POST {base_path}/_chano/schedul
 For testing (for example with `httpx.AsyncClient(transport=httpx.ASGITransport(app=app))`) or custom ASGI hosting:
 
 - `create_app(app_dir="app", *, public_dir=None, base_path=None) -> Chano`: discovers all routes, enables `/docs` and `/openapi.json`, serves optional `public_dir`, and wires local queue/schedule triggers (`app.dispatch_queue`, `app.run_schedule`) and optional workflow mounts.
-- `create_route_app(app_dir, function, *, base_path=None, after_backend="local") -> Chano`: mounts only a single route function with docs disabled (used by built Vercel entrypoints with `after_backend="wait_until"`).
-- `create_queue_app(app_dir, function, *, after_backend="local")` and `create_schedule_app(app_dir, function, *, after_backend="local")`: single-function ASGI apps for deployed queue consumers and private schedules.
+- `create_resolved_app(app_dir, routes, *, base_path=None, after_backend="local") -> Chano`: mounts build-resolved route entries with docs disabled and without filesystem discovery (used by built Vercel route and bundle entrypoints with `after_backend="wait_until"`).
+- `create_route_app(app_dir, function, *, base_path=None, after_backend="local") -> Chano` and `create_bundle_app(app_dir, functions, *, base_path=None, after_backend="local") -> Chano`: discovery-based wrappers over `create_resolved_app` for testing single-route and bundled functions with docs disabled.
+- `create_queue_app(app_dir, function, *, file=None, after_backend="local")` and `create_schedule_app(app_dir, function, *, file=None, name=None, after_backend="local")`: single-function ASGI apps for deployed queue consumers and private schedules (built Vercel entrypoints pass the resolved `file`, plus `name` for schedules, with `after_backend="wait_until"` to skip filesystem discovery).
 - `create_workflow_app(entrypoints)`: ASGI app for deployed workflow flow and step functions.
 - `invoke_queue(app_dir, topic, payload, *, consumer=None, headers=None)` and `invoke_schedule(app_dir, target, *, headers=None)`: async helpers to invoke local queues and schedules in tests.
 - `load_config(pyproject) -> ChanoConfig`: reads and validates `[tool.chano]` and `[[tool.vercel.workflows]]` from a `pyproject.toml` path.

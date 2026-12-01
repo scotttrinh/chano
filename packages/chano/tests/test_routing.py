@@ -67,7 +67,12 @@ def test_validation_errors(client):
         {"loc": ["body", "price"], "msg": "Expected `float` > 0.0"}
     ]
 
-    response = client("PUT", "/api/items/7", content=b"{nope", headers=AUTH)
+    response = client(
+        "PUT",
+        "/api/items/7",
+        content=b"{nope",
+        headers={**AUTH, "content-type": "application/json"},
+    )
     assert response.status_code == 422
     assert "malformed" in response.json()["detail"][0]["msg"]
 
@@ -320,9 +325,7 @@ def test_dev_routing_priority(tmp_path, isolated_project_imports):
         project,
         {
             "pyproject.toml": '[tool.chano]\nbase_path = "/api"\n',
-            "app/[...item]/route.py": (
-                "def GET(item: str):\n    return {'item': item}\n"
-            ),
+            "app/item__/route.py": ("def GET(item: str):\n    return {'item': item}\n"),
             "app/docs/route.py": "def POST():\n    return {'route': 'docs'}\n",
             "app/users/route.py": "def GET():\n    return {'route': 'users'}\n",
             "public/hello.txt": "static\n",
@@ -368,7 +371,7 @@ def test_dev_docs_precedence(tmp_path, isolated_project_imports):
         project,
         {
             "pyproject.toml": '[tool.chano]\nbase_path = "/api"\n',
-            "app/[...item]/route.py": (
+            "app/item__/route.py": (
                 "def GET(item: str):\n    return {'get': item}\n\n"
                 "def POST(item: str):\n    return {'post': item}\n"
             ),
@@ -425,11 +428,10 @@ def test_route_load_cache(tmp_path, isolated_project_imports):
     assert plain["/"].function != prefixed["/v1"].function
     assert plain["/"].load() is prefixed["/v1"].load()
 
-    before = set(sys.modules)
     for _ in range(2):  # retried, not served from a partial cache entry
         with pytest.raises(RuntimeError, match="boom"):
             prefixed["/v1/bad"].load()
-        assert set(sys.modules) == before
+        assert "app.bad.route" not in sys.modules
 
 
 # @lat: [[tests#Route segments]]
@@ -441,9 +443,9 @@ def test_route_segments(tmp_path, isolated_project_imports):
             for name in [
                 "app/route.py",
                 "app/a/b/route.py",
-                "app/(admin)/users/route.py",
-                "app/items/[id]/route.py",
-                "app/files/[...path]/route.py",
+                "app/_admin/users/route.py",
+                "app/items/id_/route.py",
+                "app/files/path__/route.py",
             ]
         },
     )
@@ -456,12 +458,12 @@ def test_route_segments(tmp_path, isolated_project_imports):
         assert segments == {
             "route.py": (app,),
             "a/b/route.py": (app, app / "a", app / "a" / "b"),
-            "(admin)/users/route.py": (app, app / "(admin)", app / "(admin)" / "users"),
-            "items/[id]/route.py": (app, app / "items", app / "items" / "[id]"),
-            "files/[...path]/route.py": (
+            "_admin/users/route.py": (app, app / "_admin", app / "_admin" / "users"),
+            "items/id_/route.py": (app, app / "items", app / "items" / "id_"),
+            "files/path__/route.py": (
                 app,
                 app / "files",
-                app / "files" / "[...path]",
+                app / "files" / "path__",
             ),
         }
 
@@ -484,7 +486,7 @@ def test_route_load_segments(tmp_path, isolated_project_imports):
             "app/segment.py": logging_segment(log, "root"),
             "app/admin/segment.py": logging_segment(log, "admin"),
             "app/admin/users/route.py": "def GET():\n    return {}\n",
-            "app/admin/(group)/settings/route.py": "def GET():\n    return {}\n",
+            "app/admin/_group/settings/route.py": "def GET():\n    return {}\n",
             "app/public/segment.py": logging_segment(log, "public"),
             "app/public/route.py": "def GET():\n    return {}\n",
         },
@@ -519,21 +521,24 @@ def test_segment_module_loading(tmp_path, isolated_project_imports):
             "app/two/route.py": "def GET():\n    return {}\n",
         },
     )
-    routes = discover_routes(tmp_path / "app")
+    app_dir = tmp_path / "app"
+    routes = discover_routes(app_dir)
     assert len(routes) == 2
     # Sibling routes share their root segment, so its file loads once.
-    modules = {load_module(r.segments[0] / "segment.py") for r in routes}
+    modules = {
+        load_module(r.segments[0] / "segment.py", app_dir=app_dir) for r in routes
+    }
     assert len(modules) == 1
-    assert load_module(tmp_path / "app" / "segment.py") in modules
+    assert load_module(app_dir / "segment.py", app_dir=app_dir) in modules
     assert (tmp_path / "runs.log").read_text().split() == ["root"]
 
     # A route file and its module share the cache.
-    assert load_module(routes[0].file) is routes[0].load()
+    assert load_module(routes[0].file, app_dir=app_dir) is routes[0].load()
 
     before = set(sys.modules)
     for _ in range(2):  # retried, not served from a partial cache entry
         with pytest.raises(RuntimeError, match="boom"):
-            load_module(routes[0].segments[0] / "bad.py")
+            load_module(routes[0].segments[0] / "bad.py", app_dir=app_dir)
         assert set(sys.modules) == before
 
 
@@ -680,3 +685,1014 @@ def test_embedded_body_empty_reports_missing_fields():
         {"loc": ["body", "name"], "msg": "Field required"},
         {"loc": ["body", "count"], "msg": "Field required"},
     ]
+
+
+# @lat: [[tests#Load-time view type check#Rejects mismatched view parameter type]]
+def test_load_time_view_check_rejects_mismatched_view(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/items/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_other(other: Other) -> str:\n"
+                "    return str(other.code)\n\n"
+                "@represent_html(render_other)\n"
+                "async def GET() -> OK[Item]:\n"
+                "    return OK(Item(name='x'))\n"
+            ),
+        },
+    )
+    route_file = tmp_path / "app" / "items" / "route.py"
+    with pytest.raises(TypeError) as exc_info:
+        create_app(tmp_path / "app")
+    message = str(exc_info.value)
+    assert str(route_file) in message
+    assert "render_other" in message
+    assert "Other" in message
+    assert "Item" in message
+
+    with pytest.raises(TypeError) as route_exc_info:
+        create_route_app(tmp_path / "app", "items")
+    assert str(route_file) in str(route_exc_info.value)
+
+
+# @lat: [[tests#Load-time view type check#Checks union and generic payloads]]
+def test_load_time_view_check_union_annotated_and_generics(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/union_bad/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK, Created\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_item(item: Item) -> str:\n"
+                "    return item.name\n\n"
+                "@represent_html(render_item)\n"
+                "async def GET() -> OK[Item] | Created[Other]:\n"
+                "    return OK(Item(name='x'))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as exc_info:
+        create_app(tmp_path / "app")
+    msg = str(exc_info.value)
+    assert "union_bad/route.py" in msg
+    assert "render_item" in msg
+    assert "Item" in msg
+    assert "Other" in msg
+
+    annotated_dir = tmp_path / "annotated_case"
+    write_project(
+        annotated_dir,
+        {
+            "app/ann/route.py": (
+                "from typing import Annotated\n"
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_other(other: Annotated[Other, 'tag']) -> str:\n"
+                "    return str(other.code)\n\n"
+                "@represent_html(render_other)\n"
+                "async def GET() -> Annotated[OK[Annotated[Item, 'meta']], 'outer']:\n"
+                "    return OK(Item(name='x'))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as ann_exc:
+        create_app(annotated_dir / "app")
+    assert "render_other" in str(ann_exc.value)
+    assert "Other" in str(ann_exc.value)
+    assert "Item" in str(ann_exc.value)
+
+    generic_dir = tmp_path / "generic_case"
+    write_project(
+        generic_dir,
+        {
+            "app/gen/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_items(items: list[Item]) -> str:\n"
+                "    return str(len(items))\n\n"
+                "@represent_html(render_items)\n"
+                "async def GET() -> OK[list[Other]]:\n"
+                "    return OK([Other(code=1)])\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as gen_exc:
+        create_app(generic_dir / "app")
+    assert "render_items" in str(gen_exc.value)
+    assert "list[Item]" in str(gen_exc.value)
+    assert "list[Other]" in str(gen_exc.value)
+
+
+# @lat: [[tests#Load-time view type check#Allows compatible and Any types]]
+def test_load_time_view_check_allows_compatible_any_and_unannotated(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/ok/route.py": (
+                "from collections.abc import Sequence\n"
+                "from typing import Any\n"
+                "import msgspec\n"
+                "from chano import represent_html, represent_json\n"
+                "from chano.status import (\n"
+                "    OK, Created, NoContent, NotFound, SeeOther\n"
+                ")\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "class SubItem(Item):\n"
+                "    extra: int = 1\n\n"
+                "class Other(msgspec.Struct):\n"
+                "    code: int\n\n"
+                "def render_item(item: Item) -> str:\n"
+                "    return item.name\n\n"
+                "def render_union(value: Item | Other) -> str:\n"
+                "    return str(value)\n\n"
+                "def render_seq(items: Sequence[Item]) -> str:\n"
+                "    return str(len(items))\n\n"
+                "def render_any(value: Any) -> str:\n"
+                "    return str(value)\n\n"
+                "def render_unannotated(value) -> str:\n"
+                "    return str(value)\n\n"
+                "@represent_html(render_item)\n"
+                "@represent_json\n"
+                "async def GET() -> OK[SubItem] | NoContent | SeeOther | NotFound:\n"
+                "    return OK(SubItem(name='a'))\n\n"
+                "@represent_html(render_union)\n"
+                "async def POST() -> OK[Item] | Created[Other] | NotFound:\n"
+                "    return OK(Item(name='a'))\n\n"
+                "@represent_html(render_seq)\n"
+                "async def PUT() -> OK[list[SubItem]]:\n"
+                "    return OK([SubItem(name='a')])\n\n"
+                "@represent_html(render_item)\n"
+                "async def PATCH() -> OK[Any]:\n"
+                "    return OK(Item(name='a'))\n\n"
+                "@represent_html(render_any)\n"
+                "async def DELETE() -> OK[Item]:\n"
+                "    return OK(Item(name='a'))\n"
+            ),
+            "app/unannotated/route.py": (
+                "import msgspec\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "class Item(msgspec.Struct):\n"
+                "    name: str\n\n"
+                "def render_item(item: Item) -> str:\n"
+                "    return item.name\n\n"
+                "def render_unannotated(value):\n"
+                "    return str(value)\n\n"
+                "@represent_html(render_item)\n"
+                "async def GET():\n"
+                "    return OK(Item(name='a'))\n\n"
+                "@represent_html(render_unannotated)\n"
+                "async def POST() -> OK[Item]:\n"
+                "    return OK(Item(name='a'))\n"
+            ),
+        },
+    )
+    app = create_app(tmp_path / "app")
+    assert len(app.routes) == 2
+
+
+# @lat: [[tests#Load-time view type check#Handles recursive type aliases]]
+def test_load_time_view_check_recursive_type_alias(tmp_path, isolated_project_imports):
+    ok_dir = tmp_path / "ok_case"
+    write_project(
+        ok_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node = list[Node] | int\n\n"
+                "def render_node(node: Node) -> str:\n"
+                "    return str(node)\n\n"
+                "@represent_html(render_node)\n"
+                "async def GET() -> OK[Node]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    app = create_app(ok_dir / "app")
+    assert len(app.routes) == 1
+
+    bad_dir = tmp_path / "bad_case"
+    write_project(
+        bad_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node = list[Node] | int\n\n"
+                "def render_str(value: str) -> str:\n"
+                "    return value\n\n"
+                "@represent_html(render_str)\n"
+                "async def GET() -> OK[Node]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as exc_info:
+        create_app(bad_dir / "app")
+    msg = str(exc_info.value)
+    assert "nodes/route.py" in msg
+    assert "render_str" in msg
+    assert "str" in msg
+    assert "Node" in msg
+
+    param_ok_dir = tmp_path / "param_ok_case"
+    write_project(
+        param_ok_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node[T] = list[Node[T]] | T\n\n"
+                "def render_node(node: Node[int]) -> str:\n"
+                "    return str(node)\n\n"
+                "@represent_html(render_node)\n"
+                "async def GET() -> OK[Node[int]]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    param_app = create_app(param_ok_dir / "app")
+    assert len(param_app.routes) == 1
+
+    param_bad_dir = tmp_path / "param_bad_case"
+    write_project(
+        param_bad_dir,
+        {
+            "app/nodes/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "type Node[T] = list[Node[T]] | T\n\n"
+                "def render_str_node(node: Node[str]) -> str:\n"
+                "    return str(node)\n\n"
+                "@represent_html(render_str_node)\n"
+                "async def GET() -> OK[Node[int]]:\n"
+                "    return OK(1)\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as param_exc:
+        create_app(param_bad_dir / "app")
+    param_msg = str(param_exc.value)
+    assert "render_str_node" in param_msg
+    assert "Node[str]" in param_msg
+    assert "Node[int]" in param_msg
+
+
+# @lat: [[tests#Load-time view type check#Checks tuple against Sequence]]
+def test_load_time_view_check_tuple_against_sequence(
+    tmp_path, isolated_project_imports
+):
+    ok_dir = tmp_path / "ok_tuple"
+    write_project(
+        ok_dir,
+        {
+            "app/items/route.py": (
+                "from collections.abc import Sequence\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "def render_strs(items: Sequence[str]) -> str:\n"
+                "    return ','.join(items)\n\n"
+                "@represent_html(render_strs)\n"
+                "async def GET() -> OK[tuple[str, ...]]:\n"
+                "    return OK(('a', 'b'))\n\n"
+                "@represent_html(render_strs)\n"
+                "async def POST() -> OK[tuple[str, str]]:\n"
+                "    return OK(('a', 'b'))\n"
+            ),
+        },
+    )
+    app = create_app(ok_dir / "app")
+    assert len(app.routes) == 1
+
+    bad_dir = tmp_path / "bad_tuple"
+    write_project(
+        bad_dir,
+        {
+            "app/items/route.py": (
+                "from collections.abc import Sequence\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "def render_strs(items: Sequence[str]) -> str:\n"
+                "    return ','.join(items)\n\n"
+                "@represent_html(render_strs)\n"
+                "async def GET() -> OK[tuple[int, ...]]:\n"
+                "    return OK((1, 2))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as exc_info:
+        create_app(bad_dir / "app")
+    msg = str(exc_info.value)
+    assert "render_strs" in msg
+    assert "Sequence[str]" in msg
+    assert "tuple[int, ...]" in msg
+
+    bad_hetero_dir = tmp_path / "bad_hetero"
+    write_project(
+        bad_hetero_dir,
+        {
+            "app/items/route.py": (
+                "from collections.abc import Sequence\n"
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "def render_strs(items: Sequence[str]) -> str:\n"
+                "    return ','.join(items)\n\n"
+                "@represent_html(render_strs)\n"
+                "async def GET() -> OK[tuple[str, int]]:\n"
+                "    return OK(('a', 1))\n"
+            ),
+        },
+    )
+    with pytest.raises(TypeError) as hetero_exc:
+        create_app(bad_hetero_dir / "app")
+    assert "tuple[str, int]" in str(hetero_exc.value)
+
+
+# @lat: [[tests#Opt-in bundling#Bundle and Boundary validation]]
+def test_bundle_and_boundary_validation():
+    from chano import Boundary, Bundle
+
+    default = Bundle()
+    assert default.max_duration is None
+    assert default.memory is None
+    assert default.regions is None
+
+    configured = Bundle(max_duration=30, memory=1024, regions=["iad1", "sfo1"])
+    assert configured.max_duration == 30
+    assert configured.memory == 1024
+    assert configured.regions == ("iad1", "sfo1")
+
+    with pytest.raises(TypeError, match="regions"):
+        Bundle(regions="iad1")
+
+    assert Boundary().bundle is None
+    assert Boundary(bundle=True).bundle is True
+    assert Boundary(bundle=False).bundle is False
+    assert Boundary(bundle=configured).bundle == configured
+
+    with pytest.raises(TypeError, match="bundle"):
+        Boundary(bundle="yes")  # ty: ignore[invalid-argument-type]
+
+
+# @lat: [[tests#Opt-in bundling#Bundle app factory]]
+def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
+    from chano import CrossOrigin, create_bundle_app
+    from chano.responses import ASSET_MANIFEST_FILE
+
+    class TextBodyDecoder:
+        media_type = "text/plain"
+
+        async def decode(self, request: Request, annotation: Any) -> Any:
+            return (await request.body()).decode("utf-8")
+
+    project = tmp_path / "bundled_app"
+    write_project(
+        project,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "bundled-app"\nversion = "0"\n\n'
+                '[tool.chano]\nbase_path = "/v1"\n'
+            ),
+            ASSET_MANIFEST_FILE: json.dumps({"app.css": "abc12345"}),
+            "app/_console/boundary.py": (
+                "from chano import Boundary, Bundle, CrossOrigin\n"
+                "async def add_header(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                "    resp.headers['x-console'] = '1'\n"
+                "    return resp\n"
+                "boundary = Boundary(\n"
+                "    wrap=[add_header],\n"
+                "    cross_origin=CrossOrigin.allow_all(),\n"
+                "    bundle=Bundle(memory=1024),\n"
+                ")\n"
+            ),
+            "app/_console/items/new/route.py": (
+                "from chano import static_url\n"
+                "def GET():\n"
+                "    return {'route': 'new', 'css': static_url('app.css')}\n"
+            ),
+            "app/_console/items/item_id_/route.py": (
+                "from typing import Annotated\n"
+                "from chano import Body\n"
+                "def GET(item_id: str):\n"
+                "    return {'item_id': item_id}\n"
+                "def POST(\n"
+                "    item_id: str,\n"
+                "    note: Annotated[str, Body(media_types=['text/plain'])],\n"
+                "):\n"
+                "    return {'item_id': item_id, 'note': note}\n"
+            ),
+            "app/outside/route.py": "def GET():\n    return {'outside': True}\n",
+        },
+    )
+
+    app_dir = project / "app"
+    app = create_bundle_app(
+        app_dir,
+        ("v1/items/[item_id]", "v1/items/new"),
+        body_decoders=[TextBodyDecoder()],
+        cross_origin=CrossOrigin(),
+    )
+    client = make_client(app)
+
+    # Static route wins over dynamic route regardless of argument order.
+    r_new = client("GET", "/v1/items/new")
+    assert r_new.status_code == 200
+    assert r_new.headers["x-console"] == "1"
+    assert r_new.json() == {"route": "new", "css": "/app.css?v=abc12345"}
+
+    r_item = client("GET", "/v1/items/42")
+    assert r_item.status_code == 200
+    assert r_item.headers["x-console"] == "1"
+    assert r_item.json() == {"item_id": "42"}
+
+    # Preserves body_decoders and boundary cross_origin.
+    r_post = client(
+        "POST",
+        "/v1/items/42",
+        content=b"hello",
+        headers={"content-type": "text/plain", "sec-fetch-site": "cross-site"},
+    )
+    assert r_post.status_code == 200
+    assert r_post.json() == {"item_id": "42", "note": "hello"}
+
+    # Paths outside the bundle return 404.
+    assert client("GET", "/v1/outside").status_code == 404
+    assert client("GET", "/v1/docs").status_code == 404
+    assert client("GET", "/items/new").status_code == 404
+
+    with pytest.raises(LookupError, match="v1/missing"):
+        create_bundle_app(app_dir, ("v1/items/new", "v1/missing"))
+    with pytest.raises(ValueError, match="at least one"):
+        create_bundle_app(app_dir, ())
+    with pytest.raises(TypeError):
+        create_bundle_app(app_dir, "v1/items/new")
+
+
+# @lat: [[tests#Colocated imports#Relative imports and shared identity]]
+def test_colocated_relative_imports(tmp_path, isolated_project_imports):
+    import asyncio
+
+    write_project(
+        tmp_path,
+        {
+            "app/incidents/views.py": (
+                "SHARED = object()\n\n"
+                "def badge(label: str) -> str:\n"
+                '    return f"badge:{label}"\n\n'
+                "def format_incident(name: str) -> str:\n"
+                '    return f"incident:{name}"\n'
+            ),
+            "app/incidents/boundary.py": (
+                "from chano import Boundary\n"
+                "from .views import badge\n\n"
+                "async def add_badge(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-badge"] = badge("incidents")\n'
+                "    return resp\n\n"
+                "boundary = Boundary(wrap=[add_badge])\n"
+            ),
+            "app/incidents/route.py": (
+                "from .views import SHARED, format_incident\n\n"
+                "def GET():\n"
+                "    return {\n"
+                '        "text": format_incident("outage"),\n'
+                '        "shared_id": id(SHARED),\n'
+                "    }\n"
+            ),
+            "app/incidents/detail/helper.py": (
+                "from ..views import SHARED, format_incident\n\n"
+                "def render_detail():\n"
+                "    return {\n"
+                '        "text": format_incident("detail"),\n'
+                '        "helper_id": id(SHARED),\n'
+                "    }\n"
+            ),
+            "app/incidents/detail/route.py": (
+                "from ..views import SHARED\n"
+                "from .helper import render_detail\n\n"
+                "def GET():\n"
+                '    return {**render_detail(), "direct_id": id(SHARED)}\n'
+            ),
+            "app/queues/notify/helpers.py": (
+                'def tag(msg: str) -> str:\n    return f"q:{msg}"\n'
+            ),
+            "app/queues/notify/queue.py": (
+                "from .helpers import tag\n\n"
+                'topic = "alerts"\n\n'
+                "def CONSUME(payload: dict):\n"
+                '    return {"tagged": tag(payload["msg"])}\n'
+            ),
+            "app/schedules/daily/helpers.py": (
+                'def summary() -> str:\n    return "daily-ok"\n'
+            ),
+            "app/schedules/daily/schedule.py": (
+                "from .helpers import summary\n\n"
+                'schedule = "0 9 * * *"\n\n'
+                "def RUN():\n"
+                '    return {"summary": summary()}\n'
+            ),
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    client = make_client(app)
+
+    r_list = client("GET", "/incidents")
+    assert r_list.status_code == 200
+    assert r_list.headers["x-badge"] == "badge:incidents"
+    list_body = r_list.json()
+    assert list_body["text"] == "incident:outage"
+
+    r_detail = client("GET", "/incidents/detail")
+    assert r_detail.status_code == 200
+    assert r_detail.headers["x-badge"] == "badge:incidents"
+    detail_body = r_detail.json()
+    assert detail_body["text"] == "incident:detail"
+
+    # Both routes and the colocated helper share one views module object.
+    assert list_body["shared_id"] == detail_body["helper_id"]
+    assert list_body["shared_id"] == detail_body["direct_id"]
+
+    assert asyncio.run(app.dispatch_queue("alerts", {"msg": "hi"})) == {
+        "tagged": "q:hi"
+    }
+    assert asyncio.run(app.run_schedule("schedules-daily")) == {"summary": "daily-ok"}
+
+
+# @lat: [[tests#Colocated imports#Direct import after app loads]]
+def test_colocated_import_after_app_loads(
+    tmp_path, isolated_project_imports, monkeypatch
+):
+    import importlib
+
+    project = tmp_path / "proj"
+    write_project(
+        project,
+        {
+            "app/incidents/views.py": (
+                'LABEL = "original"\n\ndef title() -> str:\n    return LABEL\n'
+            ),
+            "app/incidents/route.py": (
+                "from .views import title\n\n"
+                'def GET():\n    return {"title": title()}\n'
+            ),
+        },
+    )
+
+    app = create_app(project / "app")
+    client = make_client(app)
+    assert client("GET", "/incidents").json() == {"title": "original"}
+
+    views = importlib.import_module("app.incidents.views")
+    monkeypatch.setattr(views, "LABEL", "patched-after")
+    assert client("GET", "/incidents").json() == {"title": "patched-after"}
+
+
+# @lat: [[tests#Colocated imports#Direct import before app loads]]
+def test_colocated_import_before_app_loads(
+    tmp_path, isolated_project_imports, monkeypatch
+):
+    import importlib
+
+    project = tmp_path / "proj"
+    write_project(
+        project,
+        {
+            "app/incidents/views.py": (
+                'LABEL = "original"\n\ndef title() -> str:\n    return LABEL\n'
+            ),
+            "app/incidents/route.py": (
+                "from .views import title\n\n"
+                'def GET():\n    return {"title": title()}\n'
+            ),
+        },
+    )
+
+    for name in [k for k in sys.modules if k == "app" or k.startswith("app.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(
+        sys,
+        "path",
+        [str(project), *(p for p in sys.path if not (Path(p) / "app").is_dir())],
+    )
+    views = importlib.import_module("app.incidents.views")
+
+    app = create_app(project / "app")
+    client = make_client(app)
+    assert sys.modules["app.incidents.views"] is views
+    assert client("GET", "/incidents").json() == {"title": "original"}
+
+    monkeypatch.setattr(views, "LABEL", "patched-before")
+    assert client("GET", "/incidents").json() == {"title": "patched-before"}
+
+
+# @lat: [[tests#Colocated imports#User init files execute]]
+def test_colocated_user_init_py_runs(tmp_path, isolated_project_imports):
+    log = tmp_path / "init.log"
+    write_project(
+        tmp_path,
+        {
+            "app/__init__.py": logging_segment(log, "root"),
+            "app/incidents/__init__.py": logging_segment(log, "incidents"),
+            "app/incidents/views.py": 'VALUE = "ok"\n',
+            "app/incidents/route.py": (
+                'from .views import VALUE\n\ndef GET():\n    return {"value": VALUE}\n'
+            ),
+            "app/incidents/detail/route.py": (
+                "from ..views import VALUE\n\n"
+                'def GET():\n    return {"detail": VALUE}\n'
+            ),
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    client = make_client(app)
+    assert client("GET", "/incidents").json() == {"value": "ok"}
+    assert client("GET", "/incidents/detail").json() == {"detail": "ok"}
+    assert log.read_text().split() == ["root", "incidents"]
+
+
+# @lat: [[tests#Colocated imports#Second app evicts first]]
+def test_colocated_second_app_evicts_first(tmp_path, isolated_project_imports):
+    proj1 = tmp_path / "proj1"
+    proj2 = tmp_path / "proj2"
+    write_project(
+        proj1,
+        {
+            "app/views.py": 'VERSION = "one"\n',
+            "app/route.py": (
+                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
+            ),
+        },
+    )
+    write_project(
+        proj2,
+        {
+            "app/views.py": 'VERSION = "two"\n',
+            "app/route.py": (
+                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
+            ),
+        },
+    )
+
+    app1 = create_app(proj1 / "app")
+    client1 = make_client(app1)
+    assert client1("GET", "/").json() == {"v": "one"}
+    assert sys.modules["app.views"].VERSION == "one"
+
+    app2 = create_app(proj2 / "app")
+    client2 = make_client(app2)
+    assert client2("GET", "/").json() == {"v": "two"}
+    assert sys.modules["app.views"].VERSION == "two"
+    # The already-created first app keeps serving requests.
+    assert client1("GET", "/").json() == {"v": "one"}
+
+
+# @lat: [[tests#Colocated imports#Failed colocated import retries]]
+def test_colocated_failed_import_retries(tmp_path, isolated_project_imports):
+    log = tmp_path / "attempts.log"
+    flag = tmp_path / "allow"
+    write_project(
+        tmp_path,
+        {
+            "app/flaky/route.py": (
+                "from pathlib import Path\n\n"
+                f"with Path({str(log)!r}).open('a') as f:\n"
+                "    f.write('attempt\\n')\n"
+                f"if not Path({str(flag)!r}).exists():\n"
+                "    raise RuntimeError('flaky boom')\n\n"
+                'def GET():\n    return {"ok": True}\n'
+            ),
+        },
+    )
+
+    for expected_attempts in (1, 2):
+        with pytest.raises(RuntimeError, match="flaky boom"):
+            create_app(tmp_path / "app")
+        assert "app.flaky.route" not in sys.modules
+        assert len(log.read_text().splitlines()) == expected_attempts
+
+    flag.write_text("go")
+    app = create_app(tmp_path / "app")
+    assert make_client(app)("GET", "/flaky").json() == {"ok": True}
+    assert "app.flaky.route" in sys.modules
+    assert len(log.read_text().splitlines()) == 3
+
+
+# @lat: [[tests#Colocated imports#Non-package sibling directory keeps relative imports]]
+def test_colocated_stem_non_package_dir_keeps_relative_imports(
+    tmp_path, isolated_project_imports
+):
+    write_project(
+        tmp_path,
+        {
+            "app/views.py": 'LABEL = "from-views"\n',
+            "app/route.py": (
+                'from .views import LABEL\n\ndef GET():\n    return {"label": LABEL}\n'
+            ),
+            "app/route/assets.txt": "not a package\n",
+        },
+    )
+
+    app = create_app(tmp_path / "app")
+    assert make_client(app)("GET", "/").json() == {"label": "from-views"}
+
+
+# @lat: [[tests#Build-resolved entrypoints#Resolved app parity with discovery]]
+def test_create_resolved_app_matches_discovered_route_and_bundle(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano.responses import ASSET_MANIFEST_FILE
+    from chano.routing import create_bundle_app, create_resolved_app
+
+    project = tmp_path / "resolved-parity"
+    write_project(
+        project,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "resolved-parity"\nversion = "0"\n\n'
+                '[tool.chano]\nbase_path = "/v1"\n'
+            ),
+            ASSET_MANIFEST_FILE: json.dumps({"app.css": "deadbeef"}),
+            "app/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_root(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-root"] = "1"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_root])\n"
+            ),
+            "app/_console/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_console(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-console"] = "1"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_console], bundle=True)\n"
+            ),
+            "app/_console/items/new/route.py": (
+                "from chano import static_url\n"
+                "def GET():\n"
+                '    return {"route": "new", "css": static_url("app.css")}\n'
+            ),
+            "app/_console/items/item_id_/route.py": (
+                "def GET(item_id: str):\n"
+                '    return {"item_id": item_id}\n'
+                "def POST(item_id: str):\n"
+                '    return {"updated": item_id}\n'
+            ),
+            "app/_console/files/path__/route.py": (
+                'def GET(path: str):\n    return {"path": path}\n'
+            ),
+            "app/outside/route.py": 'def GET():\n    return {"outside": True}\n',
+        },
+    )
+
+    app_dir = project / "app"
+
+    def route_signature(app: Chano) -> list[tuple[str, frozenset[str]]]:
+        return [(path, frozenset(endpoints)) for path, _, endpoints in app.routes]
+
+    # Single-route parity
+    discovered_single = create_route_app(app_dir, "v1/items/[item_id]")
+    resolved_single = create_resolved_app(
+        app_dir,
+        routes=[
+            {
+                "url_path": "/v1/items/{item_id}",
+                "function": "v1/items/[item_id]",
+                "file": "_console/items/item_id_/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
+            }
+        ],
+        base_path="/v1",
+    )
+    assert route_signature(resolved_single) == route_signature(discovered_single)
+    single_client = make_client(resolved_single)
+    r_item = single_client("GET", "/v1/items/42")
+    assert r_item.status_code == 200
+    assert r_item.headers["x-root"] == "1"
+    assert r_item.headers["x-console"] == "1"
+    assert r_item.json() == {"item_id": "42"}
+    assert single_client("GET", "/v1/outside").status_code == 404
+
+    # Bundle parity (same routes in exact discover_routes order)
+    discovered_bundle = create_bundle_app(
+        app_dir,
+        ("v1/files/[...path]", "v1/items/[item_id]", "v1/items/new"),
+    )
+    resolved_bundle = create_resolved_app(
+        app_dir,
+        routes=[
+            {
+                "url_path": "/v1/items/new",
+                "function": "v1/items/new",
+                "file": "_console/items/new/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
+            },
+            {
+                "url_path": "/v1/items/{item_id}",
+                "function": "v1/items/[item_id]",
+                "file": "_console/items/item_id_/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
+            },
+            {
+                "url_path": "/v1/files/{path:path}",
+                "function": "v1/files/[...path]",
+                "file": "_console/files/path__/route.py",
+                "boundaries": ["boundary.py", "_console/boundary.py"],
+            },
+        ],
+        base_path="/v1",
+    )
+    assert route_signature(resolved_bundle) == route_signature(discovered_bundle)
+    bundle_client = make_client(resolved_bundle)
+    r_new = bundle_client("GET", "/v1/items/new")
+    assert r_new.status_code == 200
+    assert r_new.json() == {"route": "new", "css": "/app.css?v=deadbeef"}
+    assert bundle_client("GET", "/v1/items/99").json() == {"item_id": "99"}
+    assert bundle_client("GET", "/v1/files/a/b/c").json() == {"path": "a/b/c"}
+    assert bundle_client("GET", "/v1/outside").status_code == 404
+
+
+# @lat: [[tests#Build-resolved entrypoints#Resolved app skips discovery and siblings]]
+def test_create_resolved_app_skips_discovery_and_sibling_boundaries(
+    tmp_path: Path, isolated_project_imports: None, monkeypatch: pytest.MonkeyPatch
+):
+    import chano.routing as routing_module
+    from chano.routing import create_resolved_app
+
+    write_project(
+        tmp_path,
+        {
+            "app/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_root(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-root"] = "yes"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_root])\n"
+            ),
+            "app/ok/route.py": 'def GET():\n    return {"ok": True}\n',
+            "app/broken/boundary.py": 'raise RuntimeError("sibling must not load")\n',
+            "app/broken/route.py": 'def GET():\n    return {"broken": True}\n',
+        },
+    )
+
+    def fail_discover(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("discover_routes must not be called")
+
+    monkeypatch.setattr(routing_module, "discover_routes", fail_discover)
+
+    app = create_resolved_app(
+        tmp_path / "app",
+        routes=[
+            {
+                "url_path": "/ok",
+                "function": "ok",
+                "file": "ok/route.py",
+                "boundaries": ["boundary.py"],
+            }
+        ],
+        base_path="",
+    )
+    resp = make_client(app)("GET", "/ok")
+    assert resp.status_code == 200
+    assert resp.headers["x-root"] == "yes"
+    assert resp.json() == {"ok": True}
+    assert "app.broken.boundary" not in sys.modules
+
+
+# @lat: [[tests#Build-resolved entrypoints#Resolved app rejects invalid paths]]
+def test_create_resolved_app_rejects_invalid_paths(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano.routing import create_resolved_app
+
+    write_project(
+        tmp_path,
+        {
+            "app/ok/route.py": 'def GET():\n    return {"ok": True}\n',
+        },
+    )
+
+    for bad_file in ("", "/abs/route.py", "../escape/route.py"):
+        with pytest.raises(ValueError, match="relative POSIX path"):
+            create_resolved_app(
+                tmp_path / "app",
+                routes=[
+                    {
+                        "url_path": "/ok",
+                        "function": "ok",
+                        "file": bad_file,
+                        "boundaries": [],
+                    }
+                ],
+                base_path="",
+            )
+
+
+# @lat: [[tests#Build-resolved entrypoints#Resolved app symlink manifest]]
+def test_create_resolved_app_reads_manifest_beside_symlinked_app_dir(
+    tmp_path: Path, isolated_project_imports: None
+):
+    from chano.responses import ASSET_MANIFEST_FILE
+    from chano.routing import create_resolved_app
+
+    target_root = tmp_path / "target"
+    write_project(
+        target_root,
+        {
+            "app/items/route.py": (
+                "from chano import static_url\n\n"
+                'def GET():\n    return {"css": static_url("app.css")}\n'
+            ),
+        },
+    )
+    project = tmp_path / "project"
+    write_project(
+        project,
+        {
+            ASSET_MANIFEST_FILE: json.dumps({"app.css": "12345678"}),
+        },
+    )
+    (project / "app").symlink_to(target_root / "app")
+
+    app = create_resolved_app(
+        project / "app",
+        routes=[
+            {
+                "url_path": "/items",
+                "function": "items",
+                "file": "items/route.py",
+                "boundaries": [],
+            }
+        ],
+        base_path="",
+    )
+    assert make_client(app)("GET", "/items").json() == {"css": "/app.css?v=12345678"}
+
+
+# @lat: [[tests#Colocated imports#Second app binds over prior regular package]]
+def test_colocated_second_app_binds_over_prior_regular_package(
+    tmp_path, isolated_project_imports
+):
+    proj1 = tmp_path / "proj1"
+    proj2 = tmp_path / "proj2"
+    write_project(
+        proj1,
+        {
+            "app/__init__.py": "",
+            "app/views.py": 'VERSION = "one"\n',
+            "app/route.py": (
+                'from .views import VERSION\n\ndef GET():\n    return {"v": VERSION}\n'
+            ),
+        },
+    )
+    write_project(
+        proj2,
+        {
+            "app/views.py": 'VERSION = "two"\n',
+            "app/key_/route.py": (
+                "from app.views import VERSION\n\n"
+                'def GET(key: str):\n    return {"key": key, "v": VERSION}\n'
+            ),
+        },
+    )
+
+    app1 = create_app(proj1 / "app")
+    assert make_client(app1)("GET", "/").json() == {"v": "one"}
+
+    app2 = create_app(proj2 / "app")
+    assert make_client(app2)("GET", "/abc").json() == {"key": "abc", "v": "two"}

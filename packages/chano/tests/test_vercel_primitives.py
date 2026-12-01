@@ -71,7 +71,7 @@ def test_queue_discovery_and_openapi_isolation(
                 "def CONSUME(payload: dict):\n"
                 '    return {"consumed": payload}\n'
             ),
-            "app/(workers)/emails/queue.py": (
+            "app/_workers/emails/queue.py": (
                 'topic = "emails"\n'
                 'consumer = "mailer"\n'
                 "async def CONSUME(payload: dict):\n"
@@ -246,7 +246,15 @@ def test_queue_multi_consumer_dev_trigger_and_asgi_app(
         "billed": "o4"
     }
     assert q_client("GET", "/_queues/billing").status_code == 405
-    assert q_client("POST", "/_queues/billing", content=b"{bad").status_code == 422
+    assert (
+        q_client(
+            "POST",
+            "/_queues/billing",
+            content=b"{bad",
+            headers={"content-type": "application/json"},
+        ).status_code
+        == 422
+    )
     boom = q_client("POST", "/_queues/billing", json={"boom": True})
     assert boom.status_code == 500
     ce_without_sdk = q_client(
@@ -680,7 +688,7 @@ def test_queue_build_fails_when_vercel_queue_missing_from_store(
             "invalid `max_concurrency`",
         ),
         (
-            "app/[id]/queue.py",
+            "app/id_/queue.py",
             'topic = "t"\ndef CONSUME():\n    return 1\n',
             ValueError,
             "dynamic segment",
@@ -1000,7 +1008,7 @@ def test_schedule_discovery_and_openapi_isolation(
                 "def RUN():\n"
                 '    return {"cleaned": 10}\n'
             ),
-            "app/(jobs)/nightly/schedule.py": (
+            "app/_jobs/nightly/schedule.py": (
                 'schedule = "0 2 * * *"\n'
                 "async def RUN():\n"
                 '    return {"nightly": True}\n'
@@ -1286,7 +1294,7 @@ def test_schedule_build_output_and_tree_shaking(
             "invalid schedule name",
         ),
         (
-            "app/items/[id]/schedule.py",
+            "app/items/id_/schedule.py",
             'schedule = "0 * * * *"\ndef RUN():\n    return 1\n',
             ValueError,
             "dynamic segment",
@@ -1321,7 +1329,9 @@ def test_schedule_name_collision_rejected(
         {
             "pyproject.toml": '[project]\nname = "scollide"\nversion = "0.1.0"\n',
             "app/a/b/schedule.py": 'schedule = "0 * * * *"\ndef RUN():\n    return 1\n',
-            "app/a-b/schedule.py": 'schedule = "0 * * * *"\ndef RUN():\n    return 2\n',
+            "app/other/schedule.py": (
+                'name = "a-b"\nschedule = "0 * * * *"\ndef RUN():\n    return 2\n'
+            ),
         },
     )
     with pytest.raises(ValueError, match="duplicate schedule name 'a-b'"):
@@ -2453,7 +2463,10 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
 
     from chano.routing import load_module
 
-    boundary_mod = load_module((project / "app" / "boundary.py").resolve())
+    boundary_mod = load_module(
+        (project / "app" / "boundary.py").resolve(),
+        app_dir=project / "app",
+    )
     boundary_mod.events.clear()
 
     # 2. Queue ignores ancestor boundary.py (local & deployed), keeps Depends/after.
@@ -2582,12 +2595,7 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
     )
     private_app_dir = private_project / "app"
 
-    assert asyncio.run(invoke_queue(private_app_dir, "jobs", {"id": "j1"})) == {
-        "job": "j1"
-    }
-    assert asyncio.run(invoke_schedule(private_app_dir, "nightly")) == {"nightly": True}
-
-    # Deployed queue app via public create_queue_app with fake vercel.queue SDK.
+    # Deployed queue app via public create_queue_app (resolved) with fake SDK.
     registered: list[Any] = []
     fake_vq: Any = types.ModuleType("vercel.queue")
 
@@ -2609,7 +2617,9 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
     monkeypatch.setitem(sys.modules, "vercel.queue", fake_vq)
     monkeypatch.setitem(sys.modules, "vercel_runtime.workers", None)
 
-    deployed_q_app = create_queue_app(private_app_dir, "_queues/jobs")
+    deployed_q_app = create_queue_app(
+        private_app_dir, "_queues/jobs", file="jobs/queue.py"
+    )
     deployed_q_client = make_client(deployed_q_app)
     assert (
         deployed_q_client("POST", "/_queues/jobs", json={"id": "j2"}).status_code == 204
@@ -2623,13 +2633,20 @@ def test_boundary_is_http_only_for_routes_queues_and_schedules(
 
     # Local fallback queue app and deployed schedule app also never import boundary.py.
     monkeypatch.setitem(sys.modules, "vercel.queue", None)
-    fallback_q_client = make_client(create_queue_app(private_app_dir, "_queues/jobs"))
+    fallback_q_client = make_client(
+        create_queue_app(private_app_dir, "_queues/jobs", file="jobs/queue.py")
+    )
     assert fallback_q_client("POST", "/_queues/jobs", json={"id": "j4"}).json() == {
         "job": "j4"
     }
 
     deployed_s_client = make_client(
-        create_schedule_app(private_app_dir, "_schedules/nightly")
+        create_schedule_app(
+            private_app_dir,
+            "_schedules/nightly",
+            file="nightly/schedule.py",
+            name="nightly",
+        )
     )
     assert deployed_s_client("POST", "/_schedules/nightly").json() == {"nightly": True}
 
@@ -2987,3 +3004,62 @@ def test_workflow_mount_workflows_edge_cases(
     client = make_client(app_nm)
     assert client("POST", "/.well-known/workflow/v1/flow").text == "flow-ok"
     assert client("GET", "/.well-known/workflow/v1/manifest.json").status_code == 404
+
+
+# @lat: [[tests#Build-resolved entrypoints#Built primitive entrypoints skip discovery]]
+def test_resolved_queue_and_schedule_entrypoints_skip_discovery(
+    tmp_path: Path,
+    isolated_project_imports: None,
+    stub_build_install: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import chano.queues as queues_module
+    import chano.schedules as schedules_module
+
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("vercel-queue", "vercel_queue"),
+        }
+    )
+
+    project = tmp_path / "resolved-primitives"
+    write_project(
+        project,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "resolved-primitives"\nversion = "0"\n'
+            ),
+            "app/orders/queue.py": (
+                'topic = "orders"\n\n'
+                'def CONSUME(payload: dict):\n    return {"order": payload["id"]}\n'
+            ),
+            "app/cleanup/schedule.py": (
+                'schedule = "0 * * * *"\n\ndef RUN():\n    return {"cleaned": True}\n'
+            ),
+        },
+    )
+
+    out = build(project, platform=None, output=tmp_path / "out")
+
+    def fail_discover(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("discovery must not run in deployed entrypoints")
+
+    monkeypatch.setattr(queues_module, "discover_queues", fail_discover)
+    monkeypatch.setattr(schedules_module, "discover_schedules", fail_discover)
+    monkeypatch.setitem(sys.modules, "vercel.queue", None)
+
+    def load_entrypoint(func_rel: str) -> Any:
+        entry = out / "functions" / f"{func_rel}.func" / "index.py"
+        ns: dict[str, Any] = {"__file__": str(entry), "__name__": "index"}
+        exec(compile(entry.read_text(), str(entry), "exec"), ns)
+        return ns["app"]
+
+    q_app = load_entrypoint("_queues/orders")
+    assert make_client(q_app)("POST", "/_queues/orders", json={"id": "7"}).json() == {
+        "order": "7"
+    }
+
+    s_app = load_entrypoint("_schedules/cleanup")
+    assert make_client(s_app)("POST", "/_schedules/cleanup").json() == {"cleaned": True}

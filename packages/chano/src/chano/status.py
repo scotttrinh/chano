@@ -77,12 +77,20 @@ class MethodNotAllowed[T = ErrorDetail](Failure[T]):
     status = 405
 
 
+class NotAcceptable[T = ErrorDetail](Failure[T]):
+    status = 406
+
+
 class Conflict[T = ErrorDetail](Failure[T]):
     status = 409
 
 
 class Gone[T = ErrorDetail](Failure[T]):
     status = 410
+
+
+class UnsupportedMediaType[T = ErrorDetail](Failure[T]):
+    status = 415
 
 
 class UnprocessableContent[T = ErrorDetail](Failure[T]):
@@ -111,6 +119,7 @@ __all__ = [
     "InternalServerError",
     "MethodNotAllowed",
     "NoContent",
+    "NotAcceptable",
     "NotFound",
     "NotModified",
     "OK",
@@ -119,4 +128,5 @@ __all__ = [
     "TooManyRequests",
     "Unauthorized",
     "UnprocessableContent",
+    "UnsupportedMediaType",
 ]

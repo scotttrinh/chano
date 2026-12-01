@@ -32,6 +32,8 @@ class FunctionSpec:
     """Source of the function's ``index.py``."""
     vc_config: dict[str, object]
     """Content of the function's ``.vc-config.json``."""
+    routes: tuple[Route, ...] = ()
+    """Routes served by this function (one for a route, several for a bundle)."""
     trace_roots: tuple[Path, ...] = ()
     """Project source files traced for this function."""
     include: tuple[str, ...] = ()
@@ -40,6 +42,8 @@ class FunctionSpec:
     """Distributions that MUST exist in the build store for this function."""
     source_file: Path | None = None
     """Primary source file for display in ``--explain``."""
+    prerender_config: dict[str, object] | None = None
+    """ISR configuration written as ``<name>.prerender-config.json``."""
 
 
 @dataclass(frozen=True)

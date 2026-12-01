@@ -42,6 +42,7 @@ from chano.responses import (
 
 if TYPE_CHECKING:
     from chano.app import Boundary, Chano
+    from chano.representations import BoundRepresentation
 
 _REF = "#/components/schemas/{name}"
 _PYDANTIC_REF = "#/components/schemas/{model}"
@@ -272,10 +273,16 @@ def _add_schema(entry: dict[str, Any], media_type: str, schema: dict[str, Any]) 
     content[media_type]["schema"] = {"anyOf": variants}
 
 
+def _is_json_media_type(media_type: str) -> bool:
+    normalized = media_type.split(";", 1)[0].strip().lower()
+    return normalized == "application/json" or normalized.endswith("+json")
+
+
 def _add_outcome(
     responses: dict[int, dict[str, Any]],
     annotation: Any,
     components: dict[str, Any],
+    representations: Sequence[BoundRepresentation] = (),
 ) -> None:
     cls = _outcome_class(annotation)
     status = getattr(cls, "status", None) if cls is not None else None
@@ -289,11 +296,29 @@ def _add_outcome(
         or content_type in (None, type(None))
     ):
         return
-    _add_schema(
-        entry,
-        cls.media_type or "application/json",
-        _schema(content_type, components, mode="serialization"),
+    fixed_media_type = cls.media_type
+    if (
+        representations
+        and not issubclass(cls, Failure)
+        and (fixed_media_type is None or fixed_media_type == "application/json")
+    ):
+        for rep in representations:
+            if rep.view_endpoint is None:
+                _add_schema(
+                    entry,
+                    rep.media_type,
+                    _schema(content_type, components, mode="serialization"),
+                )
+            else:
+                _add_schema(entry, rep.media_type, {"type": "string"})
+        return
+    media_type = fixed_media_type or "application/json"
+    schema = (
+        _schema(content_type, components, mode="serialization")
+        if _is_json_media_type(media_type)
+        else {"type": "string"}
     )
+    _add_schema(entry, media_type, schema)
 
 
 def _rewrite_refs(node: Any, renames: dict[str, str]) -> Any:
@@ -514,9 +539,27 @@ def _operation_parameters(
     ]
 
 
+_DEFAULT_BODY_MEDIA_TYPES = ("application/json", "application/x-www-form-urlencoded")
+
+
+def _body_media_types(
+    body: Sequence[RequestInput],
+    registered: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
+) -> tuple[str, ...]:
+    allowed = list(dict.fromkeys(registered))
+    for request_input in body:
+        for field in request_input.fields:
+            if field.media_types is None:
+                continue
+            accepted = set(field.media_types)
+            allowed = [mt for mt in allowed if mt in accepted]
+    return tuple(allowed)
+
+
 def _operation_request_body(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
+    registered_media_types: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
 ) -> dict[str, Any] | None:
     body = [field for field in fields if field.source == "body"]
     if not body:
@@ -538,9 +581,10 @@ def _operation_request_body(
             }
         )
     body_schema = parts[0] if len(parts) == 1 else {"allOf": parts}
+    media_types = _body_media_types(body, registered_media_types)
     return {
         "required": any(field.required for field in body),
-        "content": {"application/json": {"schema": body_schema}},
+        "content": {mt: {"schema": copy.deepcopy(body_schema)} for mt in media_types},
     }
 
 
@@ -550,6 +594,7 @@ def _add_handler_returns(
     default_200_desc: str,
     rules: Sequence[tuple[Any, Any | None]],
     components: dict[str, Any],
+    representations: Sequence[BoundRepresentation] = (),
 ) -> None:
     if returns in (inspect.Signature.empty, None):
         responses[200] = {"description": default_200_desc}
@@ -557,8 +602,15 @@ def _add_handler_returns(
     plain: list[Any] = []
     has_other_response = False
     for member in _iter_union_members(returns):
-        if _outcome_class(member) is not None:
-            _add_outcome(responses, _apply_recover_rules(member, rules), components)
+        if (member_cls := _outcome_class(member)) is not None:
+            _add_outcome(
+                responses,
+                _apply_recover_rules(member, rules),
+                components,
+                representations=()
+                if issubclass(member_cls, Failure)
+                else representations,
+            )
         elif _is_response_type(member):
             has_other_response = True
         else:
@@ -566,12 +618,24 @@ def _add_handler_returns(
     if plain:
         entry = responses.setdefault(200, {"description": default_200_desc})
         if not (len(plain) == 1 and plain[0] is type(None)):
-            for member in plain:
-                _add_schema(
-                    entry,
-                    "application/json",
-                    _schema(member, components, mode="serialization"),
-                )
+            if representations:
+                for rep in representations:
+                    if rep.view_endpoint is None:
+                        for member in plain:
+                            _add_schema(
+                                entry,
+                                rep.media_type,
+                                _schema(member, components, mode="serialization"),
+                            )
+                    else:
+                        _add_schema(entry, rep.media_type, {"type": "string"})
+            else:
+                for member in plain:
+                    _add_schema(
+                        entry,
+                        "application/json",
+                        _schema(member, components, mode="serialization"),
+                    )
     elif has_other_response and 200 not in responses:
         responses[200] = {"description": default_200_desc}
 
@@ -591,7 +655,14 @@ def _operation_responses(
         else "Successful Response"
     )
     returns = inspect.signature(endpoint.func, eval_str=True).return_annotation
-    _add_handler_returns(responses, returns, default_200_desc, rules, components)
+    _add_handler_returns(
+        responses,
+        returns,
+        default_200_desc,
+        rules,
+        components,
+        representations=endpoint.representations,
+    )
     if not responses:
         responses[200] = {"description": default_200_desc}
 
@@ -621,6 +692,7 @@ def _operation(
     components: dict[str, Any],
     security_schemes: dict[str, Any],
     boundaries: Sequence[Boundary] = (),
+    body_media_types: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
 ) -> dict[str, Any]:
     info = openapi_info(endpoint.func)
     doc = inspect.getdoc(endpoint.func) or ""
@@ -629,7 +701,9 @@ def _operation(
     fields = endpoint.request_inputs()
     if parameters := _operation_parameters(fields, components):
         operation["parameters"] = parameters
-    if (request_body := _operation_request_body(fields, components)) is not None:
+    if (
+        request_body := _operation_request_body(fields, components, body_media_types)
+    ) is not None:
         operation["requestBody"] = request_body
 
     operation["responses"] = _operation_responses(
@@ -652,13 +726,20 @@ def openapi_schema(app: Chano) -> dict[str, Any]:
     components: dict[str, Any] = {}
     security_schemes: dict[str, Any] = {}
     paths: dict[str, Any] = {}
+    body_media_types = tuple(app.body_decoders)
     for path, _, endpoints in app.routes:
         # Components are collected only from documented operations, so a
         # schema or scheme used solely by hidden ones is left out too.
         boundaries = app.boundaries.get(path, ())
         operations = {
             method.lower(): _operation(
-                method, path, endpoint, components, security_schemes, boundaries
+                method,
+                path,
+                endpoint,
+                components,
+                security_schemes,
+                boundaries,
+                body_media_types,
             )
             for method, endpoint in endpoints.items()
             if (path, method) not in app.hidden_operations

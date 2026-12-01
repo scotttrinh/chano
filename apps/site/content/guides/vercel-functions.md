@@ -19,7 +19,7 @@ Chano is built around **Vercel's Build Output API v3**. Instead of one always-on
 
 ### Five concepts that shape your code
 
-- **One function per route**: When a request arrives for `GET /api/items/42`, Vercel invokes the function built specifically for `app/api/items/[item_id]/route.py`. Other routes live in separate functions with their own memory, timeouts, and scaling.
+- **One function per route**: When a request arrives for `GET /api/items/42`, Vercel invokes the function built specifically for `app/api/items/item_id_/route.py`. Other routes live in separate functions with their own memory, timeouts, and scaling.
 - **Cold starts vs. warm invocations**: If no instance of a function is running, Vercel boots a fresh Python runtime, imports that route's code, and calls the handler (a cold start). Subsequent requests arriving shortly after reuse that warm process, skipping startup overhead.
 - **Bundle size drives cold-start speed**: Each cold start loads the function's code and vendored dependencies. Keeping unused libraries out of a route directly reduces bundle size and startup latency.
 - **Ephemeral execution**: Once a response is sent, Vercel may freeze or tear down the function container. Unawaited background tasks or threads can be paused or killed unless registered with `vercel.functions.wait_until` (which Chano wraps via `after()`).
@@ -32,7 +32,7 @@ Chano keeps familiar typed handler signatures, `Depends()`, automatic request va
 | Concept | Long-lived ASGI app | Chano on Vercel |
 | --- | --- | --- |
 | App entry point | Central app object | No central app object; routes live in `app/**/route.py` |
-| Route registration | Route decorators on app or router | `def GET(id: int):` in `app/items/[id]/route.py` |
+| Route registration | Route decorators on app or router | `def GET(id: int):` in `app/items/id_/route.py` |
 | Validation and JSON | Pydantic | `msgspec` (with optional `pydantic.BaseModel` support) |
 | Dependencies | `Depends(fn)` | `Depends(fn)` (per-request cached) + `lazy(factory)` |
 | Router-level checks | Router dependency lists | `Boundary(guards=[...])` in `boundary.py` |

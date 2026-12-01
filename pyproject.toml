@@ -2,6 +2,7 @@
 dev = [
     "chano[dev]",
     "chano-docs",
+    "chano-htmx",
     "httpx>=0.27",
     "pydantic>=2.14.4",
     "pytest>=8",
@@ -22,9 +23,10 @@ members = ["packages/*", "apps/*"]
 [tool.uv.sources]
 chano = { workspace = true }
 chano-docs = { workspace = true }
+chano-htmx = { workspace = true }
 
 [tool.pytest.ini_options]
-testpaths = ["packages/chano/tests"]
+testpaths = ["packages/chano/tests", "packages/chano-htmx/tests"]
 markers = [
     "slow: tests that invoke real uv or full example/workspace builds",
 ]
@@ -32,7 +34,7 @@ markers = [
 [tool.ruff]
 line-length = 88
 target-version = "py313"
-src = ["packages/chano/src"]
+src = ["packages/chano/src", "packages/chano-htmx/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

@@ -22,8 +22,11 @@ from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from chano._primitives import (
+    AppDiscoveryCache,
     discover_app_files,
+    ensure_project_root_on_path,
     load_module,
+    resolve_app_relpath,
     synthetic_post_request,
     validate_handler,
 )
@@ -63,9 +66,10 @@ class ScheduleJob:
     file: Path
     function: str
     """Function path in the build output, e.g. ``_schedules/cleanup``."""
+    app_dir: Path | None = None
 
     def load(self) -> ModuleType:
-        return load_module(self.file)
+        return load_module(self.file, app_dir=self.app_dir)
 
 
 @dataclass(frozen=True)
@@ -214,11 +218,21 @@ def validate_schedule_name(name: object, file: Path) -> str:
     return name
 
 
-def discover_schedules(app_dir: str | Path) -> list[ScheduleJob]:
+def discover_schedules(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[ScheduleJob]:
     """Find all ``schedule.py`` jobs under ``app_dir``, sorted deterministically."""
+    resolved_app = Path(app_dir).resolve()
     return [
-        ScheduleJob(name=name, file=file, function=f"{SCHEDULE_FUNCTION_PREFIX}/{name}")
-        for name, file in discover_app_files(app_dir, SCHEDULE_FILE, label="schedule")
+        ScheduleJob(
+            name=name,
+            file=file,
+            function=f"{SCHEDULE_FUNCTION_PREFIX}/{name}",
+            app_dir=resolved_app,
+        )
+        for name, file in discover_app_files(
+            resolved_app, SCHEDULE_FILE, label="schedule", _cache=_cache
+        )
     ]
 
 
@@ -254,13 +268,15 @@ def load_schedule(job: ScheduleJob) -> LoadedSchedule:
     )
 
 
-def load_all_schedules(app_dir: str | Path) -> list[LoadedSchedule]:
+def load_all_schedules(
+    app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
+) -> list[LoadedSchedule]:
     """Discover and load every ``schedule.py`` job under ``app_dir``, rejecting
     duplicate paths or colliding schedule names."""
     loaded: list[LoadedSchedule] = []
     seen_paths: dict[str, Path] = {}
     seen_names: dict[str, Path] = {}
-    for job in discover_schedules(app_dir):
+    for job in discover_schedules(app_dir, _cache=_cache):
         if job.name in seen_paths:
             raise ValueError(
                 f"duplicate schedule {job.name!r}: {seen_paths[job.name]} and "
@@ -336,21 +352,55 @@ async def invoke_schedule(
     )
 
 
+def _build_schedule_asgi_app(
+    job: ScheduleJob, after_backend: AfterBackend
+) -> EndpointASGIApp:
+    loaded = load_schedule(job)
+    return EndpointASGIApp(
+        loaded.endpoint,
+        methods=("POST", "GET"),
+        after_backend=after_backend,
+    )
+
+
 def create_schedule_app(
     app_dir: str | Path,
     function: str,
     *,
+    file: str | None = None,
+    name: str | None = None,
     after_backend: AfterBackend = "local",
 ) -> EndpointASGIApp:
-    """Build the single-job ASGI app that runs inside a deployed schedule function."""
+    """Build the single-job ASGI app that runs inside a deployed schedule function.
+
+    When ``file`` is provided (a POSIX path relative to ``app_dir``, emitted by
+    ``chano build``), loads that job directly without walking ``app_dir``.
+    Otherwise falls back to ``discover_schedules(app_dir)`` for dev and tests.
+    """
+    if file is not None:
+        resolved_app = Path(app_dir).resolve()
+        if not resolved_app.is_dir():
+            raise FileNotFoundError(f"app directory not found: {resolved_app}")
+        ensure_project_root_on_path(resolved_app)
+        schedule_file, _ = resolve_app_relpath(resolved_app, file)
+        job_name = (
+            name
+            if name is not None
+            else function.removeprefix(f"{SCHEDULE_FUNCTION_PREFIX}/")
+        )
+        return _build_schedule_asgi_app(
+            ScheduleJob(
+                name=job_name,
+                file=schedule_file,
+                function=function,
+                app_dir=resolved_app,
+            ),
+            after_backend,
+        )
+
     for job in discover_schedules(app_dir):
         if job.function == function:
-            loaded = load_schedule(job)
-            return EndpointASGIApp(
-                loaded.endpoint,
-                methods=("POST", "GET"),
-                after_backend=after_backend,
-            )
+            return _build_schedule_asgi_app(job, after_backend)
     raise ScheduleNotFoundError(
         f"no schedule job for function {function!r} in {app_dir}"
     )

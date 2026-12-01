@@ -54,7 +54,7 @@ def _is_installed_module(mod: object) -> bool:
 @contextmanager
 def _isolated_project_import_scope():
     before_path = list(sys.path)
-    before_modules = set(sys.modules)
+    before_modules = dict(sys.modules)
     try:
         yield
     finally:
@@ -62,8 +62,9 @@ def _isolated_project_import_scope():
         # evaluate submodule_search_locations dynamically via their parent.
         to_evict = [
             name
-            for name in set(sys.modules) - before_modules
-            if not _is_installed_module(sys.modules.get(name))
+            for name, mod in list(sys.modules.items())
+            if (name not in before_modules or mod is not before_modules[name])
+            and not _is_installed_module(mod)
         ]
         sys.path[:] = before_path
         for name in to_evict:

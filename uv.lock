@@ -10,12 +10,14 @@ exclude-newer-span = "P2D"
 members = [
     "chano",
     "chano-docs",
+    "chano-htmx",
 ]
 
 [manifest.dependency-groups]
 dev = [
     { name = "chano", extras = ["dev"], editable = "packages/chano" },
     { name = "chano-docs", virtual = "apps/site" },
+    { name = "chano-htmx", editable = "packages/chano-htmx" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pytest", specifier = ">=8" },
@@ -209,6 +211,17 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "markdown-it-py", specifier = ">=3.0.0" }]
+
+[[package]]
+name = "chano-htmx"
+version = "0.1.0"
+source = { editable = "packages/chano-htmx" }
+dependencies = [
+    { name = "chano" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "chano", editable = "packages/chano" }]
 
 [[package]]
 name = "click"

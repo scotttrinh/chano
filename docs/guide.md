@@ -31,7 +31,7 @@ Chano keeps the parts of FastAPI that make Python APIs pleasant to write—typed
 | Concept                 | FastAPI                         | Chano                                                       |
 |-------------------------|---------------------------------|--------------------------------------------------------------|
 | **App entry point**     | `app = FastAPI()`               | No central app object; routes live in `app/**/route.py`      |
-| **Route registration**  | `@app.get("/items/{id}")`       | `def GET(id: int):` inside `app/items/[id]/route.py`         |
+| **Route registration**  | `@app.get("/items/{id}")`       | `def GET(id: int):` inside `app/items/id_/route.py`         |
 | **Validation & JSON**   | Pydantic                        | `msgspec` (with optional `pydantic.BaseModel` support)       |
 | **Dependencies**        | `Depends(fn)`                   | `Depends(fn)` (per-request cached) + `lazy(factory)`         |
 | **Router-level checks** | `APIRouter(dependencies=[...])` | `Boundary(guards=[...])` in `boundary.py`                    |
@@ -63,7 +63,7 @@ my-app/
 │   ├── route.py
 │   └── api/
 │       └── items/
-│           └── [item_id]/
+│           └── item_id_/
 │               └── route.py
 └── public/
     └── hello.txt
@@ -88,31 +88,48 @@ Why split `chano` and `chano[dev]`?
 
 ---
 
-## 4. File-System Routing (Next.js App Router Style)
+## 4. File-System Routing
 
-If you have never used Next.js, its **App Router** convention is simple: **folders define URLs, and special filenames define behavior.**
+Every directory under `app/` is a valid Python identifier, so route modules can colocate views, schemas, and helpers and import them with standard relative imports (`from .views import ...`). Folders define URLs, and special filenames define behavior.
 
 Chano walks your `app/` directory for files named `route.py`:
 
-| File path                      | Public URL           | Description                                                       |
-|--------------------------------|----------------------|-------------------------------------------------------------------|
-| `app/route.py`                 | `/`                  | Root endpoint                                                     |
-| `app/health/route.py`          | `/health`            | Static segment                                                    |
-| `app/items/[item_id]/route.py` | `/items/{item_id}`   | Dynamic segment (`item_id` passed to handler)                     |
-| `app/files/[...path]/route.py` | `/files/{path:path}` | Catch-all segment (matches `files/a/b/c.png`)                     |
-| `app/(admin)/users/route.py`   | `/users`             | Route group (`(admin)` organizes files without affecting the URL) |
+| File path                      | Public URL           | Description                                                      |
+|--------------------------------|----------------------|------------------------------------------------------------------|
+| `app/route.py`                 | `/`                  | Root endpoint                                                    |
+| `app/health/route.py`          | `/health`            | Static segment                                                   |
+| `app/items/item_id_/route.py`  | `/items/{item_id}`   | Dynamic segment (trailing `_`; `item_id` passed to handler)      |
+| `app/files/path__/route.py`    | `/files/{path:path}` | Catch-all segment (trailing `__`; matches `files/a/b/c.png`)     |
+| `app/_admin/users/route.py`    | `/users`             | Route group (leading `_`; organizes files without changing URL)  |
+
+For literal URL segments containing hyphens, dots, or underscores that collide with markers (such as `/sign-in`, `/status.json`, or `/_health`), or for explicit dynamic segments, declare `Boundary(segment=...)` in that folder's `boundary.py`:
+
+```python
+# app/status_json/boundary.py
+from chano import Boundary
+
+boundary = Boundary(segment="status.json")
+```
 
 Static files in `public/` are served at the root URL (`public/hello.txt` -> `/hello.txt`).
 
 ### Match Precedence
 
 Just like Vercel's production router, Chano resolves paths in a predictable order:
-1. **Literal routes** (no `[param]` segments), e.g., `/items/new`
+1. **Literal routes** (no dynamic segments), e.g., `/items/new`
 2. **Generated docs** (`/docs`, `/openapi.json`) and **static files** in `public/`
-3. **Dynamic routes** (`[param]`), e.g., `/items/{item_id}`
-4. **Catch-all routes** (`[...param]`), e.g., `/files/{path:path}`
+3. **Dynamic routes** (`item_id_/` or `Boundary(segment="{item_id}")`), e.g., `/items/{item_id}`
+4. **Catch-all routes** (`path__/` or `Boundary(segment="{path:path}")`), e.g., `/files/{path:path}`
 
 This guarantees that `/items/new` always wins over `/items/{item_id}`, and a catch-all route never accidentally shadows `/docs` or a file in `public/`.
+
+To check what your `app/` tree resolves to—including URLs, discovery-time `Route.function` names (before build-time bundling or prerendering), and project-relative files in match order—run:
+
+```sh
+uv run chano routes
+```
+
+Pass `--app <dir>` (or `--app-dir <dir>`) to inspect a non-default app directory; any `base_path` configured in `[tool.chano]` is applied automatically.
 
 ### Defining HTTP Handlers in `route.py`
 
@@ -140,7 +157,7 @@ For each parameter in a handler (or a `Depends` function):
 2. **`Request` annotation** — injects the raw `chano.Request` object.
 3. **Explicit markers** — `Query()`, `Header()`, `Cookie()`, or `Body()` inside `Annotated[...]` override automatic inference. Using a source marker as a default value raises `TypeError`.
    - `Header()` automatically maps Python underscores to HTTP hyphens (e.g., `x_request_id: Annotated[str | None, Header()] = None` reads `x-request-id`) unless you specify `Header(alias=...)`.
-4. **Path parameter** — if the parameter name matches a `[segment]` in the route's directory path, it comes from the URL path.
+4. **Path parameter** — if the parameter name matches a dynamic or catch-all segment in the route's directory path, it comes from the URL path.
 5. **Request body model** — if the type is a `msgspec.Struct`, `dataclass`, `attrs` class, or `pydantic.BaseModel`, it is decoded from the JSON request body.
 6. **Query parameter** — anything else defaults to a query parameter.
 
@@ -154,7 +171,7 @@ For each parameter in a handler (or a `Depends` function):
 Attach validation constraints to any parameter or model field using `Annotated[..., Meta(...)]`. You can combine `Meta(...)` with `Query()`, `Header()`, `Cookie()`, or `Body()` and a Python default value:
 
 ```python
-# app/api/items/[item_id]/route.py
+# app/api/items/item_id_/route.py
 from typing import Annotated
 
 from msgspec import Meta, Struct
@@ -289,7 +306,7 @@ async def GET(client: httpx.AsyncClient = Depends(get_http_client)):
 In FastAPI, you protect a group of endpoints with `APIRouter(dependencies=[...])`, add middleware with `@app.middleware("http")`, and register error handlers with `@app.exception_handler(...)`. In Chano, drop a `boundary.py` file into any folder under `app/` exporting `boundary = Boundary(guards=..., recover=..., wrap=...)`:
 
 ```python
-# app/(admin)/boundary.py
+# app/_admin/boundary.py
 import time
 
 from chano import (
@@ -337,9 +354,39 @@ boundary = Boundary(
 )
 ```
 
-- **`guards`** run root-to-leaf before handler arguments resolve (sharing the per-request `Depends` cache), and a returned `Response` short-circuits the request. Because `(admin)` is a route group, `app/(admin)/users/route.py` stays at `/users`.
+- **`guards`** run root-to-leaf before handler arguments resolve (sharing the per-request `Depends` cache), and a returned `Response` short-circuits the request. Because `_admin` is a route group, `app/_admin/users/route.py` stays at `/users`.
 - **`recover`** functions are matched by their second parameter's type annotation, running nearest-to-leaf first then in list order. Returning a `Response` is final; raising continues outward to remaining candidates or Chano's default error mapping.
 - **`wrap`** functions run root-to-leaf (outermost to innermost) on HTTP routes only.
+
+### 4. Colocating Views, Schemas, and Helpers
+
+When every folder along a route's path is a valid Python identifier, Chano loads `route.py`, `boundary.py`, `queue.py`, and `schedule.py` under their real package name (`app.<dotted path>`). You can place views, schemas, and helpers beside your routes and import them with standard relative imports—with no `__init__.py` required (and if you add an `__init__.py`, it runs normally):
+
+```python
+# app/incidents/route.py
+from .views import render_incidents
+
+
+def GET():
+    return render_incidents()
+```
+
+```python
+# app/incidents/detail/route.py
+from ..views import render_incident_row
+```
+
+- **Shared module identity**: Sibling and child routes importing the same colocated module share one module object, and importing `app.incidents.views` in a test or script returns that same object—so monkeypatching it affects the running app.
+- **Tree-shaking**: `chano build` statically traces relative imports into colocated modules and vendors their third-party dependencies only for functions that import them.
+
+#### Tooling Settings for Colocated Modules
+
+| Tool | Configuration |
+|------|---------------|
+| **ty**, **pyright** | None required. |
+| **mypy** | Set `explicit_package_bases = true` (namespace packages are enabled by default). |
+| **pytest** | For tests colocated under `app/`, pass `--import-mode=importlib` and set `consider_namespace_packages = true`. Tests outside `app/` that import `app.…` need the project root on `pythonpath`. |
+| **ruff** | Clean by default. If you enable `INP` rules, ignore `INP001` for `app/` or add `__init__.py` files—both work. |
 
 ---
 

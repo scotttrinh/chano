@@ -9,3 +9,4 @@ dist/
 .mcp.json
 .codex
 .coverage
+.workspaces/

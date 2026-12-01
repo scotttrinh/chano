@@ -72,7 +72,7 @@ base_path = "/api"
 With `base_path = "/api"`:
 
 - `app/route.py` serves `/api`
-- `app/items/[item_id]/route.py` serves `/api/items/{item_id}`
+- `app/items/item_id_/route.py` serves `/api/items/{item_id}`
 - `public/hello.txt` serves `/api/hello.txt`
 - Docs serve at `/api/docs` and `/api/openapi.json`
 

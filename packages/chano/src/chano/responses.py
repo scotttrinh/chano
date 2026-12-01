@@ -2,15 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import hashlib
+import json
 import math
 import operator
+import os
 import re
+import stat
 import types
-from collections.abc import AsyncIterable, AsyncIterator, Coroutine, Iterable
+from collections.abc import (
+    AsyncIterable,
+    AsyncIterator,
+    Coroutine,
+    Generator,
+    Iterable,
+    Mapping,
+)
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import format_datetime
 from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -28,6 +41,7 @@ from typing import (
 import msgspec
 
 from chano._pydantic import enc_hook as _pydantic_enc_hook
+from chano.config import normalize_base_path
 
 if TYPE_CHECKING:
     from chano.requests import Message, Receive, Send
@@ -67,6 +81,8 @@ class Response:
     """
 
     media_type: str | None = None
+    _rendered_body: str | None = None
+    _rendered_meta: Any = None
 
     def __init__(
         self,
@@ -78,6 +94,8 @@ class Response:
         self.status_code = status_code
         self.body = self.render(content)
         self._init_headers(headers, media_type)
+        if isinstance(content, str) and type(self).render is Response.render:
+            self._rendered_body = content
         self.headers["content-length"] = str(len(self.body))
 
     def _init_headers(
@@ -85,6 +103,8 @@ class Response:
     ) -> None:
         self.headers = _header_dict(headers, media_type or self.media_type)
         self._appended_headers: list[tuple[str, str]] = []
+        self._rendered_body: str | None = None
+        self._rendered_meta: Any = None
 
     def _append_header(self, key: str, value: str) -> None:
         """Send another ``key`` header, keeping any already set."""
@@ -199,8 +219,21 @@ def _type_param_mapping(obj: Any, args: tuple[Any, ...]) -> dict[Any, Any]:
     return mapping
 
 
+def _type_key(annotation: Any) -> Any:
+    try:
+        hash(annotation)
+    except TypeError:
+        return id(annotation)
+    return annotation
+
+
 def _unwrap_type(annotation: Any) -> Any:
+    seen: set[Any] = set()
     while True:
+        key = _type_key(annotation)
+        if key in seen:
+            return annotation
+        seen.add(key)
         origin = get_origin(annotation)
         if origin is Annotated:
             annotation = get_args(annotation)[0]
@@ -216,29 +249,32 @@ def _unwrap_type(annotation: Any) -> Any:
             return annotation
 
 
-def _substitute_typevars(annotation: Any, mapping: dict[Any, Any]) -> Any:
+def _substitute_typevars(
+    annotation: Any,
+    mapping: dict[Any, Any],
+    _seen: frozenset[Any] = frozenset(),
+) -> Any:
     if not mapping:
         return annotation
     if isinstance(annotation, TypeVar):
         return mapping.get(annotation, annotation)
     if isinstance(annotation, TypeAliasType):
-        return _substitute_typevars(annotation.__value__, mapping)
+        key = _type_key(annotation)
+        if key in _seen:
+            return annotation
+        return _substitute_typevars(annotation.__value__, mapping, _seen | {key})
     origin = get_origin(annotation)
     args = get_args(annotation) if origin is not None else ()
     if not args:
         return annotation
     if origin is Annotated:
         base, *meta = args
-        return Annotated[_substitute_typevars(base, mapping), *meta]
-    new_args = tuple(_substitute_typevars(arg, mapping) for arg in args)
+        return Annotated[_substitute_typevars(base, mapping, _seen), *meta]
+    new_args = tuple(_substitute_typevars(arg, mapping, _seen) for arg in args)
     if new_args == args:
         return annotation
     if origin in (types.UnionType, Union):
         return functools.reduce(operator.or_, new_args)
-    if isinstance(origin, TypeAliasType):
-        return _substitute_typevars(
-            origin.__value__, _type_param_mapping(origin, new_args)
-        )
     return origin[new_args] if len(new_args) > 1 else origin[new_args[0]]
 
 
@@ -590,3 +626,118 @@ class SSEResponse(StreamingResponse):
                 pending.cancel()
                 await asyncio.wait([pending])
             await _aclose(iterator)
+
+
+ASSET_MANIFEST_FILE = "_chano_asset_manifest.json"
+
+_active_asset_manifest: ContextVar[Mapping[str, str] | None] = ContextVar(
+    "chano_active_asset_manifest", default=None
+)
+_DISK_HASH_CACHE: dict[Path, tuple[int, int, str]] = {}
+_MANIFEST_FILE_CACHE: dict[Path, tuple[int, int, dict[str, str]]] = {}
+
+
+def _hash_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:8]
+
+
+@contextmanager
+def _asset_manifest_scope(manifest: Mapping[str, str] | None) -> Generator[None]:
+    token = _active_asset_manifest.set(manifest)
+    try:
+        yield
+    finally:
+        _active_asset_manifest.reset(token)
+
+
+def _load_manifest_file(path: Path) -> dict[str, str]:
+    st = path.stat()
+    resolved = path.resolve()
+    cached = _MANIFEST_FILE_CACHE.get(resolved)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return cached[2]
+    raw = json.loads(resolved.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
+    ):
+        raise ValueError(f"invalid asset manifest in {path}: expected string mapping")
+    _MANIFEST_FILE_CACHE[resolved] = (st.st_mtime_ns, st.st_size, raw)
+    return raw
+
+
+def _find_manifest_file() -> dict[str, str] | None:
+    candidates = [Path(ASSET_MANIFEST_FILE)]
+    entrypoint = os.environ.get("__VC_HANDLER_ENTRYPOINT_ABS")
+    if entrypoint:
+        candidates.append(Path(entrypoint).parent / ASSET_MANIFEST_FILE)
+    for candidate in candidates:
+        try:
+            return _load_manifest_file(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def _hash_file_cached(candidate: Path, mtime_ns: int, size: int) -> str:
+    cached = _DISK_HASH_CACHE.get(candidate)
+    if cached is not None and cached[0] == mtime_ns and cached[1] == size:
+        return cached[2]
+    digest = _hash_bytes(candidate.read_bytes())
+    _DISK_HASH_CACHE[candidate] = (mtime_ns, size, digest)
+    return digest
+
+
+def static_url(
+    path: str,
+    *,
+    base_path: str = "",
+    public_dir: str | Path | None = "public",
+    hash: bool = True,
+    manifest: str | Path | Mapping[str, str] | None = None,
+) -> str:
+    """Return the URL for a static asset, optionally suffixed with ``?v=<hash>``.
+
+    When ``hash`` is true and an asset manifest is present (passed explicitly,
+    active for a built function or prerender, or found at
+    ``_chano_asset_manifest.json``), the digest is read from the manifest and
+    unknown paths raise ``FileNotFoundError``. Without a manifest, ``path`` is
+    hashed from ``public_dir`` on disk and cached by modification time.
+    """
+    prefix = normalize_base_path(base_path)
+    clean_path = path.lstrip("/")
+    url = f"{prefix}/{clean_path}"
+    if not hash:
+        return url
+
+    resolved_manifest: Mapping[str, str] | None
+    if isinstance(manifest, Mapping):
+        resolved_manifest = manifest
+    elif manifest is not None:
+        resolved_manifest = _load_manifest_file(Path(manifest))
+    elif (active := _active_asset_manifest.get()) is not None:
+        resolved_manifest = active
+    else:
+        resolved_manifest = _find_manifest_file()
+
+    if resolved_manifest is not None:
+        digest = resolved_manifest.get(clean_path)
+        if digest is None:
+            digest = resolved_manifest.get(f"/{clean_path}")
+        if digest is None:
+            raise FileNotFoundError(
+                f"static asset {path!r} not found in asset manifest"
+            )
+        return f"{url}?v={digest}"
+
+    if public_dir is not None:
+        root = Path(public_dir).resolve()
+        candidate = (root / clean_path).resolve()
+        if candidate.is_relative_to(root):
+            try:
+                st = candidate.stat()
+            except OSError:
+                return url
+            if stat.S_ISREG(st.st_mode):
+                digest = _hash_file_cached(candidate, st.st_mtime_ns, st.st_size)
+                return f"{url}?v={digest}"
+    return url

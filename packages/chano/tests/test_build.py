@@ -34,8 +34,8 @@ def test_build_plan(tmp_path, isolated_project_imports):
         project,
         {
             "pyproject.toml": '[project]\nname = "shop"\nversion = "0"\n',
-            "app/(admin)/orders/route.py": "def GET():\n    return []\n",
-            "app/orders/[order_id]/route.py": (
+            "app/_admin/orders/route.py": "def GET():\n    return []\n",
+            "app/orders/order_id_/route.py": (
                 "max_duration = 30\nmemory = 1024\nregions = ['iad1']\n\n"
                 "def GET(order_id: int):\n    return {'id': order_id}\n"
             ),
@@ -61,11 +61,12 @@ def test_build_plan(tmp_path, isolated_project_imports):
     assert orders.route is not None
     assert order.route is not None
     assert plan.config == ChanoConfig()
-    assert "create_route_app(" in order.entrypoint
-    assert (
-        "'orders/[order_id]',\n    base_path='',\n    after_backend=\"wait_until\",\n)"
-        in order.entrypoint
-    )
+    assert "create_resolved_app(" in order.entrypoint
+    assert "\"url_path\": '/orders/{order_id}'," in order.entrypoint
+    assert "\"function\": 'orders/[order_id]'," in order.entrypoint
+    assert "\"file\": 'orders/order_id_/route.py'," in order.entrypoint
+    assert '"boundaries": [],' in order.entrypoint
+    assert "base_path='',\n    after_backend=\"wait_until\",\n)" in order.entrypoint
     assert order.vc_config == {
         "runtime": "python3.13",
         "handler": "vc__handler__python.vc_handler",
@@ -283,19 +284,22 @@ def test_route_module_isolation(tmp_path, isolated_project_imports):
         response = make_client(create_app(tmp_path / name / "app"))("GET", "/")
         assert response.json() == {"project": name}
 
-    # "v1+" and "v1+/!" functions: distinct files, distinct modules.
+    # "v1+" and "v1+/~" functions: distinct files, distinct modules.
     project = tmp_path / "punct"
     write_project(
         project,
         {
             "pyproject.toml": '[tool.chano]\nbase_path = "/v1+"\n',
             "app/route.py": "def GET():\n    return {'route': 'root'}\n",
-            "app/!/route.py": "def GET():\n    return {'route': 'bang'}\n",
+            "app/tilde/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(segment='~')\n"
+            ),
+            "app/tilde/route.py": "def GET():\n    return {'route': 'tilde'}\n",
         },
     )
     client = make_client(create_app(project / "app"))
     assert client("GET", "/v1+").json() == {"route": "root"}
-    assert client("GET", "/v1+/!").json() == {"route": "bang"}
+    assert client("GET", "/v1+/~").json() == {"route": "tilde"}
 
 
 # @lat: [[tests#Symlinked app directory]]
@@ -490,7 +494,7 @@ def test_deterministic_build_output(
             "pyproject.toml": '[project]\nname = "det"\nversion = "0"\n',
             "app/z/route.py": "def GET():\n    return {'z': 1}\n",
             "app/a/route.py": "def GET():\n    return {'a': 1}\n",
-            "app/items/[id]/route.py": (
+            "app/items/id_/route.py": (
                 "import msgspec\n\n"
                 "max_duration = 10\n"
                 "memory = 512\n"
@@ -1185,3 +1189,796 @@ def test_build_ignores_root_only_preserves_nested_public_and_tests(
         "status": 200,
         "body": expected_body,
     }
+
+
+# @lat: [[tests#Sibling dotted and dynamic format routes]]
+def test_sibling_dotted_and_dynamic_format_routes(
+    tmp_path: Path, isolated_project_imports: None
+):
+    project = tmp_path / "siblings"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "siblings"\nversion = "0"\n',
+            "app/status/route.py": (
+                "from chano import represent_html\n"
+                "from chano.status import OK\n\n"
+                "revalidate = 60\n\n"
+                "def status_view(data: dict[str, str]) -> str:\n"
+                "    return f'<h1>{data[\"state\"]}</h1>'\n\n"
+                "@represent_html(status_view)\n"
+                "async def GET() -> OK[dict[str, str]]:\n"
+                "    return OK({'state': 'up'})\n"
+            ),
+            "app/status_json/boundary.py": (
+                "from chano import Boundary\n"
+                "boundary = Boundary(segment='status.json')\n"
+            ),
+            "app/status_json/route.py": (
+                "revalidate = 60\n\n"
+                "async def GET() -> dict[str, str]:\n"
+                "    return {'state': 'up'}\n"
+            ),
+            "app/items/item_id_/json/route.py": (
+                "revalidate = 60\n\n"
+                "async def GET(item_id: str) -> dict[str, str]:\n"
+                "    return {'item_id': item_id}\n"
+            ),
+        },
+    )
+
+    plan = plan_build(project, platform=None)
+    by_name = {spec.name: spec for spec in plan.functions}
+    assert set(by_name) == {"status", "status.json", "items/[item_id]/json"}
+    assert by_name["status"].prerender_config == {"expiration": 60}
+    assert by_name["status.json"].prerender_config == {"expiration": 60}
+    assert by_name["items/[item_id]/json"].prerender_config == {"expiration": 60}
+    assert {
+        "src": "^/items/([^/]+)/json$",
+        "dest": "/items/[item_id]/json",
+    } in plan.routes
+
+    app_dir = project / "app"
+    dev_client = make_client(create_app(app_dir))
+    r_html = dev_client("GET", "/status")
+    assert r_html.status_code == 200
+    assert r_html.text == "<h1>up</h1>"
+    r_json = dev_client("GET", "/status.json")
+    assert r_json.status_code == 200
+    assert r_json.json() == {"state": "up"}
+    r_item = dev_client("GET", "/items/42/json")
+    assert r_item.status_code == 200
+    assert r_item.json() == {"item_id": "42"}
+
+    status_client = make_client(create_route_app(app_dir, "status"))
+    assert status_client("GET", "/status").text == "<h1>up</h1>"
+    status_json_client = make_client(create_route_app(app_dir, "status.json"))
+    assert status_json_client("GET", "/status.json").json() == {"state": "up"}
+    item_json_client = make_client(create_route_app(app_dir, "items/[item_id]/json"))
+    assert item_json_client("GET", "/items/42/json").json() == {"item_id": "42"}
+
+
+# @lat: [[tests#Opt-in bundling#Bundle plan, nesting, isolation, and rewrites]]
+def test_build_opt_in_bundling_plan_and_rewrites(
+    tmp_path: Path, monkeypatch: Any, isolated_project_imports: None
+):
+    monkeypatch.setenv("WORKFLOW_LOCAL_DATA_DIR", str(tmp_path / ".wf-data"))
+    project = tmp_path / "bundled"
+    write_project(
+        project,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "bundled"\nversion = "0"\n\n'
+                "[[tool.vercel.workflows]]\n"
+                'entrypoint = "bundle_wf_pkg.flows:wf"\n'
+            ),
+            "bundle_wf_pkg/__init__.py": "",
+            "bundle_wf_pkg/flows.py": (
+                "from vercel import workflow\n"
+                'wf = workflow.Workflows(namespace="bundled")\n'
+            ),
+            "app/route.py": "def GET():\n    return {'root': True}\n",
+            "app/console/route.py": "def GET():\n    return {'public_console': True}\n",
+            "app/health/route.py": "def GET():\n    return {'ok': True}\n",
+            # Route-group bundle with explicit Bundle config.
+            "app/_console/boundary.py": (
+                "from chano import Boundary, Bundle\n"
+                "boundary = Boundary(\n"
+                "    bundle=Bundle(max_duration=30, memory=1024, regions=['iad1'])\n"
+                ")\n"
+            ),
+            "app/_console/incidents/route.py": (
+                "def GET():\n    return {'incidents': []}\n"
+            ),
+            "app/_console/incidents/new/route.py": (
+                "def GET():\n    return {'new': True}\n"
+            ),
+            "app/_console/incidents/id_/route.py": (
+                "def GET(id: str):\n    return {'id': id}\n"
+            ),
+            "app/_console/incidents/rest__/route.py": (
+                "def GET(rest: str):\n    return {'rest': rest}\n"
+            ),
+            # Nested boundary with bundle=None inherits the enclosing bundle.
+            "app/_console/team/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary()\n"
+            ),
+            "app/_console/team/route.py": "def GET():\n    return {'team': True}\n",
+            # Nested bundling boundary splits its sub-tree into a second function.
+            "app/_console/admin/boundary.py": (
+                "from chano import Boundary, Bundle\n"
+                "boundary = Boundary(bundle=Bundle(max_duration=60))\n"
+            ),
+            "app/_console/admin/users/route.py": (
+                "def GET():\n    return {'users': []}\n"
+            ),
+            # Nested bundle=False opts out back to individual functions.
+            "app/_console/optout/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=False)\n"
+            ),
+            "app/_console/optout/report/route.py": (
+                "max_duration = 120\ndef GET():\n    return {'report': True}\n"
+            ),
+            # isolate = True deploys as its own function keeping module-level config.
+            "app/_console/stream/route.py": (
+                "isolate = True\n"
+                "max_duration = 300\n"
+                "memory = 512\n"
+                "def GET():\n    return {'stream': True}\n"
+            ),
+            # revalidate is always its own function even inside a bundle.
+            "app/_console/status/route.py": (
+                "revalidate = 60\n"
+                "max_duration = 15\n"
+                "def GET():\n    return {'status': 'up'}\n"
+            ),
+            # GET-only prerender = True inside a bundle needs no function.
+            "app/_console/about/route.py": (
+                "prerender = True\ndef GET():\n    return {'about': True}\n"
+            ),
+            # prerender = True with POST inside a bundle keeps POST in the bundle.
+            "app/_console/contact/route.py": (
+                "prerender = True\n"
+                "def GET():\n    return {'contact': True}\n"
+                "def POST():\n    return {'sent': True}\n"
+            ),
+            # Queue and schedule inside a bundling boundary are never bundled.
+            "app/_console/jobs/queue.py": (
+                "topic = 'jobs'\n"
+                "max_duration = 45\n"
+                "def CONSUME(payload: dict):\n    return payload\n"
+            ),
+            "app/_console/nightly/schedule.py": (
+                "schedule = '0 0 * * *'\n"
+                "max_duration = 90\n"
+                "def RUN():\n    return {'done': True}\n"
+            ),
+        },
+    )
+
+    plan = plan_build(project, python="3.13")
+    by_name = {spec.name: spec for spec in plan.functions}
+
+    # Unbundled routes, isolated routes, revalidate, opt-out, queues, and schedules
+    # each remain their own functions; (console) and (console)/admin are bundles.
+    console_bundle = next(
+        spec
+        for spec in plan.functions
+        if any(r.url_path == "/incidents" for r in spec.routes)
+    )
+    admin_bundle = next(
+        spec
+        for spec in plan.functions
+        if any(r.url_path == "/admin/users" for r in spec.routes)
+    )
+    assert console_bundle.name != admin_bundle.name
+    # Bundle rooted at (console) does not collide with `index` or `console`.
+    assert console_bundle.name not in {"index", "console"}
+    assert set(by_name) == {
+        "index",
+        "console",
+        "health",
+        console_bundle.name,
+        admin_bundle.name,
+        "optout/report",
+        "stream",
+        "status",
+        "_queues/jobs",
+        "_schedules/nightly",
+        ".well-known/workflow/v1/flow",
+    }
+
+    # Member routes of each bundle.
+    assert {r.url_path for r in console_bundle.routes} == {
+        "/incidents",
+        "/incidents/new",
+        "/incidents/{id}",
+        "/incidents/{rest:path}",
+        "/team",
+        "/contact",
+    }
+    assert {r.url_path for r in admin_bundle.routes} == {"/admin/users"}
+
+    # Bundle vc_config comes from Bundle(...), isolated/revalidate/optout keep theirs.
+    assert console_bundle.vc_config["maxDuration"] == 30
+    assert console_bundle.vc_config["memory"] == 1024
+    assert console_bundle.vc_config["regions"] == ["iad1"]
+    assert admin_bundle.vc_config["maxDuration"] == 60
+    assert "memory" not in admin_bundle.vc_config
+    assert by_name["optout/report"].vc_config["maxDuration"] == 120
+    assert by_name["stream"].vc_config["maxDuration"] == 300
+    assert by_name["stream"].vc_config["memory"] == 512
+    assert by_name["status"].vc_config["maxDuration"] == 15
+    assert by_name["status"].prerender_config == {"expiration": 60}
+    assert by_name["_queues/jobs"].vc_config["maxDuration"] == 45
+    assert by_name["_schedules/nightly"].vc_config["maxDuration"] == 90
+
+    # Every member route (static and dynamic) has an explicit post-filesystem rewrite
+    # to its bundle function, ordered by the existing rank rules.
+    fs_idx = plan.routes.index({"handle": "filesystem"})
+    post_fs = list(plan.routes[fs_idx + 1 :])
+    expected_new: dict[str, object] = {
+        "src": "^/incidents/new$",
+        "dest": f"/{console_bundle.name}",
+    }
+    expected_id: dict[str, object] = {
+        "src": "^/incidents/([^/]+)$",
+        "dest": f"/{console_bundle.name}",
+    }
+    expected_rest: dict[str, object] = {
+        "src": "^/incidents/(.+)$",
+        "dest": f"/{console_bundle.name}",
+    }
+    expected_admin: dict[str, object] = {
+        "src": "^/admin/users$",
+        "dest": f"/{admin_bundle.name}",
+    }
+    expected_team: dict[str, object] = {
+        "src": "^/team$",
+        "dest": f"/{console_bundle.name}",
+    }
+    expected_contact: dict[str, object] = {
+        "src": "^/contact$",
+        "dest": f"/{console_bundle.name}",
+    }
+    for rule in (
+        expected_new,
+        expected_id,
+        expected_rest,
+        expected_admin,
+        expected_team,
+        expected_contact,
+    ):
+        assert rule in post_fs
+    assert post_fs.index(expected_new) < post_fs.index(expected_id)
+    assert post_fs.index(expected_id) < post_fs.index(expected_rest)
+    # GET-only prerendered route has no post-filesystem rewrite to the bundle.
+    assert not any(rule.get("src") == "^/about$" for rule in post_fs)
+    # Pre-filesystem GET/HEAD rewrite exists for contact (prerender + POST).
+    pre_fs = list(plan.routes[:fs_idx])
+    assert {
+        "src": "^/contact$",
+        "dest": "/contact.json",
+        "methods": ["GET", "HEAD"],
+    } in pre_fs
+
+
+# @lat: [[tests#Opt-in bundling#Bundle config conflicts and output collisions]]
+@pytest.mark.parametrize(
+    ("setting_line", "setting_name"),
+    [
+        ("max_duration = 30", "max_duration"),
+        ("memory = 1024", "memory"),
+        ("regions = ['iad1']", "regions"),
+    ],
+)
+def test_build_bundle_route_config_conflict(
+    tmp_path: Path,
+    isolated_project_imports: None,
+    setting_line: str,
+    setting_name: str,
+):
+    project = tmp_path / f"conflict_{setting_name}"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "conflict"\nversion = "0"\n',
+            "app/_console/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/_console/bad/route.py": (
+                f"{setting_line}\ndef GET():\n    return {{'ok': True}}\n"
+            ),
+        },
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        plan_build(project)
+    msg = str(exc_info.value)
+    assert setting_name in msg
+    assert "Bundle(" in msg
+    assert "isolate = True" in msg
+    assert "route.py" in msg
+
+
+# @lat: [[tests#Opt-in bundling#Bundle collision detection]]
+def test_build_bundle_output_collisions(
+    tmp_path: Path, isolated_project_imports: None, stub_build_install: Any
+):
+    # Bundled route colliding with prerendered JSON output on the same path.
+    project = tmp_path / "collide_prerender"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "collide"\nversion = "0"\n',
+            "app/report/route.py": (
+                "prerender = True\ndef GET():\n    return {'ok': True}\n"
+            ),
+            "app/_console/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/_console/report_json/boundary.py": (
+                "from chano import Boundary\n"
+                "boundary = Boundary(segment='report.json')\n"
+            ),
+            "app/_console/report_json/route.py": (
+                "def GET():\n    return {'dup': True}\n"
+            ),
+        },
+    )
+    with pytest.raises(ValueError, match="report.json"):
+        plan_build(project)
+
+    # Bundled route colliding with an unbundled route claiming the same URL path.
+    dup_project = tmp_path / "collide_dup"
+    write_project(
+        dup_project,
+        {
+            "pyproject.toml": '[project]\nname = "collide-dup"\nversion = "0"\n',
+            "app/_a/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/_a/same/route.py": "def GET():\n    return {'a': 1}\n",
+            "app/_b/same/route.py": "def GET():\n    return {'b': 2}\n",
+        },
+    )
+    with pytest.raises(ValueError, match="same"):
+        plan_build(dup_project)
+
+    # Invalid isolate value raises ValueError.
+    bad_isolate = tmp_path / "bad_isolate"
+    write_project(
+        bad_isolate,
+        {
+            "pyproject.toml": '[project]\nname = "bad-isolate"\nversion = "0"\n',
+            "app/route.py": "isolate = 'yes'\ndef GET():\n    return {'ok': True}\n",
+        },
+    )
+    with pytest.raises(ValueError, match="isolate"):
+        plan_build(bad_isolate)
+
+    # Root bundle with base_path and an empty-after-isolation nested bundle.
+    prefixed = tmp_path / "prefixed_bundle"
+    write_project(
+        prefixed,
+        {
+            "pyproject.toml": (
+                '[project]\nname = "prefixed-bundle"\nversion = "0"\n\n'
+                '[tool.chano]\nbase_path = "/api"\n'
+            ),
+            "app/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/route.py": "def GET():\n    return {'root': True}\n",
+            "app/empty/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/empty/only/route.py": (
+                "isolate = True\ndef GET():\n    return {'solo': True}\n"
+            ),
+        },
+    )
+    prefixed_plan = plan_build(prefixed)
+    assert {f.name for f in prefixed_plan.functions} == {
+        "api/_bundles",
+        "api/empty/only",
+    }
+    assert {"src": "^/api$", "dest": "/api/_bundles"} in prefixed_plan.routes
+
+    # Root app/boundary.py and nested app/index/boundary.py get distinct names,
+    # and user routes under app/_bundles/... never collide with bundle functions.
+    nested_and_reserved = tmp_path / "nested_and_reserved"
+    write_project(
+        nested_and_reserved,
+        {
+            "pyproject.toml": '[project]\nname = "nested-reserved"\nversion = "0"\n',
+            "app/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/route.py": "def GET():\n    return {'root': True}\n",
+            "app/index/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/index/items/route.py": (
+                "def GET():\n    return {'index_items': []}\n"
+            ),
+            "app/user_bundles/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(segment='_bundles')\n"
+            ),
+            "app/user_bundles/route.py": (
+                "isolate = True\ndef GET():\n    return {'user_root_bundles': True}\n"
+            ),
+            "app/user_bundles/index/route.py": (
+                "isolate = True\ndef GET():\n    return {'user_index_bundles': True}\n"
+            ),
+            "app/user_bundles/admin/route.py": (
+                "isolate = True\ndef GET():\n    return {'user_admin_bundles': True}\n"
+            ),
+            "app/admin/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/admin/page/route.py": "def GET():\n    return {'admin': True}\n",
+        },
+    )
+    nr_plan = plan_build(nested_and_reserved)
+    root_bundle = next(
+        spec
+        for spec in nr_plan.functions
+        if any(r.url_path == "/" for r in spec.routes)
+    )
+    index_bundle = next(
+        spec
+        for spec in nr_plan.functions
+        if any(r.url_path == "/index/items" for r in spec.routes)
+    )
+    admin_bundle = next(
+        spec
+        for spec in nr_plan.functions
+        if any(r.url_path == "/admin/page" for r in spec.routes)
+    )
+    bundle_names = {root_bundle.name, index_bundle.name, admin_bundle.name}
+    assert len(bundle_names) == 3
+    assert bundle_names.isdisjoint({"_bundles", "_bundles/index", "_bundles/admin"})
+    assert {f.name for f in nr_plan.functions} == bundle_names | {
+        "_bundles",
+        "_bundles/index",
+        "_bundles/admin",
+    }
+    assert {"src": "^/$", "dest": f"/{root_bundle.name}"} in nr_plan.routes
+    assert {"src": "^/index/items$", "dest": f"/{index_bundle.name}"} in nr_plan.routes
+    assert {"src": "^/admin/page$", "dest": f"/{admin_bundle.name}"} in nr_plan.routes
+
+    # Without conflicting user routes, root and index/ bundles still get distinct names.
+    root_and_index = tmp_path / "root_and_index"
+    write_project(
+        root_and_index,
+        {
+            "pyproject.toml": '[project]\nname = "root-index"\nversion = "0"\n',
+            "app/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/route.py": "def GET():\n    return {'root': True}\n",
+            "app/index/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/index/items/route.py": "def GET():\n    return {'items': []}\n",
+        },
+    )
+    ri_plan = plan_build(root_and_index)
+    assert {f.name for f in ri_plan.functions} == {"_bundles", "_bundles/index"}
+
+    # Isolated route under /_bundles.func/foo does not collide with root bundle's
+    # .func directory during planning or emission.
+    func_prefix_proj = tmp_path / "func_prefix_collision"
+    write_project(
+        func_prefix_proj,
+        {
+            "pyproject.toml": '[project]\nname = "func-prefix"\nversion = "0"\n',
+            "app/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/route.py": "def GET():\n    return {'root': True}\n",
+            "app/bundles_func/boundary.py": (
+                "from chano import Boundary\n"
+                "boundary = Boundary(segment='_bundles.func')\n"
+            ),
+            "app/bundles_func/foo/route.py": (
+                "isolate = True\ndef GET():\n    return {'foo': True}\n"
+            ),
+        },
+    )
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("vercel", "vercel"),
+        }
+    )
+    fp_plan = plan_build(
+        func_prefix_proj, platform=None, output=tmp_path / "func-prefix-out"
+    )
+    fp_bundle = next(
+        spec
+        for spec in fp_plan.functions
+        if any(r.url_path == "/" for r in spec.routes)
+    )
+    assert fp_bundle.name != "_bundles"
+    assert {f.name for f in fp_plan.functions} == {fp_bundle.name, "_bundles.func/foo"}
+    fp_out = emit_build(fp_plan)
+    assert (fp_out / "functions" / f"{fp_bundle.name}.func" / "index.py").is_file()
+    assert (fp_out / "functions" / "_bundles.func" / "foo.func" / "index.py").is_file()
+
+
+# @lat: [[tests#Opt-in bundling#Route-to-function map and deployed bundle app]]
+def test_build_bundle_route_map_and_deployed_app(
+    tmp_path: Path,
+    monkeypatch: Any,
+    isolated_project_imports: None,
+    stub_build_install: Any,
+    capsys: Any,
+):
+    project = tmp_path / "deploy_bundle"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "deploy-bundle"\nversion = "0"\n',
+            "app/route.py": "def GET():\n    return {'root': True}\n",
+            "app/_console/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/_console/incidents/route.py": (
+                "def GET():\n    return {'list': True}\n"
+            ),
+            "app/_console/incidents/id_/route.py": (
+                "def GET(id: int):\n    return {'id': id}\n"
+            ),
+            "app/_console/about/route.py": (
+                "prerender = True\ndef GET():\n    return {'about': True}\n"
+            ),
+        },
+    )
+
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("vercel", "vercel"),
+        }
+    )
+    monkeypatch.chdir(project)
+    out = tmp_path / "out"
+    cli_main(["build", "--platform", "native", "--output", str(out)])
+    stdout = capsys.readouterr().out
+
+    bundle_func_dirs = [
+        p.relative_to(out / "functions").as_posix().removesuffix(".func")
+        for p in (out / "functions").rglob("*.func")
+        if p.relative_to(out / "functions").as_posix() != "index.func"
+    ]
+    assert len(bundle_func_dirs) == 1
+    bundle_name = bundle_func_dirs[0]
+
+    # Route-to-function map is printed by `chano build`.
+    assert "Routes:" in stdout
+    assert any(
+        line.strip().startswith("/ ") and "-> index" in line
+        for line in stdout.splitlines()
+    )
+    assert any(
+        line.strip().startswith("/incidents ") and f"-> {bundle_name}" in line
+        for line in stdout.splitlines()
+    )
+    assert any(
+        line.strip().startswith("/incidents/{id}") and f"-> {bundle_name}" in line
+        for line in stdout.splitlines()
+    )
+
+    # Deployed bundle app serves each member route and returns 404 outside it.
+    func_dir = out / "functions" / f"{bundle_name}.func"
+    runner = (
+        "import asyncio, json, httpx, index\n"
+        "async def run():\n"
+        "    async with httpx.AsyncClient(\n"
+        "        transport=httpx.ASGITransport(app=index.app),\n"
+        '        base_url="http://test",\n'
+        "    ) as client:\n"
+        "        r1 = await client.get('/incidents')\n"
+        "        r2 = await client.get('/incidents/7')\n"
+        "        r3 = await client.get('/')\n"
+        "        r4 = await client.get('/missing')\n"
+        "        print(json.dumps([\n"
+        "            [r1.status_code, r1.json()],\n"
+        "            [r2.status_code, r2.json()],\n"
+        "            [r3.status_code, r3.json()],\n"
+        "            [r4.status_code, r4.json()],\n"
+        "        ]))\n"
+        "asyncio.run(run())\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", runner],
+        cwd=func_dir,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == [
+        [200, {"list": True}],
+        [200, {"id": 7}],
+        [404, {"detail": "Not Found"}],
+        [404, {"detail": "Not Found"}],
+    ]
+
+
+# @lat: [[tests#Build-resolved entrypoints#Built route entrypoints skip discovery]]
+def test_built_entrypoints_skip_discovery_and_sibling_boundaries(
+    tmp_path: Path,
+    isolated_project_imports: None,
+    stub_build_install: Any,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    import chano.routing as routing_module
+
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+        }
+    )
+
+    project = tmp_path / "resolved-build"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "resolved-build"\nversion = "0"\n',
+            "app/boundary.py": (
+                "from chano import Boundary\n"
+                "async def add_root(request, call_next):\n"
+                "    resp = await call_next(request)\n"
+                '    resp.headers["x-root"] = "1"\n'
+                "    return resp\n"
+                "boundary = Boundary(wrap=[add_root])\n"
+            ),
+            "app/good/route.py": 'def GET():\n    return {"good": True}\n',
+            "app/_console/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
+            ),
+            "app/_console/items/new/route.py": (
+                'def GET():\n    return {"item": "new"}\n'
+            ),
+            "app/_console/items/item_id_/route.py": (
+                'def GET(item_id: str):\n    return {"item": item_id}\n'
+            ),
+            "app/sibling/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary()\n"
+            ),
+            "app/sibling/route.py": 'def GET():\n    return {"sibling": True}\n',
+        },
+    )
+
+    out = build(project, platform=None, output=tmp_path / "out")
+
+    def fail_discover(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("discover_routes must not be called")
+
+    monkeypatch.setattr(routing_module, "discover_routes", fail_discover)
+
+    for func_rel in ("good", "_bundles/_console"):
+        func_dir = out / "functions" / f"{func_rel}.func"
+        # Simulate a sibling boundary whose dependency was tree-shaken out.
+        sibling_boundary = func_dir / "app" / "sibling" / "boundary.py"
+        sibling_boundary.unlink()
+        sibling_boundary.write_text('raise RuntimeError("sibling boom")\n')
+
+    def load_entrypoint(func_rel: str) -> Any:
+        entry = out / "functions" / f"{func_rel}.func" / "index.py"
+        ns: dict[str, Any] = {"__file__": str(entry), "__name__": "index"}
+        exec(compile(entry.read_text(), str(entry), "exec"), ns)
+        return ns["app"]
+
+    good_app = load_entrypoint("good")
+    good_resp = make_client(good_app)("GET", "/good")
+    assert good_resp.status_code == 200
+    assert good_resp.headers["x-root"] == "1"
+    assert good_resp.json() == {"good": True}
+
+    bundle_app = load_entrypoint("_bundles/_console")
+    bundle_client = make_client(bundle_app)
+    assert bundle_client("GET", "/items/new").json() == {"item": "new"}
+    assert bundle_client("GET", "/items/42").json() == {"item": "42"}
+    assert bundle_client("GET", "/good").status_code == 404
+
+
+# @lat: [[tests#Build-resolved entrypoints#Plan build avoids redundant discovery]]
+def test_plan_build_avoids_redundant_discovery_and_boundary_validation(
+    tmp_path: Path, isolated_project_imports: None, monkeypatch: pytest.MonkeyPatch
+):
+    import chano._primitives as primitives_module
+    import chano.build as build_module
+    import chano.queues as queues_module
+    import chano.routing as routing_module
+    import chano.schedules as schedules_module
+
+    project = tmp_path / "single-pass"
+    write_project(
+        project,
+        {
+            "pyproject.toml": '[project]\nname = "single-pass"\nversion = "0"\n',
+            "app/boundary.py": "from chano import Boundary\nboundary = Boundary()\n",
+            "app/items/boundary.py": (
+                "from chano import Boundary\nboundary = Boundary()\n"
+            ),
+            "app/items/route.py": 'def GET():\n    return {"items": []}\n',
+            "app/jobs/queue.py": (
+                'topic = "events"\ndef CONSUME(payload: dict):\n    return payload\n'
+            ),
+            "app/cleanup/schedule.py": (
+                'schedule = "0 * * * *"\ndef RUN():\n    return {"ok": True}\n'
+            ),
+        },
+    )
+
+    counts = {
+        "discover_routes": 0,
+        "load_all_queues": 0,
+        "load_all_schedules": 0,
+        "boundary_reads": 0,
+    }
+
+    orig_discover_routes = routing_module.discover_routes
+    orig_load_all_queues = queues_module.load_all_queues
+    orig_load_all_schedules = schedules_module.load_all_schedules
+    orig_read_boundary_segment = primitives_module.read_boundary_segment
+
+    def spy_discover_routes(*args: Any, **kwargs: Any) -> Any:
+        counts["discover_routes"] += 1
+        return orig_discover_routes(*args, **kwargs)
+
+    def spy_load_all_queues(*args: Any, **kwargs: Any) -> Any:
+        counts["load_all_queues"] += 1
+        return orig_load_all_queues(*args, **kwargs)
+
+    def spy_load_all_schedules(*args: Any, **kwargs: Any) -> Any:
+        counts["load_all_schedules"] += 1
+        return orig_load_all_schedules(*args, **kwargs)
+
+    def spy_read_boundary_segment(
+        app_dir: Path, directory: Path, cache: Any = None, **kwargs: Any
+    ) -> str | None:
+        if cache is None or directory not in cache:
+            counts["boundary_reads"] += 1
+        return orig_read_boundary_segment(app_dir, directory, cache, **kwargs)
+
+    monkeypatch.setattr(build_module, "discover_routes", spy_discover_routes)
+    monkeypatch.setattr(routing_module, "discover_routes", spy_discover_routes)
+    monkeypatch.setattr(build_module, "load_all_queues", spy_load_all_queues)
+    monkeypatch.setattr(routing_module, "load_all_queues", spy_load_all_queues)
+    monkeypatch.setattr(build_module, "load_all_schedules", spy_load_all_schedules)
+    monkeypatch.setattr(routing_module, "load_all_schedules", spy_load_all_schedules)
+    monkeypatch.setattr(
+        primitives_module, "read_boundary_segment", spy_read_boundary_segment
+    )
+    monkeypatch.setattr(
+        routing_module, "read_boundary_segment", spy_read_boundary_segment
+    )
+
+    plan = plan_build(project, platform=None)
+    assert [spec.name for spec in plan.functions] == [
+        "items",
+        "_queues/jobs",
+        "_schedules/cleanup",
+    ]
+    assert counts["discover_routes"] == 1
+    assert counts["load_all_queues"] == 1
+    assert counts["load_all_schedules"] == 1
+    # Only the visited directories (app/, app/items/, app/jobs/, app/cleanup/)
+    # are checked once each — never re-validated across routes/queues/schedules.
+    assert counts["boundary_reads"] <= 4
+
+    # A subsequent plan_build on the same project sees filesystem changes
+    # (proving the cache is per-build, not process-global).
+    new_route = project / "app" / "health" / "route.py"
+    new_route.parent.mkdir(parents=True, exist_ok=True)
+    new_route.write_text('def GET():\n    return {"ok": True}\n')
+    plan2 = plan_build(project, platform=None)
+    assert "health" in {spec.name for spec in plan2.functions}
