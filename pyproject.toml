@@ -29,7 +29,7 @@ chano-htmx = { workspace = true }
 htmx-incidents = { path = "examples/htmx-incidents" }
 
 [tool.pytest.ini_options]
-testpaths = ["packages/chano/tests", "packages/chano-htmx/tests"]
+testpaths = ["packages/chano/tests", "packages/chano-htmx/tests", "apps/site/tests"]
 markers = [
     "slow: tests that invoke real uv or full example/workspace builds",
 ]
