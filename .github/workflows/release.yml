@@ -123,7 +123,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG_NAME" dist/* \
+          version=${TAG_NAME##*-v}
+          version=${version#v}
+          flags=()
+          if [[ $version =~ (a|b|rc)[0-9]+ ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$TAG_NAME" dist/* "${flags[@]}" \
             --repo "$GITHUB_REPOSITORY" \
             --draft \
             --title "$TAG_NAME" \

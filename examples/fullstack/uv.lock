@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 
 [options]
@@ -13,7 +13,7 @@ members = [
 
 [[package]]
 name = "chano"
-version = "1.0.0a2"
+version = "1.0.0a3"
 source = { editable = "../../packages/chano" }
 dependencies = [
     { name = "msgspec" },
