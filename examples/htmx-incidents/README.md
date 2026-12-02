@@ -1,6 +1,6 @@
 # Pulse — Full-Stack Serverless Incident Command (`chano` + `chano-htmx` + HTMX 4)
 
-> **Design stress-test example** written against the revised `chano` + `chano-htmx` representations, layouts, bundling, and valid Python module directory design (see [`docs/htmx-spec.md`](../../docs/htmx-spec.md), [`docs/htmx-plan.md`](../../docs/htmx-plan.md), and [`docs/valid-python-modules-spec.md`](../../docs/valid-python-modules-spec.md)).
+> **Design stress-test example** written against the revised `chano` + `chano-htmx` representations, layouts, bundling, and valid Python module directory design (see [`lat.md/representations.md`](../../lat.md/representations.md) and [`lat.md/routing.md`](../../lat.md/routing.md) for the implemented behavior).
 
 **Pulse** is an Incident & Status Page Command Center (Linear + Incident.io + Statuspage) built to exercise Chano's multi-representation, hypermedia, colocated views, and serverless primitives in a realistic web application.
 
