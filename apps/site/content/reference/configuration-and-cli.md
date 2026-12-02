@@ -97,7 +97,7 @@ uv run chano routes [--app app]
 
 ### `chano queue`
 
-Inspect or deliver messages to local `app/**/queue.py` consumers:
+Inspect or deliver messages to local `app/**/queue.py` consumers that export a `QueueConfig` as `queue`:
 
 ```sh
 uv run chano queue list [--app app]
@@ -115,7 +115,7 @@ During `chano dev`, Chano also exposes a hidden `POST {base_path}/_chano/queues/
 
 ### `chano schedule`
 
-Inspect or run local `app/**/schedule.py` jobs:
+Inspect or run local `app/**/schedule.py` jobs that export a `ScheduleConfig` as `schedule`:
 
 ```sh
 uv run chano schedule list [--app app]

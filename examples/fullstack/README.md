@@ -18,6 +18,9 @@ a uv workspace.
   `/api/hello.txt`).
 - `frontend/` — minimal Next.js App Router app serving `/`.
 
+The backend uses handler-only routes. Set `route = RouteConfig(...)` beside a
+handler only when that route needs cache or deployment settings.
+
 ## Local development
 
 Install frontend dependencies once, then run both services together with the

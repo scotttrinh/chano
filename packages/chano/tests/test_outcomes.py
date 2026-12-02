@@ -726,7 +726,11 @@ def test_boundary_openapi_recover_replaces_422():
 
 def test_local_schedule_runner_ignores_boundary(tmp_path, isolated_project_imports):
     app_dir = tmp_path / "app"
-    schedule_module = "from chano.status import NotFound\nschedule = '0 * * * *'\n"
+    schedule_module = (
+        "from chano import ScheduleConfig\n"
+        "from chano.status import NotFound\n"
+        "schedule = ScheduleConfig(cron='0 * * * *')\n"
+    )
     write_project(
         app_dir,
         {

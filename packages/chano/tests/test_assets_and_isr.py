@@ -12,13 +12,15 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from chano import static_url
+from chano import create_app, static_url
 from chano.build import build
-from tests.helpers import EXAMPLE, HOST_PYTHON, invoke, write_project
+from tests.helpers import EXAMPLE, HOST_PYTHON, invoke, make_client, write_project
 
 
 @pytest.mark.slow
-def test_asset_hook_prerender_and_isr_share_one_versioned_url(tmp_path):
+def test_asset_hook_prerender_and_isr_share_one_versioned_url(
+    tmp_path, isolated_project_imports
+):
     (tmp_path / "packages").mkdir()
     (tmp_path / "packages/chano").symlink_to(Path(__file__).resolve().parents[1])
     page = (
@@ -53,20 +55,35 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(tmp_path):
                 'layout = Layout(shell, match=match, vary=("x-partial",))\n'
                 "boundary = Boundary(layouts=[layout], bundle=True)\n"
             ),
-            "app/route.py": "prerender = True\n"
+            "app/route.py": (
+                "from chano import Prerender, RouteConfig\n"
+                "route = RouteConfig(cache=Prerender())\n"
+            )
             + page
             + '\ndef POST(): return {"saved": True}\n',
-            "app/live/route.py": 'revalidate = 30.5\nbypass_token = "refresh"\n' + page,
-            "app/feed/route.py": 'prerender = True\ndef GET(): return {"posts": 3}',
+            "app/live/route.py": (
+                "from datetime import timedelta\n"
+                "from chano import Revalidate, RouteConfig\n"
+                "route = RouteConfig(cache=Revalidate(after=timedelta(seconds=30.5), "
+                'bypass_token="refresh"), max_duration=timedelta(seconds=40))\n'
+            )
+            + page,
+            "app/feed/route.py": (
+                "from chano import Prerender, RouteConfig\n"
+                "route = RouteConfig(cache=Prerender())\n"
+                'def GET(): return {"posts": 3}'
+            ),
             "app/notes/route.py": (
                 "from chano import represent_markdown\nfrom chano.status import OK\n"
-                "prerender = True\n"
+                "from chano import Prerender, RouteConfig\n"
+                "route = RouteConfig(cache=Prerender())\n"
                 '@represent_markdown(lambda title: f"# {title}")\n'
                 'def GET() -> OK[str]: return OK("Release notes")'
             ),
             "app/about/route.py": (
                 "from chano import represent_html\nfrom chano.status import OK\n"
-                "prerender = True\n"
+                "from chano import Prerender, RouteConfig\n"
+                "route = RouteConfig(cache=Prerender())\n"
                 '@represent_html(lambda title: f"<h1>{title}</h1>")\n'
                 'def GET() -> OK[str]: return OK("About")'
             ),
@@ -74,7 +91,9 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(tmp_path):
                 'from chano import Boundary\nboundary = Boundary(segment="status.json")'
             ),
             "app/status_json/route.py": (
-                "from chano import Request\nprerender = True\n"
+                "from chano import Request\n"
+                "from chano import Prerender, RouteConfig\n"
+                "route = RouteConfig(cache=Prerender())\n"
                 "def GET(request: Request):\n"
                 '    return {"accept": request.headers["accept"]}'
             ),
@@ -134,6 +153,7 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(tmp_path):
             assert rule["dest"] == dest
             assert rule["headers"]["Vary"] == "Accept"
 
+    dev = make_client(create_app(project / "app"))
     for method, accept, status in [
         ("GET", "text/html", 406),
         ("GET", "application/json;q=0,*/*", 406),
@@ -149,14 +169,22 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(tmp_path):
         )
         assert res["statusCode"] == status
         assert {k.lower(): v for k, v in res["headers"].items()}["vary"] == ["Accept"]
+        local = dev(method, path, headers={"accept": accept})
+        assert local.status_code == status
         if method == "HEAD":
-            assert not res["body"]
+            assert not res["body"] and not local.content
         elif status == 200:
             # The response captures the build request, not this request's header.
             assert res["body"].encode() == (static / "status.json").read_bytes()
     assert json.loads(
         (out / "functions/web/live.prerender-config.json").read_bytes()
     ) == {"expiration": 30.5, "bypassToken": "refresh"}
+    assert (
+        json.loads((out / "functions/web/live.func/.vc-config.json").read_text())[
+            "maxDuration"
+        ]
+        == 40
+    )
     live = invoke(
         out,
         "web/live",
@@ -218,13 +246,13 @@ def test_missing_asset_is_unversioned_in_dev_but_an_error_in_deployed_manifest(
 @pytest.mark.parametrize(
     ("segment", "settings", "reason"),
     [
-        ("id_", "prerender = True", "prerender"),
-        ("status", "revalidate = True", "revalidate"),
-        ("status", "revalidate = float('nan')", "revalidate"),
-        ("status", "revalidate = float('inf')", "revalidate"),
-        ("status", "prerender = True\nrevalidate = 30", "prerender"),
-        ("status", 'bypass_token = "refresh"', "revalidate"),
-        ("status", 'revalidate = 10\nbypass_token = " "', "bypass_token"),
+        ("id_", "Prerender()", "Prerender"),
+        ("status", "Revalidate(after=True)", "after"),
+        ("status", "Revalidate(after=float('nan'))", "after"),
+        ("status", "Revalidate(after=float('inf'))", "after"),
+        ("status", "Revalidate(after=1e100)", "after"),
+        ("status", "Revalidate(after=4e-7)", "after"),
+        ("status", 'Revalidate(after=10, bypass_token=" ")', "bypass_token"),
     ],
 )
 def test_cache_settings_rejected_before_deploy(
@@ -234,7 +262,10 @@ def test_cache_settings_rejected_before_deploy(
         tmp_path,
         {
             "pyproject.toml": "",
-            f"app/{segment}/route.py": settings + "\ndef GET(): return 1",
+            f"app/{segment}/route.py": (
+                "from chano import Prerender, Revalidate, RouteConfig\n"
+                f"route = RouteConfig(cache={settings})\ndef GET(): return 1"
+            ),
         },
     )
     with pytest.raises(ValueError, match=reason):
@@ -249,7 +280,10 @@ def test_prerender_refuses_to_shadow_public_assets_through_symlink_aliases(
         {
             "pyproject.toml": "",
             "assets/report.json": "source",
-            "app/b/report/route.py": "prerender = True\ndef GET(): return 1",
+            "app/b/report/route.py": (
+                "from chano import Prerender, RouteConfig\n"
+                "route = RouteConfig(cache=Prerender())\ndef GET(): return 1"
+            ),
         },
     )
     (project / "public").mkdir()
@@ -259,7 +293,16 @@ def test_prerender_refuses_to_shadow_public_assets_through_symlink_aliases(
         build(project)
 
 
-@pytest.mark.parametrize("competing", ["", "prerender = True\n"])
+@pytest.mark.parametrize(
+    "competing",
+    [
+        "",
+        (
+            "from chano import Prerender, RouteConfig\n"
+            "route = RouteConfig(cache=Prerender())\n"
+        ),
+    ],
+)
 def test_prerender_refuses_to_shadow_another_route(
     tmp_path, isolated_project_imports, competing
 ):
@@ -267,7 +310,10 @@ def test_prerender_refuses_to_shadow_another_route(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/report/route.py": "prerender = True\ndef GET(): return {}",
+            "app/report/route.py": (
+                "from chano import Prerender, RouteConfig\n"
+                "route = RouteConfig(cache=Prerender())\ndef GET(): return {}"
+            ),
             "app/dotted/boundary.py": (
                 'from chano import Boundary\nboundary = Boundary(segment="report.json")'
             ),
@@ -343,7 +389,19 @@ def test_dev_terminates_watcher_process_group(tmp_path: Path):
     assert not alive
 
 
-@pytest.mark.parametrize("cache_line", ["prerender = True", "revalidate = 60"])
+@pytest.mark.parametrize(
+    "cache_line",
+    [
+        (
+            "from chano import Prerender, RouteConfig\n"
+            "route = RouteConfig(cache=Prerender())"
+        ),
+        (
+            "from chano import Revalidate, RouteConfig\n"
+            "route = RouteConfig(cache=Revalidate(after=60))"
+        ),
+    ],
+)
 def test_cached_route_rejects_multiple_representations(
     tmp_path: Path, isolated_project_imports: None, cache_line: str
 ):
@@ -387,7 +445,8 @@ def test_cached_route_rejects_differing_get_and_head_representations(
     route_file.write_text(
         "from chano import represent_html\n"
         "from chano.status import OK\n\n"
-        "revalidate = 60\n\n"
+        "from chano import Revalidate, RouteConfig\n"
+        "route = RouteConfig(cache=Revalidate(after=60))\n\n"
         "def status_html(data: dict[str, str]) -> str:\n"
         "    return f'<p>{data[\"ok\"]}</p>'\n\n"
         "async def GET() -> dict[str, str]:\n"

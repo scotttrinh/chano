@@ -26,7 +26,7 @@ def status_page_view(status: StatusPage) -> Rendered[PageMeta]:
                     "Pulse Status"
                 ],
                 h.p(class_="text-xs opacity-60 font-mono")[
-                    f"ISR snapshot generated at {status.generated_at} (revalidate = 60s)"
+                    f"ISR snapshot generated at {status.generated_at} (one-minute cache)"
                 ],
             ],
             h.div(class_="flex items-center gap-2")[

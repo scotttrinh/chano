@@ -1,26 +1,22 @@
 """Vercel Schedules support via ``app/**/schedule.py`` private jobs.
 
-A ``schedule.py`` module exports a ``RUN`` handler (sync or async, with
-``Depends()`` support) and module-level ``schedule`` (a 5-field cron
-expression), plus optional ``timezone`` (IANA name such as ``"UTC"`` or
-``"America/New_York"``), optional ``name`` (Vercel schedule identifier), and
-standard Vercel function options (``max_duration``, ``memory``, ``regions``,
-``include``). Private schedule functions are never exposed as public HTTP
-routes or documented in OpenAPI; at build time they emit a
+Each ``schedule.py`` exports ``schedule = ScheduleConfig(cron=...)`` beside a
+sync or async ``RUN`` handler. The declaration can also set an IANA timezone,
+an explicit schedule name, and function settings. Scheduled jobs have no public HTTP
+route or OpenAPI operation. At build time they emit a
 ``{"type": "schedule/v1beta"}`` trigger marker in ``.vc-config.json`` and a
 top-level ``schedules`` entry in ``config.json``.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from chano._durations import _SettingError
 from chano._primitives import (
     AppDiscoveryCache,
     discover_app_files,
@@ -35,22 +31,12 @@ from chano.app import (
     EndpointASGIApp,
     _after_scope,
 )
+from chano.module_config import ScheduleConfig, _validate_schedule_name
 from chano.params import Endpoint
 
 SCHEDULE_FILE = "schedule.py"
 SCHEDULE_FUNCTION_PREFIX = "_schedules"
 SCHEDULE_TRIGGER_TYPE = "schedule/v1beta"
-
-# Vercel static schedule names: 1-256 chars, ASCII alnum start, only [A-Za-z0-9._-].
-SCHEDULE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
-_CRON_TOKEN_RE = re.compile(r"^[0-9*,/-]+$")
-_CRON_FIELD_BOUNDS: tuple[tuple[str, int, int], ...] = (
-    ("minute", 0, 59),
-    ("hour", 0, 23),
-    ("day-of-month", 1, 31),
-    ("month", 1, 12),
-    ("day-of-week", 0, 7),
-)
 
 
 class ScheduleNotFoundError(LookupError):
@@ -73,149 +59,24 @@ class ScheduleJob:
 
 
 @dataclass(frozen=True)
-class ScheduleTrigger:
-    """Validated Vercel Schedule configuration from ``schedule.py``."""
-
-    schedule: str
-    timezone: str | None = None
-
-    def to_vc_trigger(self) -> dict[str, object]:
-        """Return the ``.vc-config.json`` ``experimentalTriggers`` marker."""
-        return {"type": SCHEDULE_TRIGGER_TYPE}
-
-
-@dataclass(frozen=True)
 class LoadedSchedule:
     """A discovered ``schedule.py`` job with validated config and ``Endpoint``."""
 
     spec: ScheduleJob
     schedule_name: str
     """Stable Vercel schedule key in ``config.json["schedules"]``."""
-    trigger: ScheduleTrigger
+    config: ScheduleConfig
     endpoint: Endpoint
-    module: ModuleType
 
     def to_config_schedule(self) -> dict[str, str]:
         """Return the ``config.json["schedules"][name]`` entry."""
         entry: dict[str, str] = {
-            "schedule": self.trigger.schedule,
+            "schedule": self.config.cron,
             "function": self.spec.function,
         }
-        if self.trigger.timezone is not None:
-            entry["timezone"] = self.trigger.timezone
+        if self.config.timezone is not None:
+            entry["timezone"] = self.config.timezone
         return entry
-
-
-def _validate_cron_field(
-    field: str, label: str, minimum: int, maximum: int, file: Path
-) -> None:
-    if not field or not _CRON_TOKEN_RE.fullmatch(field):
-        raise ValueError(
-            f"invalid `schedule` in {file}: invalid {label} field {field!r}"
-        )
-    for item in field.split(","):
-        if not item:
-            raise ValueError(
-                f"invalid `schedule` in {file}: empty item in {label} field {field!r}"
-            )
-        if "/" in item:
-            parts = item.split("/")
-            if len(parts) != 2 or not parts[0] or not parts[1].isdigit():
-                raise ValueError(
-                    f"invalid `schedule` in {file}: invalid step in {label} "
-                    f"field {item!r}"
-                )
-            base, step_str = parts
-            step = int(step_str)
-            if step < 1:
-                raise ValueError(
-                    f"invalid `schedule` in {file}: step must be >= 1 in {label} "
-                    f"field {item!r}"
-                )
-        else:
-            base = item
-
-        if base == "*":
-            continue
-        if "-" in base:
-            bounds = base.split("-")
-            if len(bounds) != 2 or not bounds[0].isdigit() or not bounds[1].isdigit():
-                raise ValueError(
-                    f"invalid `schedule` in {file}: invalid range in {label} "
-                    f"field {item!r}"
-                )
-            start, end = int(bounds[0]), int(bounds[1])
-            if start < minimum or end > maximum or start > end:
-                raise ValueError(
-                    f"invalid `schedule` in {file}: {label} range {base!r} out of "
-                    f"bounds ({minimum}-{maximum})"
-                )
-        elif base.isdigit():
-            value = int(base)
-            if value < minimum or value > maximum:
-                raise ValueError(
-                    f"invalid `schedule` in {file}: {label} value {value} out of "
-                    f"bounds ({minimum}-{maximum})"
-                )
-        else:
-            raise ValueError(
-                f"invalid `schedule` in {file}: invalid {label} token {item!r}"
-            )
-
-
-def validate_cron(schedule: object, file: Path) -> str:
-    """Validate a 5-field Vercel cron expression (syntax, ranges, and DOM/DOW)."""
-    if not isinstance(schedule, str) or not schedule.strip():
-        raise ValueError(
-            f"invalid `schedule` in {file}: expected a 5-field cron expression, "
-            f"got {schedule!r}"
-        )
-    fields = schedule.split()
-    if len(fields) != 5:
-        raise ValueError(
-            f"invalid `schedule` in {file}: expected a 5-field cron expression, "
-            f"got {schedule!r}"
-        )
-    for field, (label, minimum, maximum) in zip(
-        fields, _CRON_FIELD_BOUNDS, strict=True
-    ):
-        _validate_cron_field(field, label, minimum, maximum, file)
-    # Vercel rejects cron expressions that constrain both day-of-month and day-of-week.
-    if fields[2] != "*" and fields[4] != "*":
-        raise ValueError(
-            f"invalid `schedule` in {file}: cron expression cannot constrain both "
-            f"day-of-month ({fields[2]!r}) and day-of-week ({fields[4]!r})"
-        )
-    return " ".join(fields)
-
-
-def validate_timezone(timezone: object, file: Path) -> str:
-    """Validate an IANA timezone name."""
-    if not isinstance(timezone, str) or not timezone.strip():
-        raise ValueError(
-            f"invalid `timezone` in {file}: expected a non-empty IANA timezone "
-            f"string, got {timezone!r}"
-        )
-    tz = timezone.strip()
-    try:
-        ZoneInfo(tz)
-    except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
-        raise ValueError(
-            f"invalid `timezone` in {file}: unknown IANA timezone {tz!r}"
-        ) from exc
-    return tz
-
-
-def validate_schedule_name(name: object, file: Path) -> str:
-    """Validate a Vercel static schedule identifier (1-256 chars, alnum start,
-    only ``[A-Za-z0-9._-]``)."""
-    if not isinstance(name, str) or not SCHEDULE_NAME_RE.fullmatch(name):
-        raise ValueError(
-            f"invalid schedule name {name!r} in {file}: must be 1-256 characters, "
-            "start with an ASCII letter or digit, and contain only ASCII letters, "
-            "digits, '.', '_', and '-'"
-        )
-    return name
 
 
 def discover_schedules(
@@ -236,35 +97,33 @@ def discover_schedules(
     ]
 
 
-def read_schedule_trigger(module: ModuleType, file: Path) -> ScheduleTrigger:
-    """Validate and return the ``ScheduleTrigger`` declared by ``module``."""
-    cron = validate_cron(getattr(module, "schedule", None), file)
-    timezone: str | None = None
-    if hasattr(module, "timezone") and module.timezone is not None:
-        timezone = validate_timezone(module.timezone, file)
-    return ScheduleTrigger(schedule=cron, timezone=timezone)
-
-
-def _read_schedule_name(module: ModuleType, job: ScheduleJob) -> str:
-    if hasattr(module, "name") and module.name is not None:
-        return validate_schedule_name(module.name, job.file)
-    derived = job.name.replace("/", "-")
-    return validate_schedule_name(derived, job.file)
+# @lat: [[platform#Scheduled jobs]]
+def _read_schedule_config(module: ModuleType, file: Path) -> ScheduleConfig:
+    config = vars(module).get("schedule")
+    if not isinstance(config, ScheduleConfig):
+        raise TypeError(
+            f"invalid `schedule` in {file}: expected ScheduleConfig, got {config!r}"
+        )
+    return config
 
 
 def load_schedule(job: ScheduleJob) -> LoadedSchedule:
     """Import ``job`` and validate its ``RUN`` handler and schedule config."""
     module = job.load()
     handler = validate_handler(module, "RUN", job.file, kind_plural="schedule handlers")
-    trigger = read_schedule_trigger(module, job.file)
-    schedule_name = _read_schedule_name(module, job)
+    config = _read_schedule_config(module, job.file)
+    schedule_name = config.name
+    if schedule_name is None:
+        try:
+            schedule_name = _validate_schedule_name(job.name.replace("/", "-"))
+        except _SettingError as exc:
+            raise ValueError(f"{job.file}: {exc}") from exc
     endpoint = Endpoint(handler, set())
     return LoadedSchedule(
         spec=job,
         schedule_name=schedule_name,
-        trigger=trigger,
+        config=config,
         endpoint=endpoint,
-        module=module,
     )
 
 

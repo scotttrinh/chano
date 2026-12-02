@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 
 import httpx
 import msgspec
@@ -30,9 +31,12 @@ def test_rendered_event_stream_carries_html_fragments_and_escaped_text():
                         Markup("<li>saved</li>"),
                         "<em>A & B</em>",
                         Partial("A & B", target="#count"),
-                    )
+                    ),
+                    retry=timedelta(seconds=1.5),
                 ),
-                sync_sse_fragment("<p>done</p>", event="done", id="2", retry=3000),
+                sync_sse_fragment(
+                    "<p>done</p>", event="done", id="2", retry=timedelta(seconds=3)
+                ),
             ]
         )
 
@@ -46,7 +50,8 @@ def test_rendered_event_stream_carries_html_fragments_and_escaped_text():
             assert res.headers["content-type"].startswith("text/event-stream")
             first, last = res.text.strip().split("\n\n")
             assert (
-                first == "data: <li>saved</li>&lt;em&gt;A &amp; B&lt;/em&gt;"
+                first
+                == "retry: 1500\ndata: <li>saved</li>&lt;em&gt;A &amp; B&lt;/em&gt;"
                 '<hx-partial hx-target="#count">A &amp; B</hx-partial>'
             )
             assert set(last.splitlines()) == {

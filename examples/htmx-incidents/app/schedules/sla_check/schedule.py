@@ -6,9 +6,9 @@ import logging
 
 from store import store
 
-schedule = "*/15 * * * *"
-timezone = "UTC"
-name = "pulse-sla-check"
+from chano import ScheduleConfig
+
+schedule = ScheduleConfig(cron="*/15 * * * *", timezone="UTC", name="pulse-sla-check")
 
 log = logging.getLogger("pulse.schedule.sla_check")
 

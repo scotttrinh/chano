@@ -37,7 +37,7 @@ class FunctionSpec:
     trace_roots: tuple[Path, ...] = ()
     """Project source files traced for this function."""
     include: tuple[str, ...] = ()
-    """PEP 503 normalized distribution names from module-level ``include``."""
+    """Normalized distribution names from the typed declaration's ``include``."""
     required_distributions: tuple[str, ...] = ()
     """Distributions that MUST exist in the build store for this function."""
     source_file: Path | None = None
@@ -425,7 +425,8 @@ def _resolve_shaken_reasons(
         (name, f"traced from {' -> '.join(chain)}") for name, chain in traced.items()
     )
     seeds.extend(
-        (name, f"listed in route include ({route_label})") for name in spec.include
+        (name, f"listed in module config include ({route_label})")
+        for name in spec.include
     )
     seeds.extend((name, "listed in [tool.chano] include") for name in config.include)
     return _resolve_closure_with_reasons(seeds, store)

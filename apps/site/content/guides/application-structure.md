@@ -170,6 +170,7 @@ For token streams or live updates, return `StreamingResponse` or `SSEResponse`:
 
 ```python
 import asyncio
+from datetime import timedelta
 
 from chano import SSEResponse, ServerSentEvent
 
@@ -181,7 +182,7 @@ async def event_stream():
 
 
 async def GET():
-    return SSEResponse(event_stream(), ping=15)
+    return SSEResponse(event_stream(), ping=timedelta(seconds=15))
 ```
 
 `SSEResponse` sets `content-type: text/event-stream` and `cache-control: no-cache`, JSON-encodes structured payloads automatically, and sends `: ping` keepalive comments when `ping` is set. On client disconnect, Chano cancels the producer and closes the iterator cleanly.
@@ -192,16 +193,20 @@ Beyond HTTP `route.py` endpoints, Chano compiles Vercel Queues, Schedules, and W
 
 ### Queue consumers (`queue.py`)
 
-Add a `queue.py` file anywhere under `app/` exporting `topic` and a `CONSUME` handler (sync or async). Typed parameters bind from the JSON message payload, and `Depends()` and `after()` work just like HTTP routes. Ancestor `boundary.py` files apply to HTTP routes only and are ignored by `queue.py`:
+Add a `queue.py` file anywhere under `app/` exporting `queue = QueueConfig(topic=...)` and a `CONSUME` handler (sync or async). Typed parameters bind from the JSON message payload, and `Depends()` and `after()` work just like HTTP routes. Ancestor `boundary.py` files apply to HTTP routes only and are ignored by `queue.py`:
 
 ```python
 # app/orders/queue.py
+from datetime import timedelta
 from msgspec import Struct
+from chano import QueueConfig
 
-topic = "orders-created"
-consumer = "billing"
-retry_after = 30
-max_concurrency = 5
+queue = QueueConfig(
+    topic="orders-created",
+    consumer="billing",
+    retry_after=timedelta(seconds=30),
+    max_concurrency=5,
+)
 
 
 class OrderEvent(Struct):
@@ -217,12 +222,13 @@ Test consumers locally with `uv run chano queue list` and `uv run chano queue se
 
 ### Scheduled jobs (`schedule.py`)
 
-Add a `schedule.py` file exporting a 5-field cron `schedule` and a `RUN` handler for a private scheduled function (with optional `timezone` and `name`):
+Add a `schedule.py` file exporting `schedule = ScheduleConfig(cron=...)` and a `RUN` handler for a private scheduled function (with optional `timezone` and `name`):
 
 ```python
 # app/reports/daily/schedule.py
-schedule = "0 9 * * *"
-timezone = "America/New_York"
+from chano import ScheduleConfig
+
+schedule = ScheduleConfig(cron="0 9 * * *", timezone="America/New_York")
 
 
 async def RUN():

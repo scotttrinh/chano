@@ -305,8 +305,8 @@ def render_landing(page: Page) -> str:
           <div class="vbg-custom-pillar">
             <h3 class="vbg-heading-16">One function per route by default</h3>
             <p>
-              Bundle related routes with a boundary, or set <code>isolate = True</code>
-              to keep a route in its own function.
+              Bundle related routes with a boundary, or use
+              <code>RouteConfig(isolate=True)</code> for a separate function.
             </p>
           </div>
           <div class="vbg-custom-pillar">

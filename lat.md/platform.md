@@ -4,15 +4,15 @@ Queue consumers and scheduled jobs live in the app tree but are not public HTTP 
 
 ## Queue delivery
 
-A `queue.py` exports `CONSUME` and declares a topic. [[packages/chano/src/chano/queues.py#load_all_queues|Consumer registration]] rejects overlapping exact or wildcard topics within one consumer group; distinct groups can receive the same message.
+A `queue.py` exports `CONSUME` and [[packages/chano/src/chano/module_config.py#QueueConfig|`queue = QueueConfig(topic=...)`]]. [[packages/chano/src/chano/queues.py#load_all_queues|Consumer registration]] rejects overlapping exact or wildcard topics within one consumer group; distinct groups can receive the same message.
 
 [[packages/chano/src/chano/routing.py#_wire_dev_queues|Local dispatch]] matches the topic and optional group, then invokes consumers with the message as the request body.
 
-[[packages/chano/src/chano/build.py#_plan_queue_function|The build]] emits a private function with its queue trigger. [[packages/chano/src/chano/queues.py#create_queue_app|The deployed queue adapter]] registers the consumer with the SDK: the SDK owns leases and acknowledgement. [[packages/chano/src/chano/queues.py#_make_queue_subscriber|The subscriber]] raises on a failure or error response so the SDK can retry it. A local invocation calls the handler without simulating that protocol.
+[[packages/chano/src/chano/build.py#_plan_queue_function|The build]] emits a private function with its queue trigger. [[packages/chano/src/chano/queues.py#create_queue_app|The deployed queue adapter]] registers the consumer with the SDK: the SDK owns leases and acknowledgement. Both the build trigger and SDK subscriber use the same escaped consumer name and whole-second durations. [[packages/chano/src/chano/queues.py#_make_queue_subscriber|The subscriber]] raises on a failure or error response so the SDK can retry it. A local invocation calls the handler without simulating that protocol.
 
 ## Scheduled jobs
 
-A `schedule.py` exports `RUN` and declares a five-field cron expression with an optional IANA timezone. [[packages/chano/src/chano/schedules.py#load_schedule|The schedule loader]] validates the declaration and binds the handler as an endpoint.
+A `schedule.py` exports `RUN` and [[packages/chano/src/chano/module_config.py#ScheduleConfig|`schedule = ScheduleConfig(cron=...)`]], with optional IANA timezone and name. The path supplies a name only when it is omitted. [[packages/chano/src/chano/schedules.py#load_schedule|The schedule loader]] validates the declaration and binds the handler as an endpoint.
 
 [[packages/chano/src/chano/schedules.py#resolve_schedule|Local invocation]] selects a job by schedule name, logical path, or function path; it does not start a cron scheduler.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import re
+from datetime import timedelta
 from html.parser import HTMLParser
 from typing import Any, Self, TypedDict, cast
 
@@ -296,13 +297,13 @@ async def sse_fragment(
     *,
     event: str | None = None,
     id: str | None = None,
-    retry: int | None = None,
+    retry: int | timedelta | None = None,
 ) -> ServerSentEvent:
     """Format already-rendered HTML markup as a ``ServerSentEvent``.
 
     Defaults to an unnamed event (``event=None``), which HTMX 4's ``hx-sse``
     swaps directly into the target element. Pass ``event`` to dispatch a named
-    DOM event instead.
+    DOM event instead. ``retry`` takes whole milliseconds or a ``timedelta``.
     """
     return ServerSentEvent(data=_format_markup(data), event=event, id=id, retry=retry)
 
@@ -312,7 +313,7 @@ def sync_sse_fragment(
     *,
     event: str | None = None,
     id: str | None = None,
-    retry: int | None = None,
+    retry: int | timedelta | None = None,
 ) -> ServerSentEvent:
     """Format already-rendered HTML markup as a ``ServerSentEvent`` synchronously."""
     return ServerSentEvent(data=_format_markup(data), event=event, id=id, retry=retry)

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from socket import socket
 from typing import TYPE_CHECKING
@@ -108,7 +109,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="path to app directory",
     )
 
-    queue_cmd = commands.add_parser("queue", help="inspect or invoke local queues")
+    queue_cmd = commands.add_parser(
+        "queue",
+        help="inspect or invoke local queues",
+        description="Inspect or invoke local QueueConfig consumers.",
+    )
     queue_sub = queue_cmd.add_subparsers(dest="queue_command", required=True)
 
     queue_list = queue_sub.add_parser("list", help="list discovered queue consumers")
@@ -132,7 +137,9 @@ def _build_parser() -> argparse.ArgumentParser:
     queue_send.add_argument("--app", default="app", help="path to app directory")
 
     schedule_cmd = commands.add_parser(
-        "schedule", help="inspect or run local schedules"
+        "schedule",
+        help="inspect or run local schedules",
+        description="Inspect or run local ScheduleConfig jobs.",
     )
     schedule_sub = schedule_cmd.add_subparsers(dest="schedule_command", required=True)
 
@@ -146,6 +153,9 @@ def _build_parser() -> argparse.ArgumentParser:
     schedule_run.add_argument("--app", default="app", help="path to app directory")
 
     return parser
+
+
+_WATCHER_GRACE = timedelta(seconds=5)
 
 
 def _spawn_watcher(command: str, cwd: Path) -> subprocess.Popen[bytes]:
@@ -174,7 +184,7 @@ def _stop_watcher(proc: subprocess.Popen[bytes]) -> None:
         except ProcessLookupError:
             return
         try:
-            proc.wait(timeout=5)
+            proc.wait(timeout=_WATCHER_GRACE.total_seconds())
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
@@ -184,7 +194,7 @@ def _stop_watcher(proc: subprocess.Popen[bytes]) -> None:
         return
     proc.terminate()
     try:
-        proc.wait(timeout=5)
+        proc.wait(timeout=_WATCHER_GRACE.total_seconds())
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
@@ -324,7 +334,7 @@ def _cmd_queue(args: argparse.Namespace) -> None:
             return
         for item in queues:
             print(
-                f"{item.trigger.topic}\tconsumer={item.trigger.consumer}\t"
+                f"{item.config.topic}\tconsumer={item.consumer}\t"
                 f"function={item.spec.function}"
             )
     elif args.queue_command == "send":
@@ -347,8 +357,8 @@ def _cmd_schedule(args: argparse.Namespace) -> None:
             print("(no schedules)")
             return
         for job in jobs:
-            tz = f"\ttimezone={job.trigger.timezone}" if job.trigger.timezone else ""
-            print(f"{job.schedule_name}\t{job.trigger.schedule}{tz}")
+            tz = f"\ttimezone={job.config.timezone}" if job.config.timezone else ""
+            print(f"{job.schedule_name}\t{job.config.cron}{tz}")
     elif args.schedule_command == "run":
         result = asyncio.run(invoke_schedule(args.app, args.target))
         _print_result(result)

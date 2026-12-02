@@ -2,6 +2,13 @@ from chano.app import Boundary, Bundle, CallNext, Chano, Guard, Recover, Wrap, a
 from chano.config import AssetConfig, ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
 from chano.layouts import Layout, LayoutMatch, recover_view
+from chano.module_config import (
+    Prerender,
+    QueueConfig,
+    Revalidate,
+    RouteConfig,
+    ScheduleConfig,
+)
 from chano.openapi import openapi
 from chano.params import Body, BodyDecoder, Cookie, Depends, Header, Query, lazy
 from chano.queues import create_queue_app, invoke_queue
@@ -71,7 +78,9 @@ __all__ = [
     "NotAcceptable",
     "Outcome",
     "PlainTextResponse",
+    "Prerender",
     "Query",
+    "QueueConfig",
     "Recover",
     "RedirectResponse",
     "Rendered",
@@ -81,7 +90,10 @@ __all__ = [
     "Request",
     "RequestValidationError",
     "Response",
+    "Revalidate",
+    "RouteConfig",
     "SSEResponse",
+    "ScheduleConfig",
     "SelectedRepresentation",
     "ServerSentEvent",
     "StreamingResponse",

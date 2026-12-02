@@ -33,6 +33,7 @@ from chano.layouts import (
     apply_layouts_to_response,
     bind_layout,
 )
+from chano.module_config import _FunctionSettings
 from chano.openapi import openapi_info, openapi_schema, swagger_html
 from chano.params import (
     BodyDecoder,
@@ -76,22 +77,9 @@ AfterBackend = Literal["local", "wait_until"]
 _AFTER_BACKENDS = ("local", "wait_until")
 
 
-@dataclass(frozen=True)
-class Bundle:
-    """Shared Vercel function configuration for routes bundled under a Boundary."""
-
-    max_duration: int | None = None
-    memory: int | None = None
-    regions: Sequence[str] | None = None
-
-    def __post_init__(self) -> None:
-        if self.regions is not None:
-            if isinstance(self.regions, (str, bytes, bytearray)):
-                raise TypeError(
-                    "invalid `regions` in Bundle: expected a sequence of strings, "
-                    f"got {self.regions!r}"
-                )
-            object.__setattr__(self, "regions", tuple(self.regions))
+@dataclass(frozen=True, init=False)
+class Bundle(_FunctionSettings):
+    """Shared resources for bundled routes; duration takes seconds or a timedelta."""
 
 
 @dataclass(frozen=True)

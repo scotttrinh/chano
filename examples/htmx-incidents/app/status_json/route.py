@@ -8,14 +8,20 @@ JSON-only sibling of ``app/status/route.py`` sharing the same
 from __future__ import annotations
 
 import os
+from datetime import timedelta
 
 from models import StatusPage
 from store import store
 
+from chano import Revalidate, RouteConfig
 from chano.status import OK
 
-revalidate = 60
-bypass_token = os.environ.get("PULSE_ISR_BYPASS_TOKEN", "dev-pulse-bypass-token")
+route = RouteConfig(
+    cache=Revalidate(
+        after=timedelta(minutes=1),
+        bypass_token=os.environ.get("PULSE_ISR_BYPASS_TOKEN", "dev-pulse-bypass-token"),
+    )
+)
 
 
 async def GET() -> OK[StatusPage]:

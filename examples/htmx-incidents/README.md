@@ -27,7 +27,7 @@ To run the Pulse HTTP regressions from the repository root, use `uv run --locked
 
 ## Stack
 
-- **Backend & Routing:** `chano` (identifier-only file-based routes with `_group` / `param_` markers and `Boundary(segment=...)`, colocated `views.py` via relative imports, stacked `@represent_html` / `@represent_json` / `@represent_markdown`, `Rendered[PageMeta]`, `Boundary(layouts=..., bundle=...)`, `Body` form decoding, cross-origin protection, `prerender`, `revalidate` ISR, `[[tool.chano.assets]]`, `static_url()`, `after()`, SSE, Vercel Queues, Vercel Schedules)
+- **Backend & Routing:** `chano` (identifier-only file-based routes with `_group` / `param_` markers and `Boundary(segment=...)`, colocated `views.py` via relative imports, stacked `@represent_html` / `@represent_json` / `@represent_markdown`, `Rendered[PageMeta]`, `Boundary(layouts=..., bundle=...)`, `Body` form decoding, cross-origin protection, `Prerender`, `Revalidate` ISR, `[[tool.chano.assets]]`, `static_url()`, `after()`, SSE, Vercel Queues, Vercel Schedules)
 - **Persistence:** [`sqlstruct`](https://github.com/scotttrinh/sqlstruct) (`SQLStruct(..., table=True)`, `Field`, `Session.exec()`, `select`, `col`) + **SQLite** (WAL mode + `PRAGMA foreign_keys=ON`) — the same `SQLStruct` models back SQLite tables, `msgspec` JSON/OpenAPI responses, and HTML/Markdown views with zero DTO duplication
 - **Hypermedia Layer:** `chano-htmx` (`Htmx` `Depends` with `hx.targets()`, `html_error_recover`, `layout(..., slot=..., on_slot=...)`, `Fragment`, `Partial`, `HxHeaders`, `sse_fragment`)
 - **Python HTML Authoring:** [`htpy`](https://htpy.dev/) (type-safe Python elements implementing `__html__()`, auto-escaping all interpolated values)
@@ -39,18 +39,18 @@ To run the Pulse HTTP regressions from the repository root, use `uv run --locked
 | Path | Primitive(s) Exercised |
 |---|---|
 | `app/boundary.py` | Root `Boundary`: `recover=(html_error_recover(render_error),)`, `layouts=(layout(root_shell),)` |
-| `app/route.py`, `app/views.py` | `GET /` with `prerender = True` and `@represent_html(landing_view)` (`from .views`) → static `.vercel/output/static/index.html` |
-| `app/status/route.py`, `app/status/views.py` | `GET /status` with `revalidate = 60` + `bypass_token` (Vercel ISR) and `@represent_html(status_page_view)` alone |
+| `app/route.py`, `app/views.py` | `GET /` with `RouteConfig(cache=Prerender())` and `@represent_html(landing_view)` (`from .views`) → static `.vercel/output/static/index.html` |
+| `app/status/route.py`, `app/status/views.py` | `GET /status` with `RouteConfig(cache=Revalidate(...))` with a one-minute interval and bypass token (Vercel ISR) and `@represent_html(status_page_view)` alone |
 | `app/status_json/boundary.py`, `app/status_json/route.py` | `GET /status.json` via `Boundary(segment="status.json")`, JSON-only ISR sibling sharing `store.status_page()` |
 | `app/login/` (`route.py`, `views.py`), `app/logout/` (`route.py`, `views.py`) | `application/x-www-form-urlencoded` `Body` decoding, `HttpOnly` signed session cookie, stacked `@represent_html` + `@represent_json` with `HX-Redirect` in HTML views, HTMX 4 `hx-status:401` / `hx-status:422` inline error swaps |
-| `app/_console/boundary.py` | Route-group auth `guard` (`request.representation`-aware), nested `layout(console_shell, slot="#console-main", on_slot=console_updates)` requiring `PageMeta`, and `bundle=Bundle(max_duration=30, memory=1024)` |
+| `app/_console/boundary.py` | Route-group auth `guard` (`request.representation`-aware), nested `layout(console_shell, slot="#console-main", on_slot=console_updates)` requiring `PageMeta`, and `bundle=Bundle(max_duration=timedelta(seconds=30), memory=1024)` |
 | `app/_console/incidents/route.py`, `views.py` | Live search/filter (`hx-swap="morph"`, `hx-push-url="true"`), pagination, stacked `@represent_html` / `@represent_json` / `@represent_markdown`, view-level `hx.targets("#incidents-table")`, form creation with checkboxes & multi-value `tags: list[str]`, `Fragment` + `Partial` + `HxHeaders().trigger("incident-created")` in `Rendered[PageMeta]` |
 | `app/_console/incidents/incident_id_/route.py`, `views.py` | War Room detail (`/incidents/{incident_id}`, `@represent_html` / `@represent_json` / `@represent_markdown`) using `from .views` and `from ..views`, view-level `hx.targets("#incident-header")` on `PATCH`, `DELETE` returning `OK[DeletedIncident]` with HTMX 4 `swapEmpty:true` + `Partial` updates |
 | `app/_console/incidents/incident_id_/updates/route.py` | Timeline updates (`from ..views import incident_header_card, timeline_item`), SSE broadcast, `after()` background notification enqueue, multi-target `Partial` updates in HTML view |
-| `app/_console/incidents/incident_id_/stream/route.py` | `SSEResponse` with `sse_fragment(timeline_item(update))` (`from ..views import timeline_item`) and HTMX 4 `hx-sse:connect` (`isolate = True`, `max_duration = 60`) |
+| `app/_console/incidents/incident_id_/stream/route.py` | `SSEResponse` with `sse_fragment(timeline_item(update))` (`from ..views import timeline_item`) and HTMX 4 `hx-sse:connect` (`RouteConfig(isolate=True, max_duration=timedelta(minutes=1))`) |
 | `app/_console/services/` (`route.py`, `views.py`, `service_id_/route.py`) | Service catalog & live health toggling (`from .views` / `from ..views`) with on-demand ISR revalidation of `/status` and `/status.json` |
-| `app/queues/notifications/queue.py` | Private Vercel Queue consumer (`topic = "incident-notifications"`) |
-| `app/schedules/sla_check/schedule.py` | Private Vercel Cron schedule (`*/15 * * * *`) |
+| `app/queues/notifications/queue.py` | Private Vercel Queue consumer (`QueueConfig(topic="incident-notifications", ...)`) |
+| `app/schedules/sla_check/schedule.py` | Private Vercel Cron schedule (`ScheduleConfig(cron="*/15 * * * *", ...)`) |
 | `ui/` (`components.py`, `layouts.py`, `meta.py`) | Shared cross-route components (badges, toast, error alert, uptime bar), root/console layout shells, and `PageMeta` |
 
 ### Hyperscript (`_=""`) Patterns (Zero Custom JS)

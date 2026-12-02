@@ -88,17 +88,20 @@ Named statuses in `chano.status`:
 Every `Response` class (including `StreamingResponse` and `SSEResponse`) supports setting and deleting cookies:
 
 ```python
+from datetime import timedelta
+
 from chano import JSONResponse
 
 
 def POST():
     response = JSONResponse({"ok": True})
-    response.set_cookie("session", "abc123", max_age=3600)
+    response.set_cookie("session", "abc123", max_age=timedelta(hours=1))
     response.delete_cookie("old_session")
     return response
 ```
 
 - `set_cookie(key, value="", *, max_age=None, expires=None, path="/", domain=None, secure=True, httponly=True, samesite="lax")`: defaults to `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/`. Validates names, Latin-1 values, and attributes eagerly (raising `ValueError` on invalid inputs).
+- `max_age` and relative `expires` accept signed whole seconds or a `timedelta`. Zero expires immediately. `expires` also accepts an absolute `datetime` (naive means UTC) or an HTTP-date string.
 - `delete_cookie(key, *, path="/", domain=None)`: expires the cookie with `Max-Age=0` while preserving `Secure; HttpOnly; SameSite=Lax`. `path` and `domain` must match the original cookie.
 
 ## `StreamingResponse`
@@ -122,7 +125,8 @@ from chano import SSEResponse, ServerSentEvent
 `SSEResponse(events, ping=None, status_code=200, headers=None)` streams Server-Sent Events with `content-type: text/event-stream` and `cache-control: no-cache`:
 
 - Yielded items may be `ServerSentEvent(data=msgspec.UNSET, event=None, id=None, retry=None)`, a raw `str`, or any JSON-serializable value (encoded with `msgspec`). Omit `data` to send no data line; `data=None` sends `data: null`.
-- `ping` (positive finite number of seconds, or `None`) interleaves `: ping` keepalive comment lines to prevent idle proxy timeouts.
+- `ping` accepts a positive finite number of seconds or a `timedelta`; `None` disables keepalives. Numeric intervals round to the nearest microsecond and must remain positive.
+- `retry` accepts nonnegative whole **milliseconds** or a `timedelta` and is stored as a `timedelta`. `ServerSentEvent(retry=1500)` and `ServerSentEvent(retry=timedelta(seconds=1.5))` both emit `retry: 1500`. HTMX's `sse_fragment` and `sync_sse_fragment` use the same units.
 - Newlines in `event` or `id` raise `ValueError` at construction.
 
 ## `after(fn, /, *args, **kwargs)`

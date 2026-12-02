@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 import msgspec
 
 from chano import (
     Boundary,
+    Bundle,
     CallNext,
     Depends,
     HTTPBearer,
+    Prerender,
+    QueueConfig,
     Rendered,
     Representation,
     Request,
     Response,
+    Revalidate,
+    RouteConfig,
+    ScheduleConfig,
+    ServerSentEvent,
+    SSEResponse,
     View,
     represent,
     represent_html,
@@ -322,3 +332,23 @@ def page_wrong_meta(data: IncidentList) -> Rendered[PageMeta]:
 
 def page_missing_meta(data: IncidentList) -> Rendered[PageMeta]:
     return Rendered("<p>x</p>")  # type-error
+
+
+QueueConfig()  # type-error
+QueueConfig(topic="jobs", max_concurency=10)  # type-error
+QueueConfig(topic="jobs", retry_after=1.5)  # type-error
+ScheduleConfig()  # type-error
+ScheduleConfig(cron=timedelta(minutes=30))  # type-error
+ScheduleConfig(cron="0 * * * *", timezone=timedelta())  # type-error
+RouteConfig(isloate=True)  # type-error
+RouteConfig(cache=True)  # type-error
+RouteConfig(max_duration=1.5)  # type-error
+Bundle(1.5)  # type-error
+Prerender(bypass_token="secret")  # type-error
+Revalidate()  # type-error
+Revalidate(after="30 seconds")  # type-error
+ServerSentEvent(retry=1.5)  # type-error
+SSEResponse([], ping="1 second")  # type-error
+Response().set_cookie("example", max_age=1.5)  # type-error
+cache_seconds: float = Revalidate(after=1).after  # type-error
+retry_milliseconds: int | None = ServerSentEvent(retry=1500).retry  # type-error

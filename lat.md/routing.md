@@ -4,7 +4,9 @@ A route has two addresses: its public URL and its place in the app tree. Two fol
 
 ## From folder to URL
 
-[[packages/chano/src/chano/routing.py#discover_routes|Discovery]] looks for `route.py`. A literal directory contributes its name; `item_id_` captures one segment, `path__` captures the remaining path, and `_group` contributes no segment. A route module exports callables named for HTTP methods.
+[[packages/chano/src/chano/routing.py#discover_routes|Discovery]] looks for `route.py`. A literal directory contributes its name; `item_id_` captures one segment, `path__` captures the remaining path, and `_group` contributes no segment.
+
+A route module exports callables named for HTTP methods. It can also export [[packages/chano/src/chano/module_config.py#RouteConfig|`route = RouteConfig(...)`]] for cache and deployment settings. The [[packages/chano/src/chano/routing.py#_read_route_config|shared reader]] uses defaults only when the export is absent.
 
 A [[packages/chano/src/chano/_primitives.py#resolve_directory_segment|boundary segment override]] can give a Python directory a public spelling such as `status.json`. [[packages/chano/src/chano/routing.py#discover_routes|Discovery]] rejects duplicate URL shapes even when group or parameter names differ. Literal segments outrank captures, and catch-alls rank last. [[packages/chano/src/chano/app.py#Chano#_handle|Local matching]] checks literal routes, then docs and public files, then dynamic routes. Once a path matches, an unsupported method yields 405 rather than trying a less specific route; HEAD falls back to GET without sending a body.
 

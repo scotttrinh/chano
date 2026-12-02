@@ -89,20 +89,32 @@ uv run chano build    # writes .vercel/output (Build Output API v3)
 vercel deploy --prebuilt
 ```
 
-By default, `chano build` emits one function per dynamic route. Use
-`Boundary(bundle=True)` to group routes into one function or `isolate = True`
-to keep a route out of its parent's bundle. A route with `prerender = True`
-serves a build-time snapshot on GET/HEAD; `revalidate = 60` instead keeps a
-dedicated function for incremental static regeneration. Prerender GET/HEAD
-rewrites run before the filesystem lookup; ordinary dynamic rewrites run after it.
-
-An independent route can set per-function options as module-level values:
+By default, `chano build` emits one function per dynamic route. An HTTP module
+can export `route = RouteConfig(...)` beside its handlers; omit it for defaults.
+`Boundary(bundle=True)` groups related routes. Set shared resources with
+`Boundary(bundle=Bundle(...))` or give a route its own function with
+`RouteConfig(isolate=True)`.
 
 ```python
-max_duration = 30  # seconds
-memory = 1024  # MB
-regions = ["iad1"]
+from chano import Prerender, RouteConfig
+
+route = RouteConfig(cache=Prerender())
 ```
+
+`Prerender()` serves build-time snapshot bytes for GET/HEAD. Use
+`Revalidate(after=timedelta(minutes=1))` for a dedicated function with
+incremental static regeneration. An independent function can set `max_duration`
+(positive whole seconds or `timedelta`), `memory` (MB), and `regions` on
+`RouteConfig`. Use `include` for distributions loaded at runtime that the
+import tracer cannot see.
+
+Queue modules export `queue = QueueConfig(topic=...)` beside `CONSUME`.
+Schedule modules export `schedule = ScheduleConfig(cron=...)` beside `RUN`.
+Both are private and accept the same deployment fields.
+
+Durations accept `datetime.timedelta`. Numeric units depend on the API:
+`SSEResponse(events, ping=15)` waits fifteen seconds between keepalives;
+`ServerSentEvent(retry=1500)` sends a reconnect delay of 1.5 seconds (`retry: 1500`).
 
 Framework features that assume one long-lived app are adapted to this model
 rather than run inside a function. The API docs are the first example: the

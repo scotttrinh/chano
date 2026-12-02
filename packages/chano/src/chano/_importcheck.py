@@ -161,7 +161,7 @@ def _check_one_function(name: str, func_dir: Path, interpreter: Path) -> None:
             f"Build-time import check failed for function {name!r}: "
             f"{reason}. "
             "Add the missing distribution to `[tool.chano] include` in "
-            "pyproject.toml or module-level `include` in the route."
+            "pyproject.toml or `include` on the module's typed declaration."
         )
     detail = (result.stderr or result.stdout).strip()
     raise RuntimeError(

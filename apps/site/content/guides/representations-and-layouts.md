@@ -88,7 +88,7 @@ Choose a **separate, public** URL for a cached document. Do not cache the person
 
 | Route setting | When the document is made | What serves it on Vercel |
 | --- | --- | --- |
-| `prerender = True` | The build runs GET on a static path and requires a 200. | GET/HEAD reuse the frozen bytes. Simple `Accept` values go to the static file; a shared snapshot function handles other values and can return 406. |
-| `revalidate = 60` | Vercel caches the function response with a 60-second expiration. | A dedicated ISR function generates the single representation. In production it does not negotiate another format or reject an incompatible `Accept`; local dev still negotiates. |
+| `RouteConfig(cache=Prerender())` | The build runs GET on a static path and requires a 200. | GET/HEAD reuse the frozen bytes. Simple `Accept` values go to the static file; a shared snapshot function handles other values and can return 406. |
+| `RouteConfig(cache=Revalidate(after=60))` | Vercel caches the function response with a 60-second expiration. | A dedicated ISR function generates the single representation. In production it does not negotiate another format or reject an incompatible `Accept`; local dev still negotiates. |
 
-Set **one**, not both, at module level in `route.py`. For HTML and JSON that must both be cached, give each format a distinct URL, such as `/status` and `/status.json`. See [Deploying to Vercel](/guides/deploying-to-vercel) for routing precedence and the emitted artifacts.
+Export the selected config as `route` in `route.py`. Pass a `timedelta` to `Revalidate(after=...)` for explicit units, or a number in seconds. For HTML and JSON that must both be cached, give each format a distinct URL, such as `/status` and `/status.json`. See [Deploying to Vercel](/guides/deploying-to-vercel) for routing precedence and the emitted artifacts.

@@ -5,6 +5,7 @@ import subprocess
 import pytest
 
 from chano import _report as report_module
+from chano import create_app
 from chano.build import build
 from chano.cli import main
 from tests.helpers import (
@@ -12,6 +13,7 @@ from tests.helpers import (
     FULLSTACK,
     HOST_PYTHON,
     invoke,
+    make_client,
     make_dist,
     write_project,
 )
@@ -205,7 +207,10 @@ def test_build_size_limits_identify_the_oversized_function_and_package(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/route.py": 'include = ["images"]\ndef GET(): return 1',
+            "app/route.py": (
+                "from chano import RouteConfig\n"
+                'route = RouteConfig(include=["images"])\ndef GET(): return 1'
+            ),
         },
     )
     stub_build_install(
@@ -233,9 +238,9 @@ def test_build_size_limits_identify_the_oversized_function_and_package(
 @pytest.mark.parametrize(
     ("setting_line", "setting_name"),
     [
-        ("max_duration = 30", "max_duration"),
-        ("memory = 1024", "memory"),
-        ("regions = ['iad1']", "regions"),
+        ("max_duration=30", "max_duration"),
+        ("memory=1024", "memory"),
+        ("regions=['iad1']", "regions"),
     ],
 )
 def test_build_bundle_route_config_conflict(
@@ -253,7 +258,9 @@ def test_build_bundle_route_config_conflict(
                 "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
             ),
             "app/_console/bad/route.py": (
-                f"{setting_line}\ndef GET():\n    return {{'ok': True}}\n"
+                "from chano import RouteConfig\n"
+                f"route = RouteConfig({setting_line})\ndef GET():\n"
+                f"    return {{'ok': True}}\n"
             ),
         },
     )
@@ -263,7 +270,7 @@ def test_build_bundle_route_config_conflict(
     msg = str(exc_info.value)
     assert setting_name in msg
     assert "Bundle(" in msg
-    assert "isolate = True" in msg
+    assert "RouteConfig(isolate=True)" in msg
     assert "route.py" in msg
 
 
@@ -273,29 +280,44 @@ def test_build_bundle_route_config_conflict(
         ("max_duration", "a minute"),
         ("memory", 0),
         ("max_duration", True),
+        ("max_duration", 1.5),
+        ("max_duration", 10**100),
         ("regions", "iad1"),
         ("regions", ["iad1", " "]),
     ],
 )
-@pytest.mark.parametrize("bundled", [False, True], ids=["route", "bundle"])
-def test_invalid_function_settings_identify_source(
-    tmp_path, isolated_project_imports, stub_build_install, key, value, bundled
-):
-    files = {"pyproject.toml": "", "app/route.py": "def GET(): return 1\n"}
-    if bundled:
-        origin = "boundary.py"
-        files["app/boundary.py"] = (
+@pytest.mark.parametrize(
+    ("filename", "source"),
+    [
+        pytest.param(
+            "route.py",
+            "from chano import RouteConfig\n"
+            "route = RouteConfig({setting})\n"
+            "def GET(): return 1\n",
+            id="route",
+        ),
+        pytest.param(
+            "boundary.py",
             "from chano import Boundary, Bundle\n"
-            f"boundary = Boundary(bundle=Bundle({key}={value!r}))\n"
-        )
-    else:
-        origin = "route.py"
-        files["app/route.py"] += f"{key} = {value!r}\n"
-    write_project(tmp_path, files)
+            "boundary = Boundary(bundle=Bundle({setting}))\n",
+            id="bundle",
+        ),
+    ],
+)
+def test_invalid_function_settings_identify_source(
+    tmp_path, isolated_project_imports, stub_build_install, key, value, filename, source
+):
+    write_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/route.py": "def GET(): return 1\n",
+            f"app/{filename}": source.format(setting=f"{key}={value!r}"),
+        },
+    )
     stub_build_install()
-    with pytest.raises((ValueError, TypeError), match=key) as info:
+    with pytest.raises(ValueError, match=rf"{re.escape(filename)}.*`{key}`"):
         build(tmp_path)
-    assert origin in str(info.value) or (bundled and "Bundle" in str(info.value))
 
 
 @pytest.mark.parametrize("target", ["api/items/item_id_", "api/items/[item_id]"])
@@ -313,3 +335,45 @@ def test_cli_explains_route_by_directory_or_function_name(
     monkeypatch.chdir(tmp_path)
     main(["build", "--explain", target])
     assert "Explain api/items/[item_id]:" in capsys.readouterr().out
+
+
+def test_wrong_route_export_is_rejected_by_dev_and_build(
+    tmp_path, isolated_project_imports, stub_build_install
+):
+    write_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/route.py": "route = None\ndef GET(): return 1\n",
+        },
+    )
+    stub_build_install()
+    with pytest.raises(TypeError, match=r"route.*route\.py.*RouteConfig"):
+        create_app(tmp_path / "app")
+    with pytest.raises(TypeError, match=r"route.*route\.py.*RouteConfig"):
+        build(tmp_path)
+
+
+def test_only_route_export_controls_dev_and_build(
+    tmp_path, isolated_project_imports, stub_build_install
+):
+    write_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/route.py": (
+                "from chano import Prerender, RouteConfig\n"
+                "template = RouteConfig(cache=Prerender(), max_duration=30)\n"
+                "max_duration = object()\n"
+                "def GET(): return {'ok': True}\n"
+            ),
+        },
+    )
+    stub_build_install()
+    got = make_client(create_app(tmp_path / "app"))("GET", "/")
+    assert (got.status_code, got.json()) == (200, {"ok": True})
+    out = build(tmp_path)
+    assert "maxDuration" not in json.loads(
+        (out / "functions/index.func/.vc-config.json").read_bytes()
+    )
+    assert not (out / "static/index.json").exists()

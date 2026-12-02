@@ -1,5 +1,6 @@
 import asyncio
 import threading
+from datetime import timedelta
 
 import msgspec
 import pytest
@@ -110,7 +111,7 @@ def test_event_feed_keeps_idle_connection_alive_then_resumes():
     app = stream_app(
         lambda: SSEResponse(
             events(),
-            ping=0.01,
+            ping=timedelta(milliseconds=10),
             headers={
                 "Content-Type": "text/plain",
                 "Cache-Control": "public",
@@ -225,7 +226,9 @@ def test_sse_single_line_fields_reject_newlines(kwargs):
         ServerSentEvent(**kwargs)
 
 
-@pytest.mark.parametrize("ping", [0, -1, float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize(
+    "ping", [0, -1, True, 4e-7, 1e100, float("nan"), float("inf"), float("-inf")]
+)
 def test_sse_rejects_invalid_ping(ping):
     with pytest.raises(ValueError, match="ping"):
         SSEResponse([], ping=ping)
@@ -513,3 +516,33 @@ def test_streaming_response_request_stream_backpressure():
         assert frames(sent) == [(b"first", True), (b"last", True), (b"", False)]
 
     asyncio.run(asyncio.wait_for(run(), timeout=5))
+
+
+@pytest.mark.parametrize("milliseconds", [0, 1500])
+def test_sse_retry_uses_milliseconds_and_preserves_positional_construction(
+    milliseconds,
+):
+    duration = timedelta(milliseconds=milliseconds)
+    event = ServerSentEvent(None, "tick", "1", duration)
+    assert isinstance(event, ServerSentEvent)
+    assert event.retry == duration
+    assert event.encode() == ServerSentEvent(None, "tick", "1", milliseconds).encode()
+    assert (
+        event.encode()
+        == f"event: tick\nid: 1\nretry: {milliseconds}\ndata: null\n\n".encode()
+    )
+
+
+@given(st.integers(min_value=0, max_value=86_400_000))
+def test_sse_retry_frames_agree_for_integer_and_duration(milliseconds):
+    assert (
+        ServerSentEvent(retry=milliseconds).encode()
+        == ServerSentEvent(retry=timedelta(milliseconds=milliseconds)).encode()
+        == f"retry: {milliseconds}\n\n".encode()
+    )
+
+
+@pytest.mark.parametrize("retry", [-1, True, 1.5, 10**100, timedelta(microseconds=1)])
+def test_sse_retry_rejects_invalid_whole_milliseconds(retry):
+    with pytest.raises(ValueError, match="retry"):
+        ServerSentEvent(retry=retry)

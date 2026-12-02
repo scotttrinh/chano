@@ -11,7 +11,7 @@ from chano import Rendered
 
 
 def landing_view(page: LandingPage) -> Rendered[PageMeta]:
-    """Prerendered static landing page (``prerender = True`` in ``app/route.py``)."""
+    """Prerendered static landing page (``RouteConfig(cache=Prerender())`` in ``app/route.py``)."""
     content = h.div(class_="hero min-h-[80vh]")[
         h.div(class_="hero-content text-center max-w-2xl")[
             h.div(class_="space-y-6")[

@@ -148,9 +148,9 @@ def test_schedule_run_prints_non_json_results(tmp_path, result, expected):
         tmp_path,
         {
             "app/job/schedule.py": (
-                "from chano import Response\nfrom pathlib import Path\n"
+                "from chano import Response, ScheduleConfig\nfrom pathlib import Path\n"
                 'class Opaque:\n    def __str__(self): return "opaque result"\n'
-                'schedule = "0 * * * *"\n'
+                'schedule = ScheduleConfig(cron="0 * * * *")\n'
                 'def RUN():\n    Path("ran").touch()\n'
                 f"    return {result}\n"
             )

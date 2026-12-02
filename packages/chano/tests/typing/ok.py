@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+from typing import assert_type
+
 import msgspec
 
 from chano import (
     Boundary,
+    Bundle,
     CallNext,
     ClientDisconnect,
     Depends,
@@ -13,11 +17,18 @@ from chano import (
     HTTPBearer,
     Layout,
     LayoutMatch,
+    Prerender,
+    QueueConfig,
     Rendered,
     Representation,
     Request,
     RequestValidationError,
     Response,
+    Revalidate,
+    RouteConfig,
+    ScheduleConfig,
+    ServerSentEvent,
+    SSEResponse,
     StreamingResponse,
     SupportsHtml,
     View,
@@ -428,3 +439,25 @@ valid_layout_boundary = Boundary(
         ),
     )
 )
+
+
+cache = Revalidate(after=30.5)
+assert_type(cache.after, timedelta)
+assert_type(Revalidate(after=timedelta(minutes=1)).after, timedelta)
+assert_type(
+    RouteConfig(cache=Prerender(), max_duration=30).max_duration, timedelta | None
+)
+assert_type(
+    RouteConfig(max_duration=timedelta(minutes=1)).cache, Prerender | Revalidate | None
+)
+assert_type(Bundle(timedelta(minutes=1)).max_duration, timedelta | None)
+queue = QueueConfig(topic="jobs", retry_after=timedelta(seconds=5), initial_delay=0)
+assert_type(queue.retry_after, timedelta | None)
+assert_type(queue.initial_delay, timedelta | None)
+schedule = ScheduleConfig(cron="0 * * * *", max_duration=timedelta(seconds=30))
+assert_type(schedule.max_duration, timedelta | None)
+sse = ServerSentEvent(None, "tick", "1", timedelta(seconds=1.5))
+assert_type(ServerSentEvent(retry=1500).retry, timedelta | None)
+assert_type(sse.retry, timedelta | None)
+SSEResponse([sse], ping=timedelta(seconds=10))
+Response().set_cookie("example", max_age=timedelta(), expires=-1)

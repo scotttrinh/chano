@@ -74,13 +74,14 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
         {
             "pyproject.toml": pyproject,
             "app/boundary.py": (
-                "from chano import Boundary, Bundle\n"
+                "from datetime import timedelta\nfrom chano import Boundary, Bundle\n"
                 "async def stamp(request, call_next):\n"
                 "    from envelope import VALUE\n"
                 "    response = await call_next(request)\n"
                 '    response.headers["x-envelope"] = VALUE\n'
                 "    return response\n"
-                'settings = Bundle(memory=1024, regions=["iad1"])\n'
+                "settings = Bundle(timedelta(seconds=45), memory=1024, "
+                'regions=["iad1"])\n'
                 "boundary = Boundary(wrap=[stamp], bundle=settings)"
             ),
             "app/items/new/views.py": "from catalog import NAME",
@@ -88,7 +89,8 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
             "app/items/id_/route.py": plugin_route,
             "app/public/__init__.py": "import catalog\nLABEL = catalog.NAME.upper()",
             "app/public/route.py": (
-                "from . import LABEL\nisolate = True\ndef GET(): return LABEL"
+                "from . import LABEL\nfrom chano import RouteConfig\n"
+                "route = RouteConfig(isolate=True)\ndef GET(): return LABEL"
             ),
             "app/other/boundary.py": (
                 "from chano import Boundary\n"
@@ -132,7 +134,10 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
     assert "missing module 'plugin'" in missing.stderr, missing.stderr
     assert "[tool.chano] include" in missing.stderr
 
-    (api / "app/items/id_/route.py").write_text('include = ["plugin"]\n' + plugin_route)
+    (api / "app/items/id_/route.py").write_text(
+        'from chano import RouteConfig\nroute = RouteConfig(include=["plugin"])\n'
+        + plugin_route
+    )
     built = run()
     assert built.returncode == 0, built.stderr
     rewrites = json.loads((out / "config.json").read_text())["routes"]
@@ -159,6 +164,7 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
         (out / "functions" / f"{bundle}.func/.vc-config.json").read_bytes()
     )
     assert (config["memory"], config["regions"]) == (1024, ["iad1"])
+    assert config["maxDuration"] == 45
     isolated = "_bundles.func/status"
     standalone = json.loads(
         (out / "functions" / f"{isolated}.func/.vc-config.json").read_bytes()
@@ -170,7 +176,7 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
     explained = run("--explain", bundle)
     assert explained.returncode == 0, explained.stderr
     assert "required by catalog" in explained.stdout
-    assert "listed in route include" in explained.stdout
+    assert "listed in module config include" in explained.stdout
     assert "optional-addon" in explained.stdout.split("Excluded (")[1]
 
     (api / "pyproject.toml").write_text(

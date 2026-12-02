@@ -18,6 +18,12 @@ A model remains a body input when its annotation allows `None`; a default makes 
 
 A plain return value defaults to JSON. An [[packages/chano/src/chano/responses.py#Outcome|outcome]] carries a status and typed payload; a [[packages/chano/src/chano/responses.py#Failure|failure]] can be raised or returned and enters route recovery. A raw [[packages/chano/src/chano/responses.py#Response|response]] controls its own body and headers. [[packages/chano/src/chano/responses.py#StreamingResponse|Streaming responses]] send iterator chunks as they arrive and close the producer on disconnect; [[packages/chano/src/chano/responses.py#SSEResponse|server-sent events]] add event framing and optional keepalives. [[packages/chano/src/chano/app.py#after|Post-response work]] is request-scoped: local execution drains callbacks; deployed functions register them with Vercel rather than changing the client response.
 
+## Duration units
+
+A Chano duration is a `timedelta` after construction. Number shorthand keeps the unit of its boundary: seconds for keepalives, cookie lifetimes, and deployment durations; milliseconds for reconnect delays.
+
+[[packages/chano/src/chano/responses.py#Response#set_cookie|Cookie lifetimes]] accept signed whole seconds; relative expiration uses the current time when encoding the HTTP date. [[packages/chano/src/chano/responses.py#SSEResponse|SSE keepalives]] accept fractional seconds. [[packages/chano/src/chano/responses.py#ServerSentEvent|SSE retry]] and [[packages/chano-htmx/src/chano_htmx/responses.py#sse_fragment|HTMX event fragments]] accept whole milliseconds, including zero. Integral outputs reject fractions instead of truncating.
+
 ## Schema ownership
 
 [[packages/chano/src/chano/openapi.py#openapi_schema|OpenAPI generation]] walks documented endpoints, not the directory tree. It combines inputs from handlers, guards and dependencies with body media types, security schemes, declared representations, and annotated outcomes and recovery responses.
