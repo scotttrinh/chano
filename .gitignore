@@ -4,6 +4,12 @@ __pycache__/
 .pytest_cache/
 .vercel/
 dist/
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+.env.local
+examples/tutorial/backend/assistant.db*
 .lat-build
 .claude
 .mcp.json
