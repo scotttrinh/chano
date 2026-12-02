@@ -211,7 +211,8 @@ def _cmd_dev(args: argparse.Namespace) -> None:
             port=args.port,
             reload=True,
             reload_dirs=[str(project_dir)],
-            reload_includes=["*.py", PYPROJECT],
+            # A newly populated app directory may emit only a directory event.
+            reload_includes=["app", "*.py", PYPROJECT],
             # Start watching before the first request; watchfiles debounces edits.
             reload_delay=0,
         )

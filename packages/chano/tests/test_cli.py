@@ -85,14 +85,22 @@ def test_cli_dev_serves_the_mounted_project_and_reloads_changes(tmp_path: Path):
     ],
 )
 def test_cli_dev_serves_load_error_and_recovers(tmp_path, files, error):
-    write_project(tmp_path, files)
-    with dev_server(tmp_path) as client:
+    project = tmp_path / "project"
+    project.mkdir()
+    write_project(project, files)
+    with dev_server(project) as client:
         response = await_status(client, "/", 500)
         assert "server log" in response.text
         assert response.headers["cache-control"] == "no-store"
         assert client.get("/other").status_code == 500
-        assert error in (tmp_path / "server.log").read_text()
-        write_project(tmp_path, {"app/route.py": "def GET(): return 'recovered'"})
+        assert error in (project / "server.log").read_text()
+        repaired = {"app/route.py": "def GET(): return 'recovered'"}
+        if files:
+            write_project(project, repaired)
+        else:
+            # Only the directory move is visible to the project watcher.
+            write_project(tmp_path, repaired)
+            (tmp_path / "app").rename(project / "app")
         assert await_status(client, "/", 200).json() == "recovered"
 
 
