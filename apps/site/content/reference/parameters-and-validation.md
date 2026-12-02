@@ -9,13 +9,13 @@ nav_title: Parameters and validation
 
 ## Source inference order
 
-For each parameter of a handler or dependency callable, Chano selects one of seven sources in this order:
+For each parameter of a handler or dependency callable, Chano selects the source in this order:
 
 1. **`Depends(fn)`** as a default value (`user: User = Depends(fn)`): resolves `fn` recursively, checks the parameter type against `fn`'s non-`Response` return type, and injects its value (short-circuiting if `fn` returns a `Response`).
 2. **`Request` annotation**: injects the current `chano.Request`.
 3. **Explicit markers** (`Query()`, `Header()`, `Cookie()`, `Body()`) inside `Annotated[...]`: forces the named source.
 4. **Path parameter**: if the parameter name matches a dynamic or catch-all segment in the route path, reads from URL path parameters.
-5. **Body model**: if the type is a `msgspec.Struct`, `dataclass`, `attrs` class, or `pydantic.BaseModel`, decodes from the JSON request body.
+5. **Body model**: if the type is a `msgspec.Struct`, `dataclass`, `attrs` class, or `pydantic.BaseModel`, decodes the request body according to its `Content-Type`.
 6. **Query parameter**: all other parameters default to query string values.
 
 ## Parameter markers
@@ -27,7 +27,7 @@ Source markers must be placed inside `Annotated[...]` (`q: Annotated[str, Query(
 | `Query(*, alias=None)` | URL query string | Non-list types take the last value when repeated; `list[T]` collects all values |
 | `Header(*, alias=None)` | HTTP request headers | Underscores convert to hyphens (`x_trace_id` -> `x-trace-id`) unless `alias` is set; matched case-insensitively |
 | `Cookie(*, alias=None)` | `Cookie` request headers | Unquotes `http.cookies` quoting; first occurrence wins on duplicates |
-| `Body(*, alias=None)` | JSON request body | Forces a scalar or container to be read from the JSON body; `alias` sets the key when embedded |
+| `Body(*, alias=None, media_types=None)` | Request body | Forces body binding; `alias` names an embedded field; `media_types` restricts which registered decoders may be used |
 
 ```python
 from typing import Annotated
@@ -90,8 +90,18 @@ When multiple consumers (such as an inherited guard in `boundary.py`, a `Depends
 
 ## Body decoding and coercion
 
-- **Single body parameter**: decodes raw request bytes directly into the annotated type in a single `msgspec.json.decode` pass (or `pydantic.TypeAdapter.validate_json` for Pydantic-backed annotations).
-- **Multiple body parameters**: when a handler or dependency has more than one body parameter, Chano decodes the body once as a JSON object and validates each field by parameter name or `alias` in strict mode (equivalent to `embed=True`):
+For a handler or dependency with **one body parameter**, the decoder receives the whole body. With **multiple body parameters**, each parameter reads a field by name (or `Body(alias=...)`) from the same object.
+
+| Request `Content-Type` | Built-in behavior |
+| --- | --- |
+| `application/json` | Decodes JSON against the annotation. A single `Annotated[int, Body()]` takes a JSON number; multiple parameters take a JSON object. |
+| `application/x-www-form-urlencoded` | Decodes named fields into a model, mapping, or multiple body parameters. Form strings are coerced to the declared types. A model's `list` field takes all repeated values; a scalar field takes the last. A lone integer or list is not a form object. |
+
+A non-empty body bound to a parameter **must** have a supported `Content-Type`. Chano ignores parameters such as `; charset=utf-8`, but does not guess JSON or treat `application/vnd.example+json` as `application/json`. For a non-empty body, a missing, unregistered, or disallowed media type returns **415 Unsupported Media Type**. There is no built-in `multipart/form-data` parser. Check `requestBody.content` in the operation's OpenAPI schema for its advertised formats.
+
+An empty body with no `Content-Type` is missing input: a required parameter returns **422**; one with a default uses that default. Invalid data in a built-in format also returns **422**.
+
+For example, this handler takes a JSON object with an `item` field and an optional `note`:
 
 ```python
 from typing import Annotated
@@ -113,6 +123,58 @@ def PUT(
     # Expects JSON body: {"item": {"name": "...", "price": 1.5}, "note": "..."}
     return {"item": item, "note": note}
 ```
+
+For an HTML form that submits `name=Tea&quantity=2`, declare a model with named fields. Use `Body(media_types=...)` to restrict the handler to forms. This narrows the accepted formats; it does not install a decoder.
+
+```python
+from typing import Annotated
+
+from msgspec import Struct
+
+from chano import Body
+
+
+class Order(Struct):
+    name: str
+    quantity: int
+
+
+def POST(
+    order: Annotated[Order, Body(media_types=("application/x-www-form-urlencoded",))],
+) -> Order:
+    return order
+```
+
+The form above returns `{"name":"Tea","quantity":2}`. Sending JSON to this handler returns 415, even if it has the same fields.
+
+### Custom body decoders
+
+A `BodyDecoder` supplies a `media_type` and an async `decode(request, annotation)` method that returns the decoded value. Register instances with `Chano(body_decoders=[...])`, `create_app(..., body_decoders=[...])`, or `create_route_app(..., body_decoders=[...])`. Extra decoders supplement the built-ins; registering the same media type replaces its decoder.
+
+```python
+from typing import Annotated, Any
+
+import msgspec
+
+from chano import Body, Chano, Request
+
+
+class BytesDecoder:
+    media_type = "application/octet-stream"
+
+    async def decode(self, request: Request, annotation: Any) -> Any:
+        return msgspec.convert(await request.body(), annotation)
+
+
+def upload(data: Annotated[bytes, Body(media_types=("application/octet-stream",))]):
+    return {"size": len(data)}
+
+
+app = Chano(body_decoders=[BytesDecoder()])
+app.add_route("/upload", upload, ["POST"])
+```
+
+### Other input sources
 
 - **Path, query, header, and cookie parameters**: values arrive as strings and are coerced leniently (`strict=False`, for example `"42"` to `int`, `"true"` to `bool`).
 - **Optional Pydantic support**: Chano inspects `sys.modules.get("pydantic")` lazily and caches a `TypeAdapter` at endpoint construction time. Projects that do not import `pydantic` pay zero import cost.

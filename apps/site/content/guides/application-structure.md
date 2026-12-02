@@ -1,7 +1,7 @@
 ---
 title: Application structure
 description: Structure shared authentication, middleware, error boundaries, lazy singletons, and background work in Chano.
-lede: Because each route compiles into its own function, Chano replaces central app wiring with file-system conventions and lazy initialization.
+lede: Use file-system conventions and lazy initialization to share application code across routes without assuming they run in the same process.
 section: guides
 order: 3
 nav_title: Application structure
@@ -233,11 +233,45 @@ Inspect and trigger scheduled jobs locally with `uv run chano schedule list` and
 
 ### Durable workflows (`[[tool.vercel.workflows]]`)
 
-If your project installs the optional `vercel-workflow` package, point `[[tool.vercel.workflows]]` in `pyproject.toml` at your `Workflows` registry:
+Install the optional workflow SDK (`uv add vercel-workflow`). Create `order_jobs.py` next to `pyproject.toml`. The registry object and its decorated functions must exist when Chano imports this module:
+
+```python
+# order_jobs.py
+from vercel import workflow
+
+wf = workflow.Workflows(namespace="orders")
+
+
+@wf.step
+async def subtotal(quantity: int) -> int:
+    return quantity * 25
+
+
+@wf.workflow
+async def order_total(quantity: int) -> int:
+    return await subtotal(quantity)
+```
+
+Tell Chano which registry to import:
 
 ```toml
 [[tool.vercel.workflows]]
-entrypoint = "workflows.orders:wf"
+entrypoint = "order_jobs:wf"
 ```
 
-In `chano dev`, Chano mounts `/.well-known/workflow/v1/flow` and `/.well-known/workflow/v1/manifest.json` automatically when `vercel-workflow` is installed. During `chano build`, Chano introspects registered `vercel.queue` subscriptions and emits `.well-known/workflow/v1/flow.func` (plus `step.func` when step subscriptions are registered). See [Routing and special files](/reference/routing) and [Configuration and CLI](/reference/configuration-and-cli) for all options.
+To start a run locally, add this HTTP route and run `uv run chano dev`. A `POST /orders?quantity=2` enqueues a workflow whose return value is `50`; the HTTP response acknowledges the start rather than waiting for completion.
+
+```python
+# app/orders/route.py
+from vercel import workflow
+
+from chano.status import Accepted
+from order_jobs import order_total
+
+
+async def POST(quantity: int) -> Accepted[None]:
+    await workflow.start(order_total, quantity)
+    return Accepted()
+```
+
+With the SDK installed, the dev app mounts the SDK's flow and manifest handlers under `/.well-known/workflow/v1/`, outside OpenAPI. At build time Chano reads queue subscriptions registered by the configured registries. It emits `flow.func` only for matching flow triggers and `step.func` only for matching step triggers. An entrypoint alone is not enough: no matching subscriptions is a build error. See [Configuration and CLI](/reference/configuration-and-cli) for the configuration format.

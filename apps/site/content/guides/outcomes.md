@@ -9,7 +9,9 @@ nav_title: Outcomes
 
 ## Why outcomes
 
-In Chano, every step of a request is a typed function, and a `Response` returned or raised from any step ends the request. Rather than pairing a runtime `raise` with a separate documentation decorator, you declare status codes and errors directly in the return annotation using `Outcome`, `Failure`, and the status classes in `chano.status`.
+In Chano, every step of a request is a typed function, and returning a `Response` short-circuits the request; a `Failure` can also be raised. Rather than pairing a runtime `raise` with a separate documentation decorator, you declare status codes and errors directly in the return annotation using `Outcome`, `Failure`, and the status classes in `chano.status`.
+
+For this example, put the handlers in `app/items/route.py`. The in-memory catalog is for demonstration only; it is not shared across serverless instances.
 
 ```python
 import msgspec
@@ -30,19 +32,23 @@ class ItemNotFound(NotFound[Problem]):
     """No item has this ID."""
 
 
+catalog = {1: Item(id=1, name="Notebook")}
+
+
 def GET(item_id: int) -> Item | ItemNotFound:
-    item = lookup(item_id)
+    item = catalog.get(item_id)
     if item is None:
         return ItemNotFound(Problem(title="No such item"))
     return item
 
 
 def POST(item: Item) -> Created[Item]:
-    return Created(item, headers={"location": f"/items/{item.id}"})
+    catalog[item.id] = item
+    return Created(item, headers={"location": f"/items?item_id={item.id}"})
 
 
 def DELETE(item_id: int) -> NoContent | NotFound:
-    if lookup(item_id) is None:
+    if catalog.pop(item_id, None) is None:
         raise NotFound("gone")
     return NoContent()
 ```
@@ -110,8 +116,15 @@ When a handler is annotated `-> ApiCreated[Item] | ApiNotFound`, OpenAPI follows
 Dependencies declare their failures or redirects in their own return union, and parameters receive them using default-value `Depends(...)`:
 
 ```python
+from msgspec import Struct
+
 from chano import Depends, HTTPBearer
-from chano.status import SeeOther, Unauthorized
+from chano.status import Unauthorized
+
+
+class User(Struct):
+    name: str
+
 
 bearer = HTTPBearer()
 
@@ -122,8 +135,8 @@ def current_user(token: str = Depends(bearer)) -> User | Unauthorized:
     return User(name="alice")
 
 
-def GET(item_id: int, user: User = Depends(current_user)) -> Item | ItemNotFound:
-    ...
+def GET(user: User = Depends(current_user)) -> User:
+    return user
 ```
 
 - `Depends(current_user)` strips `Response` branches from `current_user`'s return type, so `user` has static type `User` and annotating `user: str = Depends(current_user)` is a type error.

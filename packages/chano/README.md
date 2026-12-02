@@ -4,7 +4,18 @@ A Python framework for seamless serverless usage
 
 ## Design
 
-A serverless-first Python web framework. Its handler API follows the shape FastAPI made familiar (typed signatures, typed models, `Depends`, generated OpenAPI) but is built from the ground up around one-function-per-route deployments. Has native support for Vercel's [Build Outputs API](https://vercel.com/docs/build-output-api).
+Chano combines typed handlers, `Depends`, and generated OpenAPI with Vercel's [Build Output API](https://vercel.com/docs/build-output-api). Dynamic routes are separate functions by default; routes that should deploy together can share a bundle.
+
+## Install
+
+In a Python 3.13+ project, pin the framework prerelease explicitly so uv does not select the `0.1.0` placeholder:
+
+```sh
+uv add --prerelease=allow 'chano==1.0.0a3'
+uv add --dev --prerelease=allow 'chano[dev]==1.0.0a3'
+```
+
+The dev extra installs the local server and reloader without shipping them in your functions. If your index does not yet have this prerelease, see the local-checkout instructions in [Getting started](../../apps/site/content/guides/getting-started.md).
 
 ## Usage
 
@@ -73,14 +84,19 @@ Handlers can be sync or async, and return JSON-serializable data or a
 `Response`.
 
 ```sh
-chano dev      # local server with reload
-chano build    # writes .vercel/output (Build Output API v3)
+uv run chano dev      # local server with reload
+uv run chano build    # writes .vercel/output (Build Output API v3)
 vercel deploy --prebuilt
 ```
 
-`chano build` deploys each `route.py` as its own function, so routes scale,
-cold-start and are configured independently. A route can set per-function
-options as module-level values, like Next.js route segment config:
+By default, `chano build` emits one function per dynamic route. Use
+`Boundary(bundle=True)` to group routes into one function or `isolate = True`
+to keep a route out of its parent's bundle. A route with `prerender = True`
+serves a build-time snapshot on GET/HEAD; `revalidate = 60` instead keeps a
+dedicated function for incremental static regeneration. Prerender GET/HEAD
+rewrites run before the filesystem lookup; ordinary dynamic rewrites run after it.
+
+An independent route can set per-function options as module-level values:
 
 ```python
 max_duration = 30  # seconds
@@ -93,11 +109,8 @@ rather than run inside a function. The API docs are the first example: the
 OpenAPI schema and Swagger UI are rendered at build time and served as static
 files at `/openapi.json` and `/docs`, straight from the CDN.
 
-Dependencies are resolved from the project's `pyproject.toml` with `uv` and
-vendored into every function; `public/` is served as static files. Add
-`chano[dev]` to `[dependency-groups].dev` for `chano dev` so `uvicorn` is
-available locally without being vendored into built functions. See
-[`examples/hello`](examples/hello).
+The build vendors dependencies from `uv.lock` and serves `public/` as static
+files. See the runnable [`examples/hello`](../../examples/hello) application.
 
 ## Development
 

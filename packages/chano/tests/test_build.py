@@ -6,6 +6,7 @@ import pytest
 
 from chano import _report as report_module
 from chano.build import build
+from chano.cli import main
 from tests.helpers import (
     EXAMPLE,
     FULLSTACK,
@@ -264,3 +265,20 @@ def test_invalid_function_settings_identify_source(
     with pytest.raises((ValueError, TypeError), match=key) as info:
         build(tmp_path)
     assert origin in str(info.value) or (bundled and "Bundle" in str(info.value))
+
+
+@pytest.mark.parametrize("target", ["api/items/item_id_", "api/items/[item_id]"])
+def test_cli_explains_route_by_directory_or_function_name(
+    tmp_path, isolated_project_imports, stub_build_install, monkeypatch, capsys, target
+):
+    write_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/api/items/item_id_/route.py": "def GET(item_id: int): return item_id",
+        },
+    )
+    stub_build_install()
+    monkeypatch.chdir(tmp_path)
+    main(["build", "--explain", target])
+    assert "Explain api/items/[item_id]:" in capsys.readouterr().out

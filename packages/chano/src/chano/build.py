@@ -1400,13 +1400,20 @@ def _write_static(plan: BuildPlan, static_dir: Path) -> None:
 
 
 def _resolve_explain_target(plan: BuildPlan, explain: str) -> str:
-    """Match ``explain`` (with optional ``.func`` suffix) to a planned function."""
+    """Prefer an emitted function name, then match a route directory under app/."""
     names = tuple(spec.name for spec in plan.functions)
     if explain in names:
         return explain
     normalized = explain.strip().removesuffix(".func")
     if normalized in names:
         return normalized
+    for spec in plan.functions:
+        for route in spec.routes:
+            if (
+                explain.strip()
+                == route.file.parent.relative_to(plan.app_dir).as_posix()
+            ):
+                return spec.name
     available = ", ".join(names) if names else "(none)"
     raise ValueError(
         f"unknown function {explain!r} for --explain; available functions: {available}"

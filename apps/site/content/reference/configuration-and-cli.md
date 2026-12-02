@@ -46,7 +46,7 @@ entrypoint = "workflows.orders:wf"
 
 - `vercel-workflow` is strictly optional for Chano; projects that declare `[[tool.vercel.workflows]]` must install `vercel-workflow` (and `vercel-queue`) in the build environment.
 - Duplicate or malformed entrypoints raise `ValueError`.
-- `chano build` introspects each registry's registered `vercel.queue` subscriptions and emits `.well-known/workflow/v1/flow.func` (`maxDuration: 60`) plus `.well-known/workflow/v1/step.func` (`maxDuration: "max"`, only when step subscriptions exist). Set `WORKFLOW_SEQUENTIAL_REPLAYS=1` to emit `maxConcurrency: 1` on flow triggers.
+- `chano build` inspects the registered queue subscriptions. It emits `.well-known/workflow/v1/flow.func` (`maxDuration: 60`) only for matching flow triggers, and `.well-known/workflow/v1/step.func` (`maxDuration: "max"`) only for matching step triggers. Set `WORKFLOW_SEQUENTIAL_REPLAYS=1` to emit `maxConcurrency: 1` on flow triggers.
 - `chano dev` / `create_app()` mounts `/.well-known/workflow/v1/flow` and `/.well-known/workflow/v1/manifest.json` outside OpenAPI when `vercel-workflow` is installed, and skips mounting gracefully otherwise.
 
 ## CLI commands
@@ -64,7 +64,7 @@ uv run chano dev [--host 127.0.0.1] [--port 8000]
 | `--host` | `127.0.0.1` | Bind address |
 | `--port` | `8000` | Bind port |
 
-Requires `uvicorn`, installed via the `chano[dev]` extra. When `watchfiles` is installed, `chano dev` reloads on both `.py` and `pyproject.toml` changes.
+The `chano[dev]` extra includes Uvicorn and `watchfiles`. Creating or editing a Python route or changing `pyproject.toml` reloads the app.
 
 ### `chano build`
 
@@ -79,7 +79,7 @@ uv run chano build [--python 3.13] [--platform x86_64-manylinux_2_28] [--output 
 | `--python` | `3.13` | Target Python version for vendored wheels and `.vc-config.json` |
 | `--platform` | `x86_64-manylinux_2_28` | Target platform for `uv pip install`; pass `native` for the local host |
 | `--output` | `.vercel/output` | Destination Build Output directory |
-| `--explain` | `None` | Print why each distribution was included or excluded for one function |
+| `--explain` | `None` | Explain included and excluded distributions by function name or by route directory relative to `app/` |
 
 `chano build` exports locked dependencies with `uv export --locked --no-dev` (supporting `uv` workspaces automatically), hard-links shared payloads and tree-shaken `_vendor/` trees into each `.func` directory, pre-renders static `openapi.json` and `docs.html`, and reports uncompressed function sizes against Vercel's limits.
 

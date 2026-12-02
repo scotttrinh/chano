@@ -103,6 +103,26 @@ Stacking `@openapi(...)` decorators lets the outermost decorator override each s
 
 A `boundary.py` placed in any folder under `app/` exports `boundary = Boundary(guards=..., recover=..., wrap=..., segment=...)` and applies to every HTTP route (`route.py`) in that folder and all nested subfolders, including inside route groups (`_group`) and dynamic segments (`param_`). Private `queue.py` and `schedule.py` functions do not inherit `boundary.py` hooks, and sibling folders are never affected. Missing or non-`Boundary` exports raise `TypeError` naming the file.
 
+### Cross-origin protection
+
+By default Chano checks `POST`, `PUT`, `PATCH`, and `DELETE` on matched HTTP handlers before guards or body decoding. A foreign browser `POST` is rejected with `403` and `{"detail":"Cross-origin request forbidden"}`, even when the body is JSON. `GET`, `HEAD`, and `OPTIONS` are not subject to this check.
+
+- With `Sec-Fetch-Site`, `same-origin` and `none` pass. Other values (including `same-site`) are rejected unless `Origin` is explicitly trusted.
+- Without `Sec-Fetch-Site`, an `Origin` must be trusted or its authority (host and port) must match the `Host` header. Requests with neither header pass, so this is not authentication.
+
+To permit writes from a second frontend for one subtree:
+
+```python
+# app/orders/boundary.py
+from chano import Boundary, CrossOrigin
+
+boundary = Boundary(
+    cross_origin=CrossOrigin(trusted_origins=("https://shop.example.com",)),
+)
+```
+
+The nearest boundary with `cross_origin` set replaces the app policy for that subtree. Use `Chano(cross_origin=...)` to set an app-wide policy, or `CrossOrigin.allow_all()` to disable this check in the chosen scope. This is **not CORS**: trusting an origin does not add `Access-Control-Allow-*` headers or grant browsers permission to read responses.
+
 ### `guards`
 
 - Sequence of dependency callables (`Callable[..., object]`); generator callables are rejected with `TypeError`.

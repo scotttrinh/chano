@@ -81,21 +81,25 @@ Named statuses in `chano.status`:
 | `JSONResponse(content, status_code=200, headers=None)` | `200` | `application/json` | Encodes with `msgspec` (and Pydantic `model_dump`) |
 | `HTMLResponse(content, status_code=200, headers=None)` | `200` | `text/html; charset=utf-8` | HTML body |
 | `PlainTextResponse(content, status_code=200, headers=None)` | `200` | `text/plain; charset=utf-8` | Plain text body |
-| `RedirectResponse(url, status_code=307, headers=None)` | `307` | None | Sets `location` header |
+| `RedirectResponse(url, status_code=307, headers=None)` | `307` | None | Sets `location` from `url` (percent-encoding spaces and non-ASCII characters); accepts additional headers |
 
 ## Cookies
 
 Every `Response` class (including `StreamingResponse` and `SSEResponse`) supports setting and deleting cookies:
 
 ```python
-response = JSONResponse({"ok": True})
-response.set_cookie("session", "abc123", max_age=3600)
-response.delete_cookie("old_session")
-return response
+from chano import JSONResponse
+
+
+def POST():
+    response = JSONResponse({"ok": True})
+    response.set_cookie("session", "abc123", max_age=3600)
+    response.delete_cookie("old_session")
+    return response
 ```
 
-- `set_cookie(key, value="", max_age=None, expires=None, path="/", domain=None, secure=True, httponly=True, samesite="lax")`: defaults to `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/`. Validates names, Latin-1 values, and attributes eagerly (raising `ValueError` on invalid inputs).
-- `delete_cookie(key, path="/", domain=None)`: expires the cookie with `Max-Age=0` while preserving `Secure; HttpOnly; SameSite=Lax`. `path` and `domain` must match the original cookie.
+- `set_cookie(key, value="", *, max_age=None, expires=None, path="/", domain=None, secure=True, httponly=True, samesite="lax")`: defaults to `Secure`, `HttpOnly`, `SameSite=Lax`, and `Path=/`. Validates names, Latin-1 values, and attributes eagerly (raising `ValueError` on invalid inputs).
+- `delete_cookie(key, *, path="/", domain=None)`: expires the cookie with `Max-Age=0` while preserving `Secure; HttpOnly; SameSite=Lax`. `path` and `domain` must match the original cookie.
 
 ## `StreamingResponse`
 
@@ -115,9 +119,9 @@ from chano import StreamingResponse
 from chano import SSEResponse, ServerSentEvent
 ```
 
-`SSEResponse(events, status_code=200, headers=None, ping=None)` streams Server-Sent Events with `content-type: text/event-stream` and `cache-control: no-cache`:
+`SSEResponse(events, ping=None, status_code=200, headers=None)` streams Server-Sent Events with `content-type: text/event-stream` and `cache-control: no-cache`:
 
-- Yielded items may be `ServerSentEvent(data=..., event=None, id=None, retry=None)`, a raw `str`, or any JSON-serializable value (encoded with `msgspec`).
+- Yielded items may be `ServerSentEvent(data=msgspec.UNSET, event=None, id=None, retry=None)`, a raw `str`, or any JSON-serializable value (encoded with `msgspec`). Omit `data` to send no data line; `data=None` sends `data: null`.
 - `ping` (positive finite number of seconds, or `None`) interleaves `: ping` keepalive comment lines to prevent idle proxy timeouts.
 - Newlines in `event` or `id` raise `ValueError` at construction.
 

@@ -88,7 +88,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--explain",
         default=None,
         metavar="FUNCTION",
-        help="explain why each distribution was included or excluded for a function",
+        help="explain dependencies by function name or route directory under app/",
     )
 
     routes_cmd = commands.add_parser(

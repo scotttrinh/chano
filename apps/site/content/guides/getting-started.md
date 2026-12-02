@@ -28,27 +28,42 @@ my-app/
     └── hello.txt
 ```
 
+Create the directories and the static file, then stay in `my-app` for the rest of the guide:
+
+```sh
+mkdir -p my-app/app/api/items/item_id_ my-app/public
+cd my-app
+printf 'Hello from public!\n' > public/hello.txt
+```
+
 ## Configure `pyproject.toml`
 
-Declare `chano` as a runtime dependency and `chano[dev]` in `[dependency-groups].dev`:
+This guide targets **Chano 1.0.0a3**, a prerelease. Pin it explicitly: an unqualified install can select the unrelated `0.1.0` placeholder. Save this as `pyproject.toml`:
 
 ```toml
 [project]
 name = "my-app"
 version = "0.1.0"
 requires-python = ">=3.13"
-dependencies = ["chano"]
+dependencies = ["chano==1.0.0a3"]
 
 [dependency-groups]
-dev = ["chano[dev]"]
+dev = ["chano[dev]==1.0.0a3"]
 ```
 
 Keeping `chano[dev]` in `[dependency-groups].dev` installs `uvicorn` for `chano dev` without vendoring it into deployed Vercel functions, which run on `vercel-runtime`.
 
+If your package index does not yet carry `1.0.0a3`, use a checkout of this version instead of downgrading. With the `chano` repository next to `my-app`, append the following to `pyproject.toml` so uv uses the local framework package:
+
+```toml
+[tool.uv.sources]
+chano = { path = "../chano/packages/chano", editable = true }
+```
+
 Install dependencies and create a lockfile:
 
 ```sh
-uv sync
+uv sync --prerelease=allow
 ```
 
 ## Write your first routes
@@ -118,6 +133,18 @@ Your local server exposes:
 - Interactive Swagger UI at `http://127.0.0.1:8000/docs`
 - OpenAPI 3.1 schema at `http://127.0.0.1:8000/openapi.json`
 - Files from `public/` at the root path (for example, `http://127.0.0.1:8000/hello.txt`)
+
+From a second terminal, try the static file, then update an item. Each request returns `200 OK`:
+
+```sh
+curl -sS http://127.0.0.1:8000/hello.txt
+# Hello from public!
+
+curl -sS -X PUT http://127.0.0.1:8000/api/items/42 \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"tea","price":3.5,"tags":["drink"]}'
+# {"name":"tea","price":3.5,"tags":["drink"]}
+```
 
 ## Next steps
 

@@ -255,7 +255,11 @@ def render_document(page: Page, main_html: str) -> str:
 
 def render_landing(page: Page) -> str:
     hero_code_html = highlight_code(HERO_CODE_SAMPLE, "python")
-    install_html = highlight_code('uv add chano && uv add --dev "chano[dev]"', "sh")
+    install_html = highlight_code(
+        'uv add --prerelease=allow "chano==1.0.0a3"\n'
+        'uv add --dev --prerelease=allow "chano[dev]==1.0.0a3"',
+        "sh",
+    )
     deps_code_html = highlight_code(DEPS_CODE_SAMPLE, "python")
     middleware_code_html = highlight_code(MIDDLEWARE_CODE_SAMPLE, "python")
     main_html = f"""      <section class="vbg-custom-hero">
@@ -275,11 +279,14 @@ def render_landing(page: Page) -> str:
           <div class="vbg-custom-install">
             <p class="vbg-label">Install with uv</p>
             {install_html.strip()}
+            <p>The stable package is a placeholder. If the alpha is not on your
+              index, <a href="/guides/getting-started#configure-pyproject-toml">install
+              from a checkout</a> instead.</p>
           </div>
         </div>
         <div class="vbg-custom-hero-code">
           <div class="vbg-custom-code-bar">
-            <span class="vbg-mono">app/api/items/[item_id]/route.py</span>
+            <span class="vbg-mono">app/api/items/item_id_/route.py</span>
             <span class="vbg-mono">/api/items/{{item_id}}</span>
           </div>
           {hero_code_html.strip()}
@@ -290,18 +297,16 @@ def render_landing(page: Page) -> str:
         <div class="vbg-custom-section-head">
           <h2 class="vbg-heading-24">Built for Vercel Functions</h2>
           <p class="vbg-custom-section-lead">
-            Chano keeps familiar typed Python handlers and dependency injection
-            while compiling each route into its own Vercel Function for infinite
-            serverless scaling.
+            Define routes with Python functions. The build produces Vercel Functions
+            for dynamic requests and static files for the CDN.
           </p>
         </div>
         <div class="vbg-custom-pillar-grid">
           <div class="vbg-custom-pillar">
-            <h3 class="vbg-heading-16">One function per route</h3>
+            <h3 class="vbg-heading-16">One function per route by default</h3>
             <p>
-              Each <code>route.py</code> compiles into its own Vercel Function with
-              independent <code>memory</code>, <code>max_duration</code>,
-              <code>regions</code>, and AST tree-shaken dependencies.
+              Bundle related routes with a boundary, or set <code>isolate = True</code>
+              to keep a route in its own function.
             </p>
           </div>
           <div class="vbg-custom-pillar">
@@ -321,18 +326,18 @@ def render_landing(page: Page) -> str:
             </p>
           </div>
           <div class="vbg-custom-pillar">
-            <h3 class="vbg-heading-16">Static docs and function lifecycles</h3>
+            <h3 class="vbg-heading-16">Static files and cached pages</h3>
             <p>
-              OpenAPI 3.1 and Swagger UI pre-render to the Vercel CDN at build time.
-              Use <code>lazy()</code> for warm singletons and <code>after()</code>
-              for background work.
+              Routing normally checks the filesystem first. Prerendered pages use
+              GET and HEAD rules before that lookup; ISR keeps a function that
+              refreshes a cached response.
             </p>
           </div>
           <div class="vbg-custom-pillar">
-            <h3 class="vbg-heading-16">Seamless Vercel</h3>
+            <h3 class="vbg-heading-16">Background work</h3>
             <p>
-              Get access to Vercel's whole ecosystem of platform services like
-              Queues, Workflows, Sandboxes, Daemons, Schedules, and more.
+              Define queue and schedule handlers alongside HTTP routes. Use
+              <code>after()</code> to schedule work after sending a response.
             </p>
           </div>
         </div>
@@ -345,13 +350,15 @@ def render_landing(page: Page) -> str:
             Share auth checks, middleware, and error handling across a route
             subtree by placing special files in any directory under
             <code>app/</code>.
-            <a href="/guides/application-structure">Explore application structure.</a>
+            <a href="/guides/application-structure">Explore application structure</a>
+            or learn how to <a href="/guides/representations-and-layouts">serve
+            HTML and JSON from one route</a>.
           </p>
         </div>
         <div class="vbg-custom-example-grid">
           <div class="vbg-custom-hero-code">
             <div class="vbg-custom-code-bar">
-              <span class="vbg-mono">app/(admin)/boundary.py</span>
+              <span class="vbg-mono">app/_admin/boundary.py</span>
               <span class="vbg-mono">Subtree auth</span>
             </div>
             {deps_code_html.strip()}
@@ -385,7 +392,7 @@ def render_landing(page: Page) -> str:
           <div class="vbg-custom-step">
             <p class="vbg-custom-step-cmd"><code>uv run chano build</code></p>
             <p>
-              Emit deterministic Build Output API functions with tree-shaken
+              Emit Build Output API functions with tree-shaken
               <code>_vendor/</code> bundles.
             </p>
           </div>

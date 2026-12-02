@@ -44,8 +44,8 @@ uv run --frozen chano build    # writes backend/.vercel/output
 
 ## Build and deploy
 
-Because `pyproject.toml` points `chano` at the repository root
-(`chano = { path = "../..", editable = true }`), deploying from
+Because the workspace's [`pyproject.toml`](pyproject.toml) points `chano` at
+[`../../packages/chano`](../../packages/chano) (`chano = { path = "../../packages/chano", editable = true }`), deploying from
 `examples/fullstack/` alone will not upload `chano`. Deploy from the
 repository root against a Vercel project whose Root Directory is set to
 `examples/fullstack` with source files outside the root directory included (for
@@ -66,5 +66,7 @@ vercel curl /api --deployment <deployment-url> --scope scotttrinhs-projects
 
 To deploy `examples/fullstack` as a standalone repository outside this repo,
 either vendor Chano inside the project (for example
-`chano = { path = "vendor/chano" }`) or remove `[tool.uv.sources]` once
-`chano` is installed from PyPI, then regenerate `uv.lock` with `uv lock`.
+`chano = { path = "vendor/chano" }`), or use a published release: remove the
+local `chano` source, pin `chano==1.0.0a3` and `chano[dev]==1.0.0a3` in
+`backend/pyproject.toml`, and regenerate the workspace lockfile with `uv lock`.
+The version constraint prevents uv from selecting the old `0.1.0` placeholder.
