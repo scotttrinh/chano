@@ -7,7 +7,6 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 
 import pytest
 from hypothesis import given
@@ -15,7 +14,6 @@ from hypothesis import strategies as st
 
 from chano import static_url
 from chano.build import build
-from chano.cli import main as cli_main
 from tests.helpers import EXAMPLE, HOST_PYTHON, invoke, write_project
 
 
@@ -299,9 +297,7 @@ def test_failed_asset_command_aborts_build_before_deployment(tmp_path):
     assert not (project / ".vercel/output/config.json").exists()
 
 
-def test_dev_terminates_watcher_process_group(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_project_imports: None
-):
+def test_dev_terminates_watcher_process_group(tmp_path: Path):
     import time
 
     if os.name == "nt":
@@ -318,18 +314,22 @@ def test_dev_terminates_watcher_process_group(
         '[[tool.chano.assets]]\nbuild = "echo build"\n'
         f'dev = "{sys.executable} -c \\"{child_script}\\" & wait"\n'
     )
-    monkeypatch.chdir(tmp_path)
 
-    def fake_run(*args, **kwargs):
-        deadline = time.monotonic() + 5.0
-        while not pid_file.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
+    with subprocess.Popen(
+        ["chano", "dev", "--host", "127.0.0.1", "--port", "0"],
+        cwd=tmp_path,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 5.0
+            while not pid_file.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert pid_file.exists()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
 
-    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=fake_run))
-
-    cli_main(["dev"])
-
-    assert pid_file.exists()
     child_pid = int(pid_file.read_text().strip())
     deadline = time.monotonic() + 3.0
     alive = True

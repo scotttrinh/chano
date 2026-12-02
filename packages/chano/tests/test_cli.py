@@ -15,8 +15,8 @@ from tests.helpers import write_project
 
 
 @contextmanager
-def dev_server(project: Path):
-    log = project / "server.log"
+def dev_server(project: Path, log: Path | None = None):
+    log = log or project.parent / f"{project.name}-server.log"
     with (
         log.open("w") as stderr,
         subprocess.Popen(
@@ -57,21 +57,23 @@ def await_status(client, path, status):
 
 
 def test_cli_dev_serves_the_mounted_project_and_reloads_changes(tmp_path: Path):
+    project = tmp_path / "project"
+    project.mkdir()
     write_project(
-        tmp_path,
+        project,
         {
             "pyproject.toml": '[tool.chano]\nbase_path = "/api"',
             "app/route.py": "def GET(): return {'ok': True}",
             "public/hello.txt": "hello dev\n",
         },
     )
-    with dev_server(tmp_path) as client:
+    with dev_server(project) as client:
         assert await_status(client, "/api", 200).json() == {"ok": True}
         assert client.get("/api/hello.txt").text == "hello dev\n"
         assert client.get("/api/new").status_code == 404
-        write_project(tmp_path, {"app/new/route.py": "def GET(): return 'new route'"})
+        write_project(project, {"app/new/route.py": "def GET(): return 'new route'"})
         assert await_status(client, "/api/new", 200).json() == "new route"
-        (tmp_path / "pyproject.toml").write_text('[tool.chano]\nbase_path = "/v2"')
+        (project / "pyproject.toml").write_text('[tool.chano]\nbase_path = "/v2"')
         assert await_status(client, "/v2/new", 200).json() == "new route"
         assert client.get("/api/new").status_code == 404
 
@@ -87,13 +89,14 @@ def test_cli_dev_serves_the_mounted_project_and_reloads_changes(tmp_path: Path):
 def test_cli_dev_serves_load_error_and_recovers(tmp_path, files, error):
     project = tmp_path / "project"
     project.mkdir()
+    log = tmp_path / "server.log"
     write_project(project, files)
-    with dev_server(project) as client:
+    with dev_server(project, log=log) as client:
         response = await_status(client, "/", 500)
         assert "server log" in response.text
         assert response.headers["cache-control"] == "no-store"
         assert client.get("/other").status_code == 500
-        assert error in (project / "server.log").read_text()
+        assert error in log.read_text()
         repaired = {"app/route.py": "def GET(): return 'recovered'"}
         if files:
             write_project(project, repaired)

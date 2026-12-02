@@ -2,16 +2,22 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import signal
 import subprocess
 import sys
-from importlib.util import find_spec
+from collections.abc import Callable
 from pathlib import Path
+from socket import socket
+from typing import TYPE_CHECKING
 
 import msgspec
+
+if TYPE_CHECKING:
+    from watchfiles import Change
 
 from chano._primitives import handle_noop_lifespan
 from chano._pydantic import enc_hook as _pydantic_enc_hook
@@ -184,38 +190,104 @@ def _stop_watcher(proc: subprocess.Popen[bytes]) -> None:
         proc.wait()
 
 
+def _make_dev_watch_filter(project_dir: Path) -> Callable[[Change, str], bool]:
+    from watchfiles import Change, DefaultFilter
+
+    root = project_dir.resolve()
+    app_dir = (root / "app").resolve(strict=False)
+    pyproject = root / PYPROJECT
+    base_filter = DefaultFilter(
+        ignore_dirs=(*DefaultFilter.ignore_dirs, ".vercel", ".ruff_cache")
+    )
+
+    def should_reload(change: Change, raw_path: str) -> bool:
+        path = Path(raw_path).resolve(strict=False)
+        try:
+            rel = path.relative_to(root)
+        except ValueError:
+            return False
+        if rel != Path(PYPROJECT) and any(part.startswith(".") for part in rel.parts):
+            return False
+        if not base_filter(change, str(rel)):
+            return False
+        if path == pyproject or path.suffix == ".py":
+            return True
+        if path == app_dir or app_dir in path.parents:
+            # On Linux inotify, creating a subdirectory and route.py inside it
+            # may emit only the directory event before the sub-watch attaches.
+            return path.is_dir() or change == Change.deleted
+        return False
+
+    return should_reload
+
+
 def _cmd_dev(args: argparse.Namespace) -> None:
     try:
-        import uvicorn
+        import uvicorn  # noqa: F401
+        from uvicorn.config import Config
+        from uvicorn.server import Server
+        from uvicorn.supervisors.watchfilesreload import WatchFilesReload
     except ModuleNotFoundError as exc:
         if exc.name != "uvicorn":
             raise
         raise SystemExit("chano dev requires uvicorn; install chano[dev]") from None
+
+    try:
+        from watchfiles import watch
+    except ModuleNotFoundError as exc:
+        if exc.name != "watchfiles":
+            raise
+        raise SystemExit("chano dev requires watchfiles; install chano[dev]") from None
 
     project_dir = Path.cwd()
     pyproject = project_dir / PYPROJECT
     config = load_config(pyproject) if pyproject.is_file() else ChanoConfig()
 
     sys.path.insert(0, str(project_dir))
-    if find_spec("watchfiles") is None:
-        raise SystemExit("chano dev requires watchfiles; install chano[dev]")
+    watch_filter = _make_dev_watch_filter(project_dir)
+
+    class _DevReload(WatchFilesReload):
+        def __init__(
+            self,
+            reload_config: Config,
+            target: Callable[[list[socket] | None], None],
+            sockets: list[socket],
+        ) -> None:
+            super().__init__(reload_config, target, sockets)
+            self.watcher = watch(
+                *self.reload_dirs,
+                watch_filter=watch_filter,
+                stop_event=self.should_exit,
+                yield_on_timeout=True,
+                ignore_permission_denied=True,
+            )
+
+        def should_restart(self) -> list[Path] | None:
+            self.pause()
+            changes = next(self.watcher)
+            if changes:
+                return sorted({Path(path) for _, path in changes})
+            return None
+
     watchers: list[subprocess.Popen[bytes]] = []
     try:
         for asset in config.assets:
             if asset.dev is not None:
                 watchers.append(_spawn_watcher(asset.dev, project_dir))
-        uvicorn.run(
+        uvicorn_config = Config(
             "chano.cli:dev_app",
             factory=True,
             host=args.host,
             port=args.port,
             reload=True,
             reload_dirs=[str(project_dir)],
-            # A newly populated app directory may emit only a directory event.
-            reload_includes=["app", "*.py", PYPROJECT],
             # Start watching before the first request; watchfiles debounces edits.
             reload_delay=0,
         )
+        server = Server(config=uvicorn_config)
+        sock = uvicorn_config.bind_socket()
+        with contextlib.suppress(KeyboardInterrupt):
+            _DevReload(uvicorn_config, target=server.run, sockets=[sock]).run()
     finally:
         for proc in watchers:
             _stop_watcher(proc)
