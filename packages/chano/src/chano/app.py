@@ -681,9 +681,14 @@ class Chano:
         async def call(request: Request) -> Response:
             method = "GET" if request.method == "HEAD" else request.method
             endpoint = endpoints.get(request.method) or endpoints.get(method)
-            # 1. Method check (405)
+            # 1. Method check and automatic OPTIONS
             if endpoint is None:
-                headers = {"allow": ", ".join(sorted(endpoints))}
+                allowed = {*endpoints, "OPTIONS"}
+                if "GET" in endpoints:
+                    allowed.add("HEAD")
+                headers = {"allow": ", ".join(sorted(allowed))}
+                if request.method == "OPTIONS":
+                    return Response(status_code=204, headers=headers)
                 response, from_recover = await _run_recover(
                     recover,
                     request,

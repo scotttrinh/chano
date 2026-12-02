@@ -29,7 +29,7 @@ import msgspec
 from chano._pydantic import json_schema as pydantic_json_schema
 from chano._pydantic import pydantic_adapter
 from chano.exceptions import RequestValidationError
-from chano.params import Endpoint, RequestInput
+from chano.params import BodyDecoder, Endpoint, FormBodyDecoder, RequestInput
 from chano.responses import (
     Failure,
     Outcome,
@@ -506,12 +506,9 @@ def _operation_metadata(
             if info is not None and info.summary is not None
             else doc.split("\n")[0] or f"{method} {path}"
         ),
-        "operationId": (
-            info.operation_id
-            if info is not None and info.operation_id is not None
-            else re.sub(r"\W+", "_", f"{method}_{path}".lower()).strip("_")
-        ),
     }
+    if info is not None and info.operation_id is not None:
+        operation["operationId"] = info.operation_id
     if info is not None and info.description is not None:
         operation["description"] = info.description
     elif "\n" in doc:
@@ -526,40 +523,66 @@ def _operation_metadata(
 def _operation_parameters(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
+    path_names: Mapping[str, str],
 ) -> list[dict[str, Any]]:
-    return [
-        {
-            "name": field.alias,
-            "in": field.source,
-            "required": field.required,
-            "schema": _input_schema(field, components),
-        }
-        for field in fields
-        if field.source != "body"
-    ]
+    parameters = []
+    missing = dict(path_names)
+    for field in fields:
+        if field.source == "body":
+            continue
+        is_path = field.source == "path"
+        if is_path and field.alias not in path_names:
+            continue
+        name = missing.pop(field.alias) if is_path else field.alias
+        parameters.append(
+            {
+                "name": name,
+                "in": field.source,
+                "required": is_path or field.required,
+                "schema": _input_schema(field, components),
+            }
+        )
+    parameters.extend(
+        {"name": name, "in": "path", "required": True, "schema": {"type": "string"}}
+        for name in missing.values()
+    )
+    return parameters
 
 
-_DEFAULT_BODY_MEDIA_TYPES = ("application/json", "application/x-www-form-urlencoded")
-
-
-def _body_media_types(
-    body: Sequence[RequestInput],
-    registered: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
-) -> tuple[str, ...]:
-    allowed = list(dict.fromkeys(registered))
-    for request_input in body:
-        for field in request_input.fields:
-            if field.media_types is None:
-                continue
-            accepted = set(field.media_types)
-            allowed = [mt for mt in allowed if mt in accepted]
-    return tuple(allowed)
+def _allows_object(
+    schema: dict[str, Any],
+    components: dict[str, Any],
+    seen: frozenset[str] = frozenset(),
+) -> bool:
+    """The built-in whole-form decoder passes a mapping to validation."""
+    if ref := schema.get("$ref"):
+        component = components.get(ref.removeprefix("#/components/schemas/"))
+        if (
+            component is not None
+            and ref not in seen
+            and not _allows_object(component, components, seen | {ref})
+        ):
+            return False
+    if types := schema.get("type"):
+        return types == "object" or (isinstance(types, list) and "object" in types)
+    if "enum" in schema:
+        return any(isinstance(value, dict) for value in schema["enum"])
+    if "const" in schema:
+        return isinstance(schema["const"], dict)
+    for key in ("anyOf", "oneOf"):
+        if key in schema:
+            return any(
+                _allows_object(option, components, seen) for option in schema[key]
+            )
+    return all(
+        _allows_object(part, components, seen) for part in schema.get("allOf", ())
+    )
 
 
 def _operation_request_body(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
-    registered_media_types: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
+    decoders: Mapping[str, BodyDecoder],
 ) -> dict[str, Any] | None:
     body = [field for field in fields if field.source == "body"]
     if not body:
@@ -581,7 +604,19 @@ def _operation_request_body(
             }
         )
     body_schema = parts[0] if len(parts) == 1 else {"allOf": parts}
-    media_types = _body_media_types(body, registered_media_types)
+    media_types = [
+        mt
+        for mt, decoder in decoders.items()
+        if all(
+            field.media_types is None or mt in field.media_types
+            for request_input in body
+            for field in request_input.fields
+        )
+        and (
+            type(decoder) is not FormBodyDecoder
+            or _allows_object(body_schema, components)
+        )
+    ]
     return {
         "required": any(field.required for field in body),
         "content": {mt: {"schema": copy.deepcopy(body_schema)} for mt in media_types},
@@ -691,18 +726,19 @@ def _operation(
     endpoint: Endpoint,
     components: dict[str, Any],
     security_schemes: dict[str, Any],
-    boundaries: Sequence[Boundary] = (),
-    body_media_types: Sequence[str] = _DEFAULT_BODY_MEDIA_TYPES,
+    boundaries: Sequence[Boundary],
+    decoders: Mapping[str, BodyDecoder],
+    path_names: Mapping[str, str],
 ) -> dict[str, Any]:
     info = openapi_info(endpoint.func)
     doc = inspect.getdoc(endpoint.func) or ""
     operation = _operation_metadata(method, path, info, doc)
 
     fields = endpoint.request_inputs()
-    if parameters := _operation_parameters(fields, components):
+    if parameters := _operation_parameters(fields, components, path_names):
         operation["parameters"] = parameters
     if (
-        request_body := _operation_request_body(fields, components, body_media_types)
+        request_body := _operation_request_body(fields, components, decoders)
     ) is not None:
         operation["requestBody"] = request_body
 
@@ -722,30 +758,79 @@ def _operation(
     return operation
 
 
+def _path_template(path: str) -> tuple[tuple[str, ...], tuple[str, ...], str]:
+    from chano.app import _iter_path_params
+
+    literals, names, tokens = [], [], []
+    end = 0
+    for match, name, _ in _iter_path_params(path):
+        literal = path[end : match.start()]
+        literals.append(literal)
+        names.append(name)
+        tokens.extend((literal, "{" + name + "}"))
+        end = match.end()
+    literals.append(path[end:])
+    tokens.append(path[end:])
+    return tuple(literals), tuple(names), "".join(tokens)
+
+
+def _assign_operation_ids(operations: list[tuple[str, str, dict[str, Any]]]) -> None:
+    used: set[str] = set()
+    defaults = []
+    for path, method, operation in sorted(operations, key=lambda entry: entry[:2]):
+        if "operationId" in operation:
+            explicit = operation["operationId"]
+            if explicit in used:
+                raise ValueError(
+                    f"duplicate OpenAPI operationId {explicit!r} at {method} {path}"
+                )
+            used.add(explicit)
+        else:
+            base = re.sub(r"\W+", "_", f"{method}_{path}".lower()).strip("_")
+            defaults.append((base, operation))
+    reserved = used | {base for base, _ in defaults}
+    for base, operation in defaults:
+        candidate = base
+        if candidate in used:
+            n = 2
+            while f"{base}_{n}" in reserved:
+                n += 1
+            candidate = f"{base}_{n}"
+            reserved.add(candidate)
+        operation["operationId"] = candidate
+        used.add(candidate)
+
+
 def openapi_schema(app: Chano) -> dict[str, Any]:
     components: dict[str, Any] = {}
     security_schemes: dict[str, Any] = {}
     paths: dict[str, Any] = {}
-    body_media_types = tuple(app.body_decoders)
+    templates: dict[tuple[str, ...], tuple[tuple[str, ...], str]] = {}
+    operations = []
     for path, _, endpoints in app.routes:
-        # Components are collected only from documented operations, so a
-        # schema or scheme used solely by hidden ones is left out too.
-        boundaries = app.boundaries.get(path, ())
-        operations = {
-            method.lower(): _operation(
+        shape, names, template = _path_template(path)
+        for method, endpoint in endpoints.items():
+            if (path, method) in app.hidden_operations:
+                continue
+            shared_names, shared_path = templates.setdefault(shape, (names, template))
+            path_item = paths.setdefault(shared_path, {})
+            if method.lower() in path_item:
+                raise ValueError(
+                    f"multiple routes document {method} {shared_path} in OpenAPI"
+                )
+            operation = _operation(
                 method,
                 path,
                 endpoint,
                 components,
                 security_schemes,
-                boundaries,
-                body_media_types,
+                app.boundaries.get(path, ()),
+                app.body_decoders,
+                dict(zip(names, shared_names, strict=True)),
             )
-            for method, endpoint in endpoints.items()
-            if (path, method) not in app.hidden_operations
-        }
-        if operations:
-            paths[path.replace(":path}", "}")] = operations
+            path_item[method.lower()] = operation
+            operations.append((path, method, operation))
+    _assign_operation_ids(operations)
     schema: dict[str, Any] = {
         "openapi": "3.1.0",
         "info": {"title": app.title, "version": app.version},

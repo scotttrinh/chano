@@ -5,6 +5,8 @@ from typing import Annotated, Any
 
 import msgspec
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from chano import (
     Body,
@@ -757,3 +759,31 @@ def test_nested_models_use_their_own_serialization_aliases():
     )
     assert set(mixed_schemas[plain_ref]["properties"]) == {"key_name"}
     assert set(mixed_schemas[aliased_ref]["properties"]) == {"otherKey"}
+
+
+@given(
+    options=st.lists(
+        st.integers(min_value=-100, max_value=100), min_size=1, max_size=12
+    )
+)
+def test_form_repeated_validation_alias_preserves_values(options):
+    from urllib.parse import urlencode
+
+    from pydantic import BaseModel, Field
+
+    class Selection(BaseModel):
+        values: list[int] = Field(validation_alias="options")
+
+    def create(selection: Selection):
+        return selection.values
+
+    app = Chano()
+    app.add_route("/choice", create, ["POST"])
+    response = make_client(app)(
+        "POST",
+        "/choice",
+        content=urlencode({"options": options}, doseq=True),
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert response.status_code == 200
+    assert response.json() == options

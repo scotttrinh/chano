@@ -6,7 +6,7 @@ Chano compiles a handler signature into an [[packages/chano/src/chano/params.py#
 
 [[packages/chano/src/chano/params.py#_field|Parameter binding]] injects the request by type, binds capture names to the path, treats unmarked models as bodies, and otherwise reads the query string. Source markers belong in `Annotated`; [[packages/chano/src/chano/params.py#Depends|dependencies]] are defaults.
 
-Repeated query values feed a list; a scalar takes the last value.
+A model remains a body input when its annotation allows `None`; a default makes that body optional. Repeated query values and [[packages/chano/src/chano/requests.py#Request#header_values|header lines]] feed list inputs in order; a scalar takes the last value. Explicit header aliases are literal, while parameter names translate underscores to hyphens.
 
 [[packages/chano/src/chano/params.py#_select_body_decoder|Content-Type selects the decoder]], independently of response negotiation. JSON and URL-encoded forms are built in; apps can register others. Several body parameters describe keys in one object. Missing or unsupported media types for a nonempty body produce 415; invalid input produces a [[packages/chano/src/chano/exceptions.py#RequestValidationError|422 with error locations]]. JSON decoding supports msgspec and optional Pydantic models.
 

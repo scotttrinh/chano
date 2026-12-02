@@ -400,3 +400,82 @@ def test_named_bearer_scheme():
     app = Chano()
     app.add_route("/", handler, methods=["GET"])
     assert list(app.openapi()["components"]["securitySchemes"]) == [name]
+
+
+@pytest.mark.parametrize("catchall", ["item", "tail"])
+def test_equivalent_dynamic_paths_share_all_operations(catchall):
+    app = Chano()
+
+    def read(item: int = 0) -> int:
+        return item
+
+    def update() -> str:
+        return "updated"
+
+    app.add_route("/items/{item}", read, ["GET"])
+    app.add_route(f"/items/{{{catchall}:path}}", update, ["POST"])
+    client = make_client(app)
+    assert client("GET", "/items/7").json() == 7
+    assert client("POST", "/items/a/b").json() == "updated"
+    paths = client("GET", "/openapi.json").json()["paths"]
+    assert list(paths) == ["/items/{item}"]
+    assert set(paths["/items/{item}"]) == {"get", "post"}
+    for method, kind in [("get", "integer"), ("post", "string")]:
+        assert paths["/items/{item}"][method]["parameters"] == [
+            {"name": "item", "in": "path", "required": True, "schema": {"type": kind}}
+        ]
+
+
+def test_equivalent_paths_keep_bound_schema_under_shared_name():
+    app = Chano()
+    app.add_route("/items/{item}", lambda: None, ["GET"])
+
+    def update(count: int) -> int:
+        return count
+
+    app.add_route("/items/{count:path}", update, ["POST"])
+    paths = make_client(app)("GET", "/openapi.json").json()["paths"]
+    assert paths["/items/{item}"]["post"]["parameters"] == [
+        {"name": "item", "in": "path", "required": True, "schema": {"type": "integer"}}
+    ]
+
+
+def test_openapi_operation_ids_are_unique_and_stable():
+    @openapi(operation_id="get__a_b")
+    def explicit():
+        pass
+
+    routes = [("/a_b", lambda: None), ("/a-b", lambda: None), ("/custom", explicit)]
+
+    def ids(entries):
+        app = Chano()
+        for path, handler in entries:
+            app.add_route(path, handler, ["GET"])
+        paths = make_client(app)("GET", "/openapi.json").json()["paths"]
+        return {
+            path: operations["get"]["operationId"] for path, operations in paths.items()
+        }
+
+    result = ids(routes)
+    assert result["/custom"] == "get__a_b"
+    assert len(set(result.values())) == len(routes)
+    assert result == ids(reversed(routes))
+
+
+def test_openapi_reports_unrepresentable_duplicate_operations():
+    app = Chano()
+    app.add_route("/items/{item}", lambda: None, ["GET"])
+    app.add_route("/items/{tail:path}", lambda: None, ["GET"])
+    with pytest.raises(ValueError, match=r"GET /items/\{item\}"):
+        app.openapi()
+
+
+def test_openapi_rejects_duplicate_explicit_operation_ids():
+    @openapi(operation_id="items")
+    def items():
+        pass
+
+    app = Chano()
+    app.add_route("/items", items, ["GET", "POST"])
+    with pytest.raises(ValueError, match="duplicate OpenAPI operationId 'items'"):
+        app.openapi()

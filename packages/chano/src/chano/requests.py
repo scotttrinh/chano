@@ -94,6 +94,15 @@ class Request:
             for key, value in self.scope.get("headers", [])
         }
 
+    def header_values(self, name: str) -> list[str]:
+        """All field lines for a header, in arrival order, without comma splitting."""
+        name = name.lower()
+        return [
+            value.decode("latin-1")
+            for key, value in self.scope.get("headers", [])
+            if key.decode("latin-1").lower() == name
+        ]
+
     @property
     def cookies(self) -> dict[str, str]:
         """Cookies from every ``cookie`` header, keyed by name.

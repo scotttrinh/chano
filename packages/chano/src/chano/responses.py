@@ -37,6 +37,7 @@ from typing import (
     get_origin,
     overload,
 )
+from urllib.parse import quote
 
 import msgspec
 
@@ -92,8 +93,14 @@ class Response:
         media_type: str | None = None,
     ) -> None:
         self.status_code = status_code
+        bodyless = _is_bodyless_status(status_code)
+        self._init_headers(headers, None if bodyless else media_type or self.media_type)
+        if bodyless:
+            self.body = b""
+            if status_code != 304:
+                self.headers.pop("content-length", None)
+            return
         self.body = self.render(content)
-        self._init_headers(headers, media_type)
         if isinstance(content, str) and type(self).render is Response.render:
             self._rendered_body = content
         self.headers["content-length"] = str(len(self.body))
@@ -101,7 +108,7 @@ class Response:
     def _init_headers(
         self, headers: dict[str, str] | None, media_type: str | None
     ) -> None:
-        self.headers = _header_dict(headers, media_type or self.media_type)
+        self.headers = _header_dict(headers, media_type)
         self._appended_headers: list[tuple[str, str]] = []
         self._rendered_body: str | None = None
         self._rendered_meta: Any = None
@@ -404,8 +411,11 @@ class PlainTextResponse(Response):
 
 
 class RedirectResponse(Response):
-    def __init__(self, url: str, status_code: int = 307) -> None:
-        super().__init__(status_code=status_code, headers={"location": url})
+    def __init__(
+        self, url: str, status_code: int = 307, headers: dict[str, str] | None = None
+    ) -> None:
+        super().__init__(status_code=status_code, headers=headers)
+        self.headers["location"] = quote(url, safe=":/?#[]@!$&'()*+,;=%")
 
 
 _DONE: Any = object()
@@ -494,7 +504,7 @@ class StreamingResponse(Response):
     ) -> None:
         self.status_code = status_code
         self.content = content
-        self._init_headers(headers, media_type)
+        self._init_headers(headers, media_type or self.media_type)
         self.headers.pop("content-length", None)
 
     async def __call__(

@@ -35,8 +35,29 @@ def test_hello_app_http_methods(client):
 
     response = client("POST", "/api/hello")
     assert response.status_code == 405
-    assert response.headers["allow"] == "GET"
+    assert response.headers["allow"] == "GET, HEAD, OPTIONS"
     assert client("GET", "/nope").json() == {"detail": "Not Found"}
+
+
+@pytest.mark.parametrize("single_route", [False, True], ids=["dev", "deployment"])
+@pytest.mark.parametrize("explicit", [False, True], ids=["automatic", "explicit"])
+def test_route_options(tmp_path, isolated_project_imports, single_route, explicit):
+    route = "def GET(): return 'get'\n"
+    if explicit:
+        route += "def OPTIONS(): return 'custom'\n"
+    write_project(tmp_path, {"app/items/route.py": route})
+    app_dir = tmp_path / "app"
+    app = create_route_app(app_dir, "items") if single_route else create_app(app_dir)
+    client = make_client(app)
+    response = client("OPTIONS", "/items")
+    if explicit:
+        assert response.status_code == 200
+        assert response.json() == "custom"
+    else:
+        assert (response.status_code, response.content) == (204, b"")
+        assert response.headers["allow"] == "GET, HEAD, OPTIONS"
+    assert client("DELETE", "/items").headers["allow"] == "GET, HEAD, OPTIONS"
+    assert client("OPTIONS", "/missing").status_code == 404
 
 
 def test_public_docs_and_files(client, example_app):
@@ -206,10 +227,10 @@ def test_dev_routing_priority(tmp_path, isolated_project_imports):
     assert client("POST", "/api/docs").json() == {"route": "docs"}
     response = client("GET", "/api/docs")
     assert response.status_code == 405
-    assert response.headers["allow"] == "POST"
+    assert response.headers["allow"] == "OPTIONS, POST"
     # Anything else falls through to the catch-all.
     assert client("GET", "/api/a/b").json() == {"item": "a/b"}
-    assert client("POST", "/api/a").headers["allow"] == "GET"
+    assert client("POST", "/api/a").headers["allow"] == "GET, HEAD, OPTIONS"
 
     # Directory-style, looping and traversing paths are not files.
     for path in ["/api/hello.txt/", "/api/loop", "/api/../pyproject.toml"]:

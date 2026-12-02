@@ -238,3 +238,57 @@ def test_openapi_recover_outcome_skips_route_representations():
     assert responses["201"]["content"]["application/json"] == {
         "schema": {"type": "string"}
     }
+
+
+@pytest.mark.parametrize(
+    ("annotation", "payload", "form", "supported"),
+    [
+        (int, 7, "value=7", False),
+        (list[str], ["milk"], "value=milk", False),
+        (dict[str, int], {"value": 7}, "value=7", True),
+        (TodoIn | None, {"title": "milk"}, "title=milk", True),
+    ],
+)
+def test_form_documentation_matches_whole_body_shape(
+    annotation, payload, form, supported
+):
+    app = Chano()
+
+    def create(body: Annotated[annotation, Body()]):
+        return body
+
+    app.add_route("/value", create, ["POST"])
+    client = make_client(app)
+    assert client("POST", "/value", json=payload).json() == payload
+    submitted = client("POST", "/value", content=form, headers={"content-type": FORM})
+    assert submitted.status_code == (200 if supported else 422)
+    content = client("GET", "/openapi.json").json()["paths"]["/value"]["post"][
+        "requestBody"
+    ]["content"]
+    assert set(content) == ({JSON, FORM} if supported else {JSON})
+
+
+def test_custom_form_decoder_can_accept_a_whole_scalar():
+    class ScalarForm:
+        media_type = FORM
+
+        async def decode(self, request, annotation):
+            return int((await request.body()).split(b"=")[1])
+
+    app = Chano(body_decoders=[ScalarForm()])
+
+    def create(body: Annotated[int, Body()]):
+        return body
+
+    app.add_route("/value", create, ["POST"])
+    client = make_client(app)
+    assert (
+        client(
+            "POST", "/value", content="value=7", headers={"content-type": FORM}
+        ).json()
+        == 7
+    )
+    content = client("GET", "/openapi.json").json()["paths"]["/value"]["post"][
+        "requestBody"
+    ]["content"]
+    assert FORM in content

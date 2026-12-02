@@ -48,7 +48,7 @@ POST = GET
         assert client("GET", f"/items/{first}").json() == {"id": first}
         refused = client("POST", f"/items/{first}")
         assert refused.status_code == 405
-        assert refused.headers["allow"] == "GET"
+        assert refused.headers["allow"] == "GET, HEAD, OPTIONS"
         path = "/".join([first, *rest])
         assert client("GET", f"/items/{path}").json() == {"path": path}
 

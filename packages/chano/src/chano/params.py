@@ -413,8 +413,8 @@ class Endpoint:
         A path, query, header, cookie or embedded body input repeated across
         callables (same source and alias, header names case-insensitively)
         is one input holding every consumer. Each whole-body field is its own
-        input, since each decodes the entire body. A query input read as a
-        list by one consumer and as a single value by another has no schema
+        input, since each decodes the entire body. A query or header input read
+        as a list by one consumer and as a single value by another has no schema
         both accept, so it raises ``ValueError``."""
         inputs: dict[Any, RequestInput] = {}
         for field in self._walk():
@@ -424,10 +424,12 @@ class Endpoint:
             alias = field.alias.lower() if field.source == "header" else field.alias
             key = object() if whole else (field.source, alias)
             request_input = inputs.setdefault(key, RequestInput([]))
-            # Only query strings switch between one value and repeated values;
-            # other sources decode as their annotation says.
             first = request_input.fields[0] if request_input.fields else None
-            if field.source == "query" and first and first.is_list != field.is_list:
+            if (
+                field.source in ("query", "header")
+                and first
+                and first.is_list != field.is_list
+            ):
                 raise ValueError(
                     f"{field.source} input {field.alias!r} is read as a list by "
                     "one dependency and as a single value by another"
@@ -609,12 +611,14 @@ class Endpoint:
                 # leniently.
                 if field.source == "path":
                     raw = request.path_params.get(field.alias, _MISSING)
-                elif field.source == "header":
-                    raw = request.headers.get(field.alias.lower(), _MISSING)
                 elif field.source == "cookie":
                     raw = request.cookies.get(field.alias, _MISSING)
                 else:
-                    values = request.query_params.get(field.alias)
+                    values = (
+                        request.header_values(field.alias)
+                        if field.source == "header"
+                        else request.query_params.get(field.alias)
+                    )
                     raw = values or _MISSING
                     if values and not field.is_list:
                         raw = values[-1]
@@ -744,7 +748,9 @@ def _iter_model_fields(annotation: Any) -> Iterator[tuple[str, Any]]:
             yield f.encode_name, hints.get(f.name, f.type)
     elif is_pydantic_model(target):
         for name, info in getattr(target, "model_fields", {}).items():
-            yield getattr(info, "alias", None) or name, info.annotation
+            alias = info.validation_alias
+            key = alias if isinstance(alias, str) else info.alias or name
+            yield key, info.annotation
     elif dataclasses.is_dataclass(target) and isinstance(target, type):
         hints = _resolved_type_hints(target)
         for f in dataclasses.fields(target):
@@ -802,7 +808,10 @@ class JSONBodyDecoder:
             if errors:
                 raise RequestValidationError(errors)
             return value
-        return msgspec.json.decode(raw, type=annotation)
+        try:
+            return msgspec.json.decode(raw, type=annotation)
+        except UnicodeDecodeError as exc:
+            raise RequestValidationError([{"loc": ["body"], "msg": str(exc)}]) from None
 
 
 class FormBodyDecoder:
@@ -921,11 +930,16 @@ def _convert(
 
 
 def _is_model(annotation: Any) -> bool:
-    return isinstance(annotation, type) and (
-        issubclass(annotation, msgspec.Struct)
-        or dataclasses.is_dataclass(annotation)
-        or hasattr(annotation, "__attrs_attrs__")
-        or is_pydantic_model(annotation)
+    members = [t for t in _union_members(annotation) if t is not type(None)]
+    return bool(members) and all(
+        isinstance(t, type)
+        and (
+            issubclass(t, msgspec.Struct)
+            or dataclasses.is_dataclass(t)
+            or hasattr(t, "__attrs_attrs__")
+            or is_pydantic_model(t)
+        )
+        for t in members
     )
 
 
@@ -936,6 +950,14 @@ def _field(
     default_source: str = "query",
 ) -> Field:
     name = parameter.name
+    if parameter.kind not in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    ):
+        raise TypeError(
+            f"parameter {name!r} is {parameter.kind.description}; "
+            "request inputs must be named parameters that can be passed by keyword"
+        )
     annotation = parameter.annotation
     default = parameter.default
     if annotation is inspect.Parameter.empty:
@@ -946,6 +968,11 @@ def _field(
     # Depends() is a default value: `user: User = Depends(current_user)`.
     # Source markers live in Annotated metadata: `q: Annotated[str, Query()]`.
     if isinstance(default, DependsInfo):
+        if is_generator_callable(default.dependency):
+            raise TypeError(
+                f"parameter {name!r}: Depends({default.dependency!r}) is a generator "
+                "dependency; return a value from a plain or async function instead"
+            )
         dependency = Endpoint(default.dependency, path_params)
         return Field(name, "depends", name, annotation, dependency=dependency)
     if isinstance(default, ParamInfo):
@@ -971,10 +998,23 @@ def _field(
     else:
         source = default_source
 
-    alias = marker.alias if isinstance(marker, ParamInfo) and marker.alias else name
-    if source == "header" and alias == name:
-        alias = name.replace("_", "-")
+    alias = name.replace("_", "-") if source == "header" else name
+    if isinstance(marker, ParamInfo) and marker.alias is not None:
+        alias = marker.alias
     media_types = marker.media_types if isinstance(marker, ParamInfo) else None
+    if (
+        source == "body"
+        and sum(
+            isinstance(t, type) and issubclass(t, msgspec.Struct)
+            for t in _union_members(annotation)
+        )
+        > 1
+    ):
+        # Let msgspec validate the tags and discriminator at registration.
+        try:
+            msgspec.json.Decoder(declared)
+        except TypeError as exc:
+            raise TypeError(f"body parameter {name!r}: {exc}") from exc
     return Field(
         name,
         source,

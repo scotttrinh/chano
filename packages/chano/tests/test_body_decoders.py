@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 
 import msgspec
 import pytest
@@ -53,11 +53,7 @@ def test_create_app_and_create_route_app_preserve_body_decoders(
     route_app = create_route_app(app_dir, "rows", body_decoders=[CsvRowsDecoder()])
 
     content = dev_app.openapi()["paths"]["/rows"]["post"]["requestBody"]["content"]
-    assert set(content) == {
-        "text/csv",
-        "application/json",
-        "application/x-www-form-urlencoded",
-    }
+    assert set(content) == {"text/csv", "application/json"}
 
     for app in (dev_app, route_app):
         client = make_client(app)
@@ -265,3 +261,86 @@ def test_view_dependency_uses_app_body_decoders():
     )
     assert res.status_code == 200
     assert res.text == "<p>rows:2</p>"
+
+
+def test_optional_model_body_binds_and_is_documented_as_optional():
+    def modern(item: TodoIn | None = None):
+        return {"item": item}
+
+    def classic(item: Optional[TodoIn] = None):  # noqa: UP045
+        return {"item": item}
+
+    app = Chano()
+    client = make_client(app)
+    for path, handler in (("/modern", modern), ("/classic", classic)):
+        app.add_route(path, handler, ["POST"])
+        assert client("POST", path, json={"title": "milk"}).json()["item"] == {
+            "title": "milk",
+            "priority": 1,
+        }
+        assert client("POST", path).json() == {"item": None}
+        operation = app.openapi()["paths"][path]["post"]
+        assert "parameters" not in operation
+        assert not operation["requestBody"].get("required", False)
+        assert "application/json" in operation["requestBody"]["content"]
+
+
+@pytest.mark.parametrize(
+    "path,raw",
+    [
+        ("/model", b'{"title":"\xff"}'),
+        ("/dict", b'{"name":"\xff"}'),
+        ("/str", b'"\xff"'),
+    ],
+)
+def test_invalid_json_string_encoding_returns_validation_error(path, raw):
+    def model(item: TodoIn):
+        return item
+
+    def mapping(item: Annotated[dict, Body()]):
+        return item
+
+    def text(item: Annotated[str, Body()]):
+        return item
+
+    app = Chano()
+    for route, handler in (("/model", model), ("/dict", mapping), ("/str", text)):
+        app.add_route(route, handler, ["POST"])
+    response = make_client(app)(
+        "POST", path, content=raw, headers={"content-type": "application/json"}
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"] == ["body"]
+
+
+class OtherItem(msgspec.Struct):
+    count: int
+
+
+def test_untagged_body_struct_union_is_rejected_at_registration():
+    def create(item: Annotated[TodoIn | OtherItem, Body()]):
+        return item
+
+    with pytest.raises(TypeError, match="(?i)tagged"):
+        Chano().add_route("/items", create, ["POST"])
+
+
+class TextItem(msgspec.Struct, tag=True):
+    text: str
+
+
+class CountItem(msgspec.Struct, tag=True):
+    count: int
+
+
+def test_tagged_body_struct_union_dispatches_to_each_member():
+    def create(item: Annotated[TextItem | CountItem, Body()]):
+        return item.text if isinstance(item, TextItem) else item.count
+
+    app = Chano()
+    app.add_route("/items", create, ["POST"])
+    client = make_client(app)
+    assert (
+        client("POST", "/items", json={"type": "TextItem", "text": "hi"}).json() == "hi"
+    )
+    assert client("POST", "/items", json={"type": "CountItem", "count": 2}).json() == 2
