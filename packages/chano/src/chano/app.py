@@ -45,6 +45,7 @@ from chano.representations import (
     BoundRepresentation,
     declared_representations,
     extract_view_result,
+    may_return_raw,
     merge_vary,
     select_representation,
 )
@@ -486,6 +487,7 @@ class Chano:
         endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
         endpoint.cached = cached
         endpoint.skip_accept = skip_accept
+        endpoint.may_return_raw = may_return_raw(handler)
         endpoint.representations = tuple(
             BoundRepresentation(
                 rep,
@@ -599,12 +601,15 @@ class Chano:
                 response = await call(request)
                 method = "GET" if request.method == "HEAD" else request.method
                 endpoint = endpoints.get(request.method) or endpoints.get(method)
-                multi_rep = (
-                    len(endpoint.representations) > 1
+                varies_by_accept = (
+                    bool(endpoint.representations)
+                    and not (
+                        endpoint.skip_accept and len(endpoint.representations) == 1
+                    )
                     if endpoint is not None
                     else any(len(ep.representations) > 1 for ep in endpoints.values())
                 )
-                if multi_rep:
+                if varies_by_accept:
                     merge_vary(response, "Accept")
                 return response
         return None
@@ -678,6 +683,25 @@ class Chano:
         body_decoders: Mapping[str, BodyDecoder],
         cross_origin: CrossOrigin,
     ) -> CallNext:
+        async def recover_with_layouts(
+            request: Request, exc: Exception, *, force_full: bool = False
+        ) -> Response:
+            response, from_recover = await _run_recover(recover, request, exc)
+            if not from_recover or not layouts:
+                return response
+            try:
+                return await apply_layouts_to_response(
+                    response,
+                    layouts,
+                    request=request,
+                    cache=request._dependency_cache,
+                    body_decoders=body_decoders,
+                    force_full=force_full,
+                )
+            except Exception as layout_error:
+                fallback, _ = await _run_recover(recover, request, layout_error)
+                return fallback
+
         async def call(request: Request) -> Response:
             method = "GET" if request.method == "HEAD" else request.method
             endpoint = endpoints.get(request.method) or endpoints.get(method)
@@ -689,51 +713,45 @@ class Chano:
                 headers = {"allow": ", ".join(sorted(allowed))}
                 if request.method == "OPTIONS":
                     return Response(status_code=204, headers=headers)
-                response, from_recover = await _run_recover(
-                    recover,
-                    request,
-                    MethodNotAllowed("Method Not Allowed", headers=headers),
+                return await recover_with_layouts(
+                    request, MethodNotAllowed("Method Not Allowed", headers=headers)
                 )
-                if from_recover and layouts:
-                    response = await apply_layouts_to_response(
-                        response,
-                        layouts,
-                        request=request,
-                        cache={},
-                        body_decoders=body_decoders,
-                    )
-                return response
             # 2. Cross-origin check (403)
             if (failure := cross_origin.check(request)) is not None:
                 if len(endpoint.representations) > 1:
                     merge_vary(failure, "Accept")
                 return failure
             selected: BoundRepresentation | None = None
-            cache: dict[Any, Any] = {}
+            rejection: NotAcceptable | None = None
+            cache = request._dependency_cache
             try:
                 # 3. Representation selection before guards, decoding, and handler (406)
                 if endpoint.representations:
                     if endpoint.skip_accept and len(endpoint.representations) == 1:
                         selected = endpoint.representations[0]
                     else:
-                        accept = request.headers.get("accept")
+                        accept = ", ".join(request.header_values("accept"))
                         selected = select_representation(
                             accept, endpoint.representations
                         )
                         if selected is None:
-                            response = NotAcceptable(
+                            rejection = NotAcceptable(
                                 f"Cannot satisfy Accept header {accept!r}"
                             )
-                            if len(endpoint.representations) > 1:
-                                merge_vary(response, "Accept")
-                            return response
-                    request.representation = selected.selected
+                            if not endpoint.may_return_raw:
+                                return rejection
+                    if selected is not None:
+                        request.representation = selected.selected
                 # 4-6. Guards, decoding, and handler (shared Depends cache)
                 result = await endpoint.call(
                     request, cache=cache, body_decoders=body_decoders
                 )
                 if isinstance(result, Failure):
                     raise result
+                if rejection is not None and (
+                    not isinstance(result, Response) or isinstance(result, Outcome)
+                ):
+                    return rejection
                 # 7-8. View for the selected representation + layouts
                 if isinstance(result, Outcome):
                     bodyless = (
@@ -776,16 +794,9 @@ class Chano:
                 else:
                     response = JSONResponse(result)
             except Exception as exc:
-                response, from_recover = await _run_recover(recover, request, exc)
-                if from_recover and layouts:
-                    response = await apply_layouts_to_response(
-                        response,
-                        layouts,
-                        request=request,
-                        cache=cache,
-                        body_decoders=body_decoders,
-                        force_full=endpoint.cached,
-                    )
+                response = await recover_with_layouts(
+                    request, exc, force_full=endpoint.cached
+                )
             if endpoint is not None and len(endpoint.representations) > 1:
                 merge_vary(response, "Accept")
             return response

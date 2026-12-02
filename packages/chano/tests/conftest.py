@@ -48,8 +48,7 @@ def _is_installed_module(mod: object) -> bool:
     return False
 
 
-@pytest.fixture
-def isolated_project_imports():
+def _isolated_project_imports():
     before_path = list(sys.path)
     before_modules = dict(sys.modules)
     try:
@@ -66,6 +65,10 @@ def isolated_project_imports():
         sys.path[:] = before_path
         for name in to_evict:
             sys.modules.pop(name, None)
+
+
+isolated_project_imports = pytest.fixture(_isolated_project_imports)
+isolated_module_imports = pytest.fixture(scope="module")(_isolated_project_imports)
 
 
 @pytest.fixture

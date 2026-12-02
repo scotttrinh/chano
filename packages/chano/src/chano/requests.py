@@ -55,6 +55,7 @@ class Request:
     def __init__(self, scope: Scope, receive: Receive) -> None:
         self.scope = scope
         self._receive = receive
+        self._dependency_cache: dict[Any, Any] = {}
         self._body: bytes | None = None
         self._stream_consumed = False
         self._receive_lock = asyncio.Lock()

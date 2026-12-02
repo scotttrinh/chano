@@ -21,7 +21,7 @@ def html_error_recover(
     """Create a Chano ``Recover`` hook that renders failures with ``view`` for HTML.
 
     When ``request.representation`` is ``text/html``, invokes ``view(failure, ...)``
-    (resolving ``Request`` and ``Depends`` parameters) and preserves the failure's
+    (sharing the handler's request-scoped dependencies) and preserves the failure's
     status code (or ``validation_status`` for ``RequestValidationError``) and
     headers. Otherwise re-raises the failure so Chano's default JSON error
     handling runs.

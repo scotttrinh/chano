@@ -34,6 +34,7 @@ from chano.representations import (
 )
 from chano.requests import Request
 from chano.responses import (
+    Failure,
     Response,
     StreamingResponse,
     _is_bodyless_status,
@@ -439,6 +440,8 @@ async def apply_layouts_to_response(
             force_full=force_full,
         )
     except _ShortCircuit as stop:
+        if isinstance(stop.response, Failure):
+            raise stop.response from None
         return stop.response
 
     if wrapped_text == body_text:

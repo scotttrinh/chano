@@ -345,6 +345,7 @@ class Endpoint:
         self.representations: tuple[BoundRepresentation, ...] = ()
         self.cached: bool = False
         self.skip_accept: bool = False
+        self.may_return_raw: bool = False
         parameters = list(inspect.signature(func, eval_str=True).parameters.values())
         if leading_params > 0:
             remaining: list[inspect.Parameter] = []
@@ -468,7 +469,7 @@ class Endpoint:
         body_decoders: Mapping[str, BodyDecoder] | None = None,
     ) -> Any:
         errors: list[dict[str, Any]] = []
-        shared_cache: dict[Any, Any] = cache if cache is not None else {}
+        shared_cache = request._dependency_cache if cache is None else cache
         decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
         try:
             for check in self.checks:  # root to leaf, before any argument
@@ -500,7 +501,7 @@ class Endpoint:
     ) -> Any:
         """Call ``func(*leading, **resolved)``, sharing ``cache`` across deps."""
         errors: list[dict[str, Any]] = []
-        shared_cache: dict[Any, Any] = cache if cache is not None else {}
+        shared_cache = request._dependency_cache if cache is None else cache
         decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
         try:
             result = await self._call(

@@ -121,6 +121,37 @@ def test_html_error_recover_renders_html_and_reraises_for_json():
     asyncio.run(run())
 
 
+def test_html_error_view_shares_dependency_with_handler_but_not_across_requests():
+    from itertools import count
+
+    visits = count(1)
+
+    def ticket() -> int:
+        return next(visits)
+
+    def error_view(failure: Failure[Any], number: int = Depends(ticket)) -> str:
+        return f"{failure.content.detail}; view {number}"
+
+    @represent_html(lambda value: str(value))
+    def item(number: int = Depends(ticket)) -> NotFound:
+        return NotFound(f"handler {number}")
+
+    app = Chano()
+    boundary = Boundary(recover=[html_error_recover(error_view)])
+    app.add_route("/items", item, ["GET"], boundaries=[boundary])
+
+    async def run() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test"
+        ) as client:
+            for n in (1, 2):
+                response = await client.get("/items", headers={"Accept": "text/html"})
+                assert response.status_code == 404
+                assert response.text == f"handler {n}; view {n}"
+
+    asyncio.run(run())
+
+
 def test_html_error_recover_participates_in_load_time_layout_metadata_check(
     tmp_path: Path,
 ):

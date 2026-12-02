@@ -32,7 +32,7 @@ def _incidents_html_view(
     hx: Htmx = Depends(get_htmx),
 ) -> Rendered[PageMeta]:
     meta = PageMeta(title="Incidents", active_nav="incidents")
-    if hx.targets("#incidents-table"):
+    if hx.is_partial and hx.targets("#incidents-table"):
         return Rendered(incidents_table(data), meta=meta)
     return Rendered(incidents_page(data), meta=meta)
 

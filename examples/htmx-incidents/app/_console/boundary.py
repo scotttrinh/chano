@@ -14,14 +14,22 @@
 
 from __future__ import annotations
 
-from auth import require_console_auth
+from auth import PRIVATE_CACHE, require_console_auth
 from ui.layouts import console_shell, console_updates
 
-from chano import Boundary, Bundle
+from chano import Boundary, Bundle, CallNext, Request, Response
 from chano_htmx import layout
+
+
+async def private_console(request: Request, call_next: CallNext) -> Response:
+    response = await call_next(request)
+    response.headers["cache-control"] = PRIVATE_CACHE
+    return response
+
 
 boundary = Boundary(
     guards=(require_console_auth,),
+    wrap=(private_console,),
     layouts=(
         layout(
             console_shell,

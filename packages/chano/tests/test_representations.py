@@ -449,7 +449,7 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
     )
 
 
-def test_vary_accept_added_only_with_multiple_representations():
+def test_vary_accept_on_negotiated_responses_and_rejections():
     app = Chano()
 
     async def json_only() -> OK[Item]:
@@ -484,12 +484,11 @@ def test_vary_accept_added_only_with_multiple_representations():
     )
     client = make_client(app)
 
-    assert "vary" not in client("GET", "/json-only").headers
+    assert client("GET", "/json-only").headers["vary"] == "Accept"
     assert "vary" not in client("POST", "/json-only").headers
-    assert (
-        "vary"
-        not in client("GET", "/html-only", headers={"accept": "text/html"}).headers
-    )
+    for accept, status in [("text/html", 200), ("application/json", 406)]:
+        res = client("GET", "/html-only", headers={"accept": accept})
+        assert (res.status_code, res.headers["vary"]) == (status, "Accept")
 
     r_html = client("GET", "/multi", headers={"accept": "text/html"})
     assert r_html.status_code == 200
@@ -507,3 +506,62 @@ def test_vary_accept_added_only_with_multiple_representations():
     ]:
         res = client(method, path, headers=headers)
         assert (res.status_code, res.headers["vary"]) == (status, "Accept")
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (["text/html", "application/json;q=0.1"], "text/html"),
+        (["text/html;level=9"], None),
+        (["text/html;level=9, application/json;q=0.1"], "application/json"),
+        (["text/html;charset=iso-8859-1"], None),
+        (['text/html; CHARSET="UTF-8"'], "text/html"),
+        (
+            ["text/html;charset=utf-8;q=0", "text/html;q=1, application/json;q=0.1"],
+            "application/json",
+        ),
+        (['text/html;profile="a,b;c", application/json;q=0.1'], "application/json"),
+        (['text/html;q=0.9;ext="x,y", application/json;q=0.1'], "text/html"),
+        (["text/html;q=1e-1, application/json;q=0.01"], "application/json"),
+    ],
+)
+def test_accept_field_lines_and_media_parameters(lines, expected):
+    @represent_json
+    @represent_html(item_html)
+    def get_item() -> OK[Item]:
+        return OK(Item(1, "bolt"))
+
+    app = Chano()
+    app.add_route("/item", get_item, ["GET"])
+    response = make_client(app)(
+        "GET", "/item", headers=[("accept", value) for value in lines]
+    )
+    assert response.headers["vary"] == "Accept"
+    if expected is None:
+        assert response.status_code == 406
+    else:
+        assert response.status_code == 200
+        assert response.headers["content-type"].split(";")[0] == expected
+
+
+def test_mixed_return_negotiates_the_value_and_passes_raw_responses_through():
+    def mixed(stream: bool = False) -> StreamingResponse | str:
+        return (
+            StreamingResponse(iter([b"raw"]), media_type="text/plain")
+            if stream
+            else "value"
+        )
+
+    app = Chano()
+    app.add_route("/mixed", mixed, ["GET"])
+    client = make_client(app)
+    for accept in ("text/plain", "application/json"):
+        response = client("GET", "/mixed?stream=true", headers={"accept": accept})
+        assert (response.status_code, response.content) == (200, b"raw")
+        assert response.headers["content-type"].startswith("text/plain")
+    assert (
+        client("GET", "/mixed", headers={"accept": "application/json"}).json()
+        == "value"
+    )
+    rejected = client("GET", "/mixed", headers={"accept": "text/plain"})
+    assert (rejected.status_code, rejected.headers["vary"]) == (406, "Accept")

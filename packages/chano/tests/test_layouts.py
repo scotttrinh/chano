@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-
-import httpx
 import msgspec
 import pytest
 from hypothesis import given
@@ -28,9 +25,11 @@ from chano import (
 )
 from chano.status import (
     OK,
+    Forbidden,
+    MethodNotAllowed,
     NotFound,
 )
-from tests.helpers import REPO_ROOT, make_client, write_project
+from tests.helpers import make_client, write_project
 
 
 class Item(msgspec.Struct):
@@ -60,66 +59,6 @@ def item_html(item: Item) -> str:
 
 def item_md(item: Item) -> str:
     return f"# {item.name}"
-
-
-def test_pulse_login_and_console_navigation(monkeypatch, isolated_project_imports):
-    monkeypatch.setenv("PULSE_DATABASE_URL", "sqlite:///:memory:")
-    app = create_app(REPO_ROOT / "examples/htmx-incidents/app")
-    hx = {"HX-Request": "true"}
-    vary = {
-        "accept",
-        "hx-request",
-        "hx-target",
-        "hx-request-type",
-        "hx-boosted",
-        "hx-history-restore-request",
-    }
-
-    async def navigate():
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            login = await client.post(
-                "/login",
-                data={"email": "maya@pulse.dev", "password": "pulse"},
-                headers=hx,
-            )
-            console = login.headers["hx-redirect"]
-            assert console == "/incidents"
-            for headers in (
-                {},
-                {**hx, "HX-Request-Type": "full"},
-                {**hx, "HX-Boosted": "true", "HX-Request-Type": "partial"},
-                {**hx, "HX-History-Restore-Request": "true"},
-            ):
-                page = await client.get(console, headers=headers)
-                assert "<html" in page.text and 'id="console-main"' in page.text
-                assert {
-                    t.strip().lower() for t in page.headers["vary"].split(",")
-                } == vary
-
-            for target in ("main#console-main", "#console-main"):
-                slot = await client.get(console, headers={**hx, "HX-Target": target})
-                assert "<html" not in slot.text and 'id="console-main"' not in slot.text
-                assert (
-                    "<title>Incidents" in slot.text
-                    and '<hx-partial hx-target="#console-nav"' in slot.text
-                )
-                assert 'id="incidents-table"' in slot.text
-                assert {
-                    t.strip().lower() for t in slot.headers["vary"].split(",")
-                } == vary
-
-            table = await client.get(
-                console, headers={**hx, "HX-Target": "div#incidents-table"}
-            )
-            assert 'id="incidents-table"' in table.text
-            assert "<html" not in table.text and "<title>" not in table.text
-            api = await client.get(console, headers={"Accept": "application/json"})
-            assert api.json()["items"][0]["key"] in table.text
-            assert api.headers["vary"].lower() == "accept"
-
-    asyncio.run(navigate())
 
 
 @given(
@@ -160,6 +99,45 @@ def test_slot_keeps_only_inner_wrappers_and_its_own_update(outer, inner):
     assert (
         make_client(app)("GET", "/").text == expected + f"<title>{len(outer)}</title>"
     )
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"], ids=["handler", "method-mismatch"])
+@pytest.mark.parametrize(
+    "returned_failure", [False, True], ids=["raises", "returns-failure"]
+)
+def test_recovered_layout_failure_is_recovered_without_reapplying_layout(
+    method, returned_failure
+):
+    def page():
+        raise NotFound("missing")
+
+    def error_page(request: Request, exc: NotFound | MethodNotAllowed):
+        return HTMLResponse("error page", status_code=exc.status_code)
+
+    def fallback(request: Request, exc: ValueError | Forbidden):
+        return HTMLResponse(f"fallback: {type(exc).__name__}", status_code=503)
+
+    attempts = 0
+
+    def dependency():
+        nonlocal attempts
+        attempts += 1
+        if attempts > 1:
+            return "retried"
+        if returned_failure:
+            return Forbidden("layout denied")
+        raise ValueError("layout unavailable")
+
+    def layout(body: str, value=Depends(dependency)):
+        return f"{value}: {body}"
+
+    app = Chano()
+    boundary = Boundary(recover=(error_page, fallback), layouts=(Layout(layout),))
+    app.add_route("/", page, ["GET"], boundaries=[boundary])
+    response = make_client(app)(method, "/")
+    error = "Forbidden" if returned_failure else "ValueError"
+    assert (response.status_code, response.text) == (503, f"fallback: {error}")
+    assert attempts == 1
 
 
 def test_layout_media_type_filtering():
@@ -413,7 +391,7 @@ def test_recovery_layout_changes_only_wrappable_html(response, mode, expected):
     assert int(res.headers["content-length"]) == len(expected)
     if mode == "partial":
         assert res.headers["x-delivery"] == "from-subclass"
-        assert res.headers["vary"] == "X-Test-Layout"
+        assert res.headers["vary"] == "X-Test-Layout, Accept"
 
 
 def test_deployed_route_collects_only_ancestor_layouts_and_accepts_union_metadata(

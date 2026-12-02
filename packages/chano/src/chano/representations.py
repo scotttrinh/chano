@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import inspect
-import math
+import re
 import types
 from collections.abc import (
     Awaitable,
@@ -11,6 +11,7 @@ from collections.abc import (
     Collection,
     Coroutine,
     Iterable,
+    Iterator,
     Mapping,
     Sequence,
 )
@@ -309,24 +310,33 @@ def _union_members(
     return (unwrapped,)
 
 
-def _is_raw_response_only(fn: Callable[..., Any]) -> bool:
-    """Return whether ``fn`` is annotated to return only raw ``Response`` types
-    (excluding ``Outcome``) alongside optional ``Failure``s."""
+def _success_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
     try:
         ann = inspect.signature(fn, eval_str=True).return_annotation
-    except Exception:
-        return False
-    if ann is inspect.Parameter.empty or ann is None:
-        return False
-    non_failure: list[Any] = []
-    for member in _union_members(ann):
-        origin = get_origin(member) or member
-        if isinstance(origin, type) and issubclass(origin, Failure):
-            continue
-        non_failure.append(origin)
-    return bool(non_failure) and all(
-        isinstance(t, type) and issubclass(t, Response) and not issubclass(t, Outcome)
-        for t in non_failure
+    except (NameError, TypeError, ValueError):
+        return (Any,)
+    return tuple(
+        origin
+        for member in _union_members(ann)
+        if not (
+            isinstance(origin := get_origin(member) or member, type)
+            and issubclass(origin, Failure)
+        )
+    )
+
+
+def _is_raw_type(origin: Any) -> bool:
+    return (
+        isinstance(origin, type)
+        and issubclass(origin, Response)
+        and not issubclass(origin, Outcome)
+    )
+
+
+def may_return_raw(fn: Callable[..., Any]) -> bool:
+    return any(
+        t in (Any, object, inspect.Signature.empty) or _is_raw_type(t)
+        for t in _success_types(fn)
     )
 
 
@@ -342,54 +352,78 @@ def declared_representations(
     attached = getattr(fn, _REPRESENTATIONS, None)
     if attached is not None:
         return _check_unique(tuple(attached), owner=fn)
-    if _is_raw_response_only(fn):
+    success_types = _success_types(fn)
+    if success_types and all(_is_raw_type(t) for t in success_types):
         return ()
     return (_JSON_REPRESENTATION,)
 
 
-def _accept_score(accept: str, media_type: str) -> tuple[int, float]:
-    """Return ``(specificity, q)`` for ``media_type`` against an ``Accept`` header."""
-    if "/" not in media_type:
-        return (0, 0.0)
-    resp_type, resp_subtype = media_type.split("/", 1)
-    best_specificity = 0
-    best_q = 0.0
-    for item in accept.split(","):
-        parts = item.split(";")
-        media_range = parts[0].strip().lower()
-        if "/" not in media_range:
-            continue
-        req_type, req_subtype = media_range.split("/", 1)
-        if media_range == "*/*":
-            specificity = 1
-        elif req_type == resp_type and req_subtype == "*":
-            specificity = 2
-        elif req_type == resp_type and req_subtype == resp_subtype:
-            specificity = 3
-        else:
-            continue
-        q = 1.0
-        for param in parts[1:]:
-            if "=" in param:
-                key, value = param.split("=", 1)
-                if key.strip().lower() == "q":
-                    try:
-                        parsed = float(value.strip())
-                    except ValueError:
-                        q = 0.0
-                    else:
-                        q = (
-                            parsed
-                            if not math.isnan(parsed) and 0.0 <= parsed <= 1.0
-                            else 0.0
-                        )
-                    break
-        if specificity > best_specificity or (
-            specificity == best_specificity and q > best_q
+def _split_quoted(header: str, separator: str) -> Iterator[str]:
+    """Split a field list or parameter list outside HTTP quoted strings."""
+    start = 0
+    quoted = escaped = False
+    for i, char in enumerate(header):
+        if escaped:
+            escaped = False
+        elif quoted and char == "\\":
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+        elif not quoted and char == separator:
+            yield header[start:i].strip()
+            start = i + 1
+    if not quoted:
+        yield header[start:].strip()
+
+
+@dataclass(frozen=True, slots=True)
+class _MediaRange:
+    main: str
+    sub: str
+    params: dict[str, str]
+    quality: float
+
+    def score(
+        self, main: str, sub: str, params: Mapping[str, str]
+    ) -> tuple[int, int, float]:
+        if (
+            self.main not in ("*", main)
+            or self.sub not in ("*", sub)
+            or not self.params.items() <= params.items()
         ):
-            best_specificity = specificity
-            best_q = q
-    return best_specificity, best_q
+            return (0, 0, 0.0)
+        return (
+            1 + (self.main != "*") + (self.sub != "*"),
+            len(self.params),
+            self.quality,
+        )
+
+
+def _accept_ranges(accept: str) -> Iterator[_MediaRange]:
+    for item in _split_quoted(accept, ","):
+        parts = _split_quoted(item, ";")
+        main, sep, sub = next(parts, "").lower().partition("/")
+        if not sep or not main or not sub or (main == "*" and sub != "*"):
+            continue
+        params = {}
+        quality = 1.0
+        for part in parts:
+            key, sep, value = part.partition("=")
+            key, value = key.strip().lower(), value.strip()
+            if key == "q":
+                quality = (
+                    float(value)
+                    if re.fullmatch(r"0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?", value)
+                    else 0.0
+                )
+                break  # parameters after the weight are accept extensions
+            if not sep or not key or not value or key in params:
+                quality = 0.0
+                break
+            if value.startswith('"') and value.endswith('"'):
+                value = re.sub(r"\\(.)", r"\1", value[1:-1])
+            params[key] = value.lower() if key == "charset" else value
+        yield _MediaRange(main, sub, params, quality)
 
 
 def select_representation[R: (DeclaredRepresentation, BoundRepresentation)](
@@ -403,9 +437,13 @@ def select_representation[R: (DeclaredRepresentation, BoundRepresentation)](
         return candidates[0]
     best: R | None = None
     best_q = 0.0
+    ranges = tuple(_accept_ranges(accept))
     for candidate in candidates:
-        specificity, q = _accept_score(accept, candidate.media_type)
-        if specificity == 0 or q <= 0.0:
+        main, sub = candidate.media_type.split("/", 1)
+        # Text responses are sent with this charset by Response.
+        params = {"charset": "utf-8"} if main == "text" else {}
+        _, _, q = max((r.score(main, sub, params) for r in ranges), default=(0, 0, 0.0))
+        if q <= 0.0:
             continue
         if best is None or q > best_q:
             best = candidate
