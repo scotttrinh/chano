@@ -1,20 +1,46 @@
 import shutil
 import subprocess
 import sys
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
+import pytest
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
-from site_contract import SITE, document, links, one, static_source, text
+from site_contract import SITE, links, one, parse, text
 
 
-def build_article(root: Path, markdown: str):
-    (root / "content").mkdir()
-    (root / "content" / "example.md").write_text(markdown)
-    shutil.copy2(SITE / "build.py", root)
-    subprocess.run([sys.executable, root / "build.py"], check=True, capture_output=True)
-    return document(static_source(root / "dist"), "/example")
+@pytest.fixture(scope="module")
+def render_article(tmp_path_factory):
+    site = tmp_path_factory.mktemp("markdown-site")
+    shutil.copytree(SITE / "app", site / "app")
+    for module in SITE.glob("*.py"):
+        shutil.copy2(module, site)
+    guide = site / "app/guides/getting_started/content.md"
+
+    def render(markdown):
+        guide.write_text("---\ntitle: Test guide\nsection: guides\n---\n" + markdown)
+        # A fresh app process loads the new Markdown, just as a dev reload would.
+        return parse(
+            subprocess.check_output([sys.executable, "-c", _REQUEST_ARTICLE], cwd=site)
+        )
+
+    return render
+
+
+_REQUEST_ARTICLE = """\
+import asyncio
+import sys
+import httpx
+from site_dev import create_app
+
+async def main():
+    transport = httpx.ASGITransport(app=create_app())
+    async with httpx.AsyncClient(transport=transport) as client:
+        response = await client.get("http://docs.test/guides/getting-started")
+        response.raise_for_status()
+        sys.stdout.buffer.write(response.content)
+
+asyncio.run(main())
+"""
 
 
 @st.composite
@@ -34,27 +60,23 @@ def heading_and_slug(draw):
 @given(case=heading_and_slug())
 @example(case=("!!!", "section"))
 @example(case=("Configure `pyproject.toml`", "configure-pyproject-toml"))
-def test_bookmark_slugs_and_h2_only_toc(case):
+def test_bookmark_slugs_and_h2_only_toc(render_article, case):
     heading, slug = case
-    with TemporaryDirectory() as temp:
-        doc = build_article(Path(temp), f"## {heading}\n### {heading}\n## {heading}\n")
-    article = one(doc, ".//article")
+    page = render_article(f"## {heading}\n### {heading}\n## {heading}\n")
+    article = one(page, ".//article")
     assert [(h.tag, h.get("id")) for h in article.iter() if h.tag in {"h2", "h3"}] == [
         ("h2", slug),
         ("h3", slug + "-2"),
         ("h2", slug + "-3"),
     ]
-    toc = one(doc, './/*[@aria-label="On this page"]')
     label = text(one(article, ".//h3"))
-    assert links(toc) == [[label, "#" + slug], [label, "#" + slug + "-3"]]
+    toc = one(page, './/aside[@aria-label="On this page"]')
+    assert links(toc) == [[label, f"#{slug}"], [label, f"#{slug}-3"]]
 
 
-def test_table_and_literal_fenced_code(tmp_path):
-    sample = 'if a < b and c > 0:\n    print("<b> &amp; </b>")\n'
-    doc = build_article(
-        tmp_path, f"| Key | Value |\n|---|---|\n| A | B |\n\n```python\n{sample}```\n"
-    )
-    article = one(doc, ".//article")
+def test_table_header_scope_and_scroll_wrapper(render_article):
+    page = render_article("| Key | Value |\n|---|---|\n| A | B |\n")
+    article = one(page, ".//article")
     table = one(article, ".//table")
     assert any(
         "vbg-table-wrap" in parent.get("class", "").split() and table in parent
@@ -64,6 +86,24 @@ def test_table_and_literal_fenced_code(tmp_path):
         "Key",
         "Value",
     ]
-    code = one(article, ".//pre/code")
+
+
+@pytest.mark.parametrize(
+    ("info", "data_lang", "css_class"),
+    [
+        ("python", "python", "language-python"),
+        ("sh", "sh", "language-bash"),
+        ("plaintext", None, "nohighlight"),
+        ("", None, "nohighlight"),
+    ],
+)
+def test_literal_fenced_code(render_article, info, data_lang, css_class):
+    sample = 'if a < b and c > 0:\n    print("<b> &amp; </b>")\n'
+    page = render_article(f"```{info}\n{sample}```\n")
+    pre = one(page, ".//article//pre")
+    assert pre.get("class") == "vbg-custom-code"
+    assert pre.get("data-lang") == data_lang
+    code = one(pre, "./code")
+    assert code.get("class") == css_class
     assert list(code) == []
     assert code.text == sample

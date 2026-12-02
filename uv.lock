@@ -210,11 +210,29 @@ name = "chano-docs"
 version = "0.1.0"
 source = { virtual = "apps/site" }
 dependencies = [
+    { name = "chano" },
+    { name = "chano-htmx" },
+    { name = "htpy" },
     { name = "markdown-it-py" },
+    { name = "markupsafe" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "chano", extra = ["dev"] },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "markdown-it-py", specifier = ">=3.0.0" }]
+requires-dist = [
+    { name = "chano", editable = "packages/chano" },
+    { name = "chano-htmx", editable = "packages/chano-htmx" },
+    { name = "htpy", specifier = ">=25.1" },
+    { name = "markdown-it-py", specifier = ">=3.0.0" },
+    { name = "markupsafe" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "chano", extras = ["dev"], editable = "packages/chano" }]
 
 [[package]]
 name = "chano-htmx"

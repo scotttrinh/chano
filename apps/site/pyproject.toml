@@ -1,11 +1,22 @@
 [project]
 name = "chano-docs"
 version = "0.1.0"
-description = "Static documentation site for Chano (chanochano.com)"
+description = "Documentation site for Chano (chanochano.com)"
 requires-python = ">=3.13"
 dependencies = [
+    "chano",
+    "chano-htmx",
+    "htpy>=25.1",
     "markdown-it-py>=3.0.0",
+    "markupsafe",
 ]
+
+[dependency-groups]
+dev = ["chano[dev]"]
 
 [tool.uv]
 package = false
+
+[tool.uv.sources]
+chano = { workspace = true }
+chano-htmx = { workspace = true }

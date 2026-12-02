@@ -1,4 +1,3 @@
 "$schema" = "https://openapi.vercel.sh/vercel.json"
-buildCommand = "uv run --python 3.14.10 --package chano-docs --no-dev python apps/site/build.py"
-outputDirectory = "apps/site/dist"
-cleanUrls = true
+buildCommand = "cd apps/site && uv run --locked --python 3.14.10 --package chano-docs --no-dev chano build --output ../../.vercel/output"
+trailingSlash = false
