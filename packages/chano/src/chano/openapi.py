@@ -523,20 +523,21 @@ def _operation_metadata(
 def _operation_parameters(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
-    path_names: Mapping[str, str],
+    path_names: Sequence[str],
 ) -> list[dict[str, Any]]:
     parameters = []
-    missing = dict(path_names)
+    missing = dict.fromkeys(path_names)
     for field in fields:
         if field.source == "body":
             continue
         is_path = field.source == "path"
-        if is_path and field.alias not in path_names:
-            continue
-        name = missing.pop(field.alias) if is_path else field.alias
+        if is_path:
+            if field.alias not in missing:
+                continue
+            del missing[field.alias]
         parameters.append(
             {
-                "name": name,
+                "name": field.alias,
                 "in": field.source,
                 "required": is_path or field.required,
                 "schema": _input_schema(field, components),
@@ -544,7 +545,7 @@ def _operation_parameters(
         )
     parameters.extend(
         {"name": name, "in": "path", "required": True, "schema": {"type": "string"}}
-        for name in missing.values()
+        for name in missing
     )
     return parameters
 
@@ -728,7 +729,7 @@ def _operation(
     security_schemes: dict[str, Any],
     boundaries: Sequence[Boundary],
     decoders: Mapping[str, BodyDecoder],
-    path_names: Mapping[str, str],
+    path_names: Sequence[str],
 ) -> dict[str, Any]:
     info = openapi_info(endpoint.func)
     doc = inspect.getdoc(endpoint.func) or ""
@@ -758,20 +759,17 @@ def _operation(
     return operation
 
 
-def _path_template(path: str) -> tuple[tuple[str, ...], tuple[str, ...], str]:
+def _path_template(path: str) -> tuple[str, tuple[str, ...]]:
     from chano.app import _iter_path_params
 
-    literals, names, tokens = [], [], []
+    names, tokens = [], []
     end = 0
     for match, name, _ in _iter_path_params(path):
-        literal = path[end : match.start()]
-        literals.append(literal)
         names.append(name)
-        tokens.extend((literal, "{" + name + "}"))
+        tokens.extend((path[end : match.start()], "{" + name + "}"))
         end = match.end()
-    literals.append(path[end:])
     tokens.append(path[end:])
-    return tuple(literals), tuple(names), "".join(tokens)
+    return "".join(tokens), tuple(names)
 
 
 def _assign_operation_ids(operations: list[tuple[str, str, dict[str, Any]]]) -> None:
@@ -805,18 +803,16 @@ def openapi_schema(app: Chano) -> dict[str, Any]:
     components: dict[str, Any] = {}
     security_schemes: dict[str, Any] = {}
     paths: dict[str, Any] = {}
-    templates: dict[tuple[str, ...], tuple[tuple[str, ...], str]] = {}
     operations = []
     for path, _, endpoints in app.routes:
-        shape, names, template = _path_template(path)
+        template, names = _path_template(path)
         for method, endpoint in endpoints.items():
             if (path, method) in app.hidden_operations:
                 continue
-            shared_names, shared_path = templates.setdefault(shape, (names, template))
-            path_item = paths.setdefault(shared_path, {})
+            path_item = paths.setdefault(template, {})
             if method.lower() in path_item:
                 raise ValueError(
-                    f"multiple routes document {method} {shared_path} in OpenAPI"
+                    f"multiple routes document {method} {template} in OpenAPI"
                 )
             operation = _operation(
                 method,
@@ -826,7 +822,7 @@ def openapi_schema(app: Chano) -> dict[str, Any]:
                 security_schemes,
                 app.boundaries.get(path, ()),
                 app.body_decoders,
-                dict(zip(names, shared_names, strict=True)),
+                names,
             )
             path_item[method.lower()] = operation
             operations.append((path, method, operation))

@@ -1003,15 +1003,8 @@ def _field(
     if isinstance(marker, ParamInfo) and marker.alias is not None:
         alias = marker.alias
     media_types = marker.media_types if isinstance(marker, ParamInfo) else None
-    if (
-        source == "body"
-        and sum(
-            isinstance(t, type) and issubclass(t, msgspec.Struct)
-            for t in _union_members(annotation)
-        )
-        > 1
-    ):
-        # Let msgspec validate the tags and discriminator at registration.
+    adapter = pydantic_adapter(declared)
+    if source == "body" and adapter is None:
         try:
             msgspec.json.Decoder(declared)
         except TypeError as exc:
@@ -1022,6 +1015,6 @@ def _field(
         alias,
         declared,
         default,
-        adapter=pydantic_adapter(declared),
+        adapter=adapter,
         media_types=media_types,
     )

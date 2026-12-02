@@ -402,8 +402,7 @@ def test_named_bearer_scheme():
     assert list(app.openapi()["components"]["securitySchemes"]) == [name]
 
 
-@pytest.mark.parametrize("catchall", ["item", "tail"])
-def test_equivalent_dynamic_paths_share_all_operations(catchall):
+def test_same_named_dynamic_paths_share_all_operations():
     app = Chano()
 
     def read(item: int = 0) -> int:
@@ -413,7 +412,7 @@ def test_equivalent_dynamic_paths_share_all_operations(catchall):
         return "updated"
 
     app.add_route("/items/{item}", read, ["GET"])
-    app.add_route(f"/items/{{{catchall}:path}}", update, ["POST"])
+    app.add_route("/items/{item:path}", update, ["POST"])
     client = make_client(app)
     assert client("GET", "/items/7").json() == 7
     assert client("POST", "/items/a/b").json() == "updated"
@@ -426,18 +425,31 @@ def test_equivalent_dynamic_paths_share_all_operations(catchall):
         ]
 
 
-def test_equivalent_paths_keep_bound_schema_under_shared_name():
-    app = Chano()
-    app.add_route("/items/{item}", lambda: None, ["GET"])
-
-    def update(count: int) -> int:
-        return count
-
-    app.add_route("/items/{count:path}", update, ["POST"])
-    paths = make_client(app)("GET", "/openapi.json").json()["paths"]
-    assert paths["/items/{item}"]["post"]["parameters"] == [
-        {"name": "item", "in": "path", "required": True, "schema": {"type": "integer"}}
-    ]
+def test_differently_named_single_and_catchall_gets_keep_their_paths_and_parameters(
+    tmp_path, isolated_project_imports, stub_build_install
+):
+    stub_build_install()
+    write_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/pages/slug_/route.py": "def GET(slug: str):\n    return slug\n",
+            "app/pages/rest__/route.py": "def GET(rest: str):\n    return rest\n",
+        },
+    )
+    client = make_client(create_app(tmp_path / "app"))
+    assert client("GET", "/pages/about").json() == "about"
+    assert client("GET", "/pages/a/b").json() == "a/b"
+    schema = client("GET", "/openapi.json")
+    assert schema.status_code == 200
+    paths = schema.json()["paths"]
+    assert set(paths) == {"/pages/{slug}", "/pages/{rest}"}
+    built = build(tmp_path, platform=None)
+    assert json.loads((built / "static/openapi.json").read_bytes())["paths"] == paths
+    for name in ("slug", "rest"):
+        assert paths[f"/pages/{{{name}}}"]["get"]["parameters"] == [
+            {"name": name, "in": "path", "required": True, "schema": {"type": "string"}}
+        ]
 
 
 def test_openapi_operation_ids_are_unique_and_stable():
@@ -465,7 +477,7 @@ def test_openapi_operation_ids_are_unique_and_stable():
 def test_openapi_reports_unrepresentable_duplicate_operations():
     app = Chano()
     app.add_route("/items/{item}", lambda: None, ["GET"])
-    app.add_route("/items/{tail:path}", lambda: None, ["GET"])
+    app.add_route("/items/{item:path}", lambda: None, ["GET"])
     with pytest.raises(ValueError, match=r"GET /items/\{item\}"):
         app.openapi()
 

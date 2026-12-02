@@ -10,6 +10,7 @@ from chano import (
     Boundary,
     Chano,
     Depends,
+    Failure,
     HTMLResponse,
     JSONResponse,
     Layout,
@@ -19,6 +20,7 @@ from chano import (
     Response,
     create_app,
     create_route_app,
+    recover_view,
     represent_html,
     represent_json,
     represent_markdown,
@@ -59,6 +61,32 @@ def item_html(item: Item) -> str:
 
 def item_md(item: Item) -> str:
     return f"# {item.name}"
+
+
+def test_recovery_view_renders_selected_media_type_and_preserves_failure_headers():
+    def markdown(failure: Failure) -> str:
+        return f"# {failure.content.detail}"
+
+    @represent_markdown(item_md)
+    @represent_json
+    def get_item() -> OK[Item] | NotFound:
+        missing = NotFound("Not available", headers={"X-Reason": "missing"})
+        missing.set_cookie("first", "1")
+        missing.set_cookie("second", "2")
+        return missing
+
+    app = Chano()
+    boundary = Boundary(recover=[recover_view("text/markdown", markdown)])
+    app.add_route("/item", get_item, ["GET"], boundaries=[boundary])
+    client = make_client(app)
+    response = client("GET", "/item", headers={"Accept": "text/markdown"})
+    assert (response.status_code, response.text) == (404, "# Not available")
+    assert response.headers["content-type"].startswith("text/markdown")
+    assert response.headers["x-reason"] == "missing"
+    assert dict(response.cookies) == {"first": "1", "second": "2"}
+    assert client("GET", "/item", headers={"Accept": "application/json"}).json() == {
+        "detail": "Not available"
+    }
 
 
 @given(

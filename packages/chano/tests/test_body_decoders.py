@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated, Any, Optional
 
 import msgspec
@@ -322,6 +323,32 @@ def test_untagged_body_struct_union_is_rejected_at_registration():
         return item
 
     with pytest.raises(TypeError, match="(?i)tagged"):
+        Chano().add_route("/items", create, ["POST"])
+
+
+@dataclass
+class TextRecord:
+    text: str
+
+
+@dataclass
+class CountRecord:
+    count: int
+
+
+def test_dataclass_union_body_is_rejected_at_registration():
+    def create(item: Annotated[TextRecord | CountRecord, Body()]):
+        return item
+
+    with pytest.raises(TypeError, match="body parameter 'item'"):
+        Chano().add_route("/items", create, ["POST"])
+
+
+def test_struct_or_dict_body_is_rejected_at_registration():
+    def create(item: Annotated[TodoIn | dict, Body()]):
+        return item
+
+    with pytest.raises(TypeError, match="body parameter 'item'"):
         Chano().add_route("/items", create, ["POST"])
 
 

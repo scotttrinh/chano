@@ -40,6 +40,8 @@ The first response is `<h1>Hello, Ada!</h1>`; the second is the JSON string `"Ad
 
 Use `@represent_markdown(view)` for Markdown or `representation("text/csv")(view)` for another media type. A view may return a string, an HTML-safe object, or `Rendered(content, headers=..., meta=...)` to pass headers and layout metadata. String views are markup: escape user data or use an HTML builder that does so. Raw responses, failures, and bodyless outcomes do not pass through success views.
 
+For an error page, import `recover_view` from `chano` and register `Boundary(recover=[recover_view("text/html", error_view)])`. The error view receives the `Failure`, shares dependencies with the handler, and can supply layout metadata. The hook runs only for the selected media type and preserves the failure’s status and cookies. `chano_htmx.html_error_recover(error_view)` is the HTML shorthand.
+
 ## Wrap a full page; omit the shell for a partial request
 
 A `boundary.py` applies to the routes below it. For ordinary HTML, `Boundary(layouts=(Layout(shell),))` wraps the HTML view; nested shells wrap from the innermost boundary out. JSON is unaffected. With the optional `chano-htmx` package, use its `layout()` helper instead to let HTMX 4 request headers choose a document or fragment:

@@ -516,6 +516,9 @@ def test_vary_accept_on_negotiated_responses_and_rejections():
         (["text/html;level=9, application/json;q=0.1"], "application/json"),
         (["text/html;charset=iso-8859-1"], None),
         (['text/html; CHARSET="UTF-8"'], "text/html"),
+        (["application/json; charset=utf-8"], "application/json"),
+        (["application/json; charset=utf-8; profile=custom"], None),
+        (["application/json;charset=utf-8;q=0, */*"], "text/html"),
         (
             ["text/html;charset=utf-8;q=0", "text/html;q=1, application/json;q=0.1"],
             "application/json",
@@ -542,6 +545,45 @@ def test_accept_field_lines_and_media_parameters(lines, expected):
     else:
         assert response.status_code == 200
         assert response.headers["content-type"].split(";")[0] == expected
+
+
+@pytest.mark.parametrize(
+    "accept", ["application/json; charset=utf-8", "application/json;charset=UTF-8"]
+)
+def test_default_json_representation_accepts_charset(accept):
+    def item() -> dict:
+        return {"id": 7}
+
+    app = Chano()
+    app.add_route("/item", item, ["GET"])
+    response = make_client(app)("GET", "/item", headers={"Accept": accept})
+    assert (response.status_code, response.json()) == (200, {"id": 7})
+
+
+def test_unacceptable_post_requires_explicit_raw_type_before_running_user_code():
+    writes = []
+
+    def store():
+        writes.append("stored")
+        return PlainTextResponse("stored")
+
+    def any_result() -> Any:
+        return store()
+
+    def object_result() -> object:
+        return store()
+
+    def guard():
+        writes.append("guard")
+
+    app = Chano()
+    client = make_client(app)
+    for handler in (store, any_result, object_result):
+        path = f"/{handler.__name__}"
+        app.add_route(path, handler, ["POST"], boundaries=[Boundary(guards=(guard,))])
+        response = client("POST", path, headers={"accept": "text/plain"})
+        assert (response.status_code, response.headers["vary"]) == (406, "Accept")
+    assert writes == []
 
 
 def test_mixed_return_negotiates_the_value_and_passes_raw_responses_through():

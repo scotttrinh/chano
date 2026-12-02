@@ -334,10 +334,7 @@ def _is_raw_type(origin: Any) -> bool:
 
 
 def may_return_raw(fn: Callable[..., Any]) -> bool:
-    return any(
-        t in (Any, object, inspect.Signature.empty) or _is_raw_type(t)
-        for t in _success_types(fn)
-    )
+    return any(_is_raw_type(t) for t in _success_types(fn))
 
 
 def declared_representations(
@@ -386,12 +383,13 @@ class _MediaRange:
     def score(
         self, main: str, sub: str, params: Mapping[str, str]
     ) -> tuple[int, int, float]:
-        if (
-            self.main not in ("*", main)
-            or self.sub not in ("*", sub)
-            or not self.params.items() <= params.items()
-        ):
+        if self.main not in ("*", main) or self.sub not in ("*", sub):
             return (0, 0, 0.0)
+        for name, value in self.params.items():
+            if name == "charset" and name not in params:
+                continue
+            if params.get(name) != value:
+                return (0, 0, 0.0)
         return (
             1 + (self.main != "*") + (self.sub != "*"),
             len(self.params),
