@@ -18,6 +18,37 @@ from tests.helpers import (
 
 
 @pytest.mark.slow
+def test_default_build_vendors_for_exact_patch_and_emits_minor_runtime(tmp_path):
+    packages = EXAMPLE.parents[1] / "packages"
+    project = write_project(
+        tmp_path / "service",
+        {
+            "pyproject.toml": f"""[project]
+name = "service"
+version = "0"
+requires-python = ">=3.13"
+dependencies = ["chano", "chano-htmx; python_full_version == '3.14.10'"]
+
+[tool.uv.sources]
+chano = {{ path = {json.dumps(str(packages / "chano"))}, editable = true }}
+chano-htmx = {{ path = {json.dumps(str(packages / "chano-htmx"))} }}
+""",
+            "app/route.py": (
+                "def GET():\n    import chano_htmx\n    return chano_htmx.__name__"
+            ),
+        },
+    )
+    subprocess.run(["uv", "lock", "--quiet"], cwd=project, check=True)
+    subprocess.run(["chano", "build"], cwd=project, check=True)
+    function = project / ".vercel/output/functions/index.func"
+    assert (function / "_vendor/chano_htmx/__init__.py").is_file()
+    assert (
+        json.loads((function / ".vc-config.json").read_text())["runtime"]
+        == "python3.14"
+    )
+
+
+@pytest.mark.slow
 def test_cli_builds_prefixed_workspace_service(tmp_path):
     out = tmp_path / "deploy"
     subprocess.run(

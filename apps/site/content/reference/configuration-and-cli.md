@@ -71,12 +71,12 @@ The `chano[dev]` extra includes Uvicorn and `watchfiles`. Creating or editing a 
 Compiles the project into a deterministic Vercel Build Output API v3 directory:
 
 ```sh
-uv run chano build [--python 3.13] [--platform x86_64-manylinux_2_28] [--output .vercel/output] [--explain FUNCTION]
+uv run chano build [--python 3.14.10] [--platform x86_64-manylinux_2_28] [--output .vercel/output] [--explain FUNCTION]
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--python` | `3.13` | Target Python version for vendored wheels and `.vc-config.json` |
+| `--python` | `3.14.10` | Target Python version for vendored wheels. Vercel selects the runtime by major and minor (`python3.14` by default). |
 | `--platform` | `x86_64-manylinux_2_28` | Target platform for `uv pip install`; pass `native` for the local host |
 | `--output` | `.vercel/output` | Destination Build Output directory |
 | `--explain` | `None` | Explain included and excluded distributions by function name or by route directory relative to `app/` |

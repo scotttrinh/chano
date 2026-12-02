@@ -303,9 +303,11 @@ def _read_module_include(module: ModuleType, file: Path) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
+# @lat: [[build#Emit and route the artifacts]]
 def _base_vc_config(python: str, module: ModuleType | None = None) -> dict[str, object]:
+    runtime_version = ".".join(python.split(".")[:2])
     config: dict[str, object] = {
-        "runtime": f"python{python}",
+        "runtime": f"python{runtime_version}",
         "handler": f"{HANDLER_MODULE}.vc_handler",
         "supportsResponseStreaming": True,
         "environment": {"PYTHONDONTWRITEBYTECODE": "1"},

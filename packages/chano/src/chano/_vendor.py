@@ -14,7 +14,7 @@ ENTRYPOINT = f"{ENTRYPOINT_MODULE}.py"
 
 # Vercel's Python functions run on Amazon Linux 2023 (glibc 2.34).
 DEFAULT_PLATFORM = "x86_64-manylinux_2_28"
-DEFAULT_PYTHON = "3.13"
+DEFAULT_PYTHON = "3.14.10"
 
 # Shared `_vendor/` sys.path setup used by both the deployed trampoline and
 # the build-time import check so their import resolution cannot drift.

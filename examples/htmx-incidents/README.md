@@ -11,12 +11,11 @@ From the repository root, with [uv](https://docs.astral.sh/uv/) and Node.js 22+ 
 ```sh
 cd examples/htmx-incidents
 npm install
-export UV_PYTHON=3.13
 uv sync --locked
 uv run chano dev
 ```
 
-Open <http://127.0.0.1:8000/incidents>. Sign in as `maya@pulse.dev` with password `pulse`. The first run seeds `pulse.db`; `chano dev` also compiles and watches the stylesheet. With the same dependencies installed, `uv run --locked --python 3.13 chano build` produces `.vercel/output`.
+Open <http://127.0.0.1:8000/incidents>. Sign in as `maya@pulse.dev` with password `pulse`. The first run seeds `pulse.db`; `chano dev` also compiles and watches the stylesheet. With the same dependencies installed, `uv run --locked chano build` produces `.vercel/output`.
 
 **Storage and streaming are instance-local.** Pulse uses a SQLite file and keeps SSE subscribers in memory. Isolated stream functions and other workers do not share the file or receive each other's broadcasts. Use shared persistent storage and a pub/sub service before running multiple instances.
 
@@ -24,7 +23,7 @@ Open <http://127.0.0.1:8000/incidents>. Sign in as `maya@pulse.dev` with passwor
 
 Set `PULSE_SESSION_SECRET` to a random secret shared by all instances for persistent sessions (for example, generate one with `openssl rand -hex 32`). Without it, local sessions use a random per-process key and stop working on restart. Vercel preview and production require an explicit secret. Replace the demo login with production identity and session management before using Pulse outside a demo.
 
-To run the Pulse HTTP regressions from the repository root, use `uv run --locked --python 3.13 pytest -q packages/chano/tests/test_pulse.py`. They use the example dependencies, an in-memory database and a local ASGI transport; no Node server or browser is required.
+To run the Pulse HTTP regressions from the repository root, use `uv run --locked pytest -q packages/chano/tests/test_pulse.py`. They use the example dependencies, an in-memory database and a local ASGI transport; no Node server or browser is required.
 
 ## Stack
 
