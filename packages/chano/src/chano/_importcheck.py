@@ -7,7 +7,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from chano._vendor import _VENDOR_SETUP_SOURCE
+from chano._vendor import _VENDOR_SETUP_SOURCE, ENTRYPOINT_MODULE
 
 _PLATFORM_ALIASES: Mapping[str, tuple[str, str]] = {
     "linux": ("linux", "x86_64"),
@@ -39,7 +39,7 @@ _here = sys.argv[1]
 sys.path.insert(0, _here)
 {_VENDOR_SETUP_SOURCE}
 try:
-    importlib.import_module("index")
+    importlib.import_module({ENTRYPOINT_MODULE!r})
 except ImportError as exc:
     payload = json.dumps({{"name": exc.name, "msg": str(exc)}})
     print(f"{_IMPORT_CHECK_PREFIX}{{payload}}", file=sys.stderr)
@@ -132,7 +132,7 @@ def _parse_import_check_error(stderr: str) -> tuple[str | None, str] | None:
 
 
 def _check_one_function(name: str, func_dir: Path, interpreter: Path) -> None:
-    """Verify ``func_dir/index.py`` imports in an isolated target subprocess."""
+    """Import the generated entrypoint in an isolated target subprocess."""
     result = subprocess.run(
         [
             str(interpreter),

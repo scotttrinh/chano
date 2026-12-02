@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -13,7 +14,49 @@ from chano.cli import main as cli_main
 from tests.helpers import write_project
 
 
-def test_cli_dev_serves_the_mounted_project(tmp_path: Path):
+@contextmanager
+def dev_server(project: Path):
+    log = project / "server.log"
+    with (
+        log.open("w") as stderr,
+        subprocess.Popen(
+            ["chano", "dev", "--host", "127.0.0.1", "--port", "0"],
+            cwd=project,
+            stderr=stderr,
+        ) as proc,
+    ):
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and proc.poll() is None:
+                if address := re.search(r"http://127\.0\.0\.1:\d+", log.read_text()):
+                    with httpx.Client(
+                        base_url=address[0], timeout=0.5, trust_env=False
+                    ) as client:
+                        yield client
+                    return
+                time.sleep(0.05)
+            pytest.fail(log.read_text())
+        finally:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def await_status(client, path, status):
+    deadline = time.monotonic() + 6
+    last = None
+    while time.monotonic() < deadline:
+        try:
+            last = client.get(path)
+        except httpx.TransportError:
+            pass
+        else:
+            if last.status_code == status:
+                return last
+        time.sleep(0.05)
+    pytest.fail(f"GET {path}: expected {status}, last response {last}")
+
+
+def test_cli_dev_serves_the_mounted_project_and_reloads_changes(tmp_path: Path):
     write_project(
         tmp_path,
         {
@@ -22,32 +65,35 @@ def test_cli_dev_serves_the_mounted_project(tmp_path: Path):
             "public/hello.txt": "hello dev\n",
         },
     )
-    log = tmp_path / "server.log"
-    with (
-        log.open("w") as stderr,
-        subprocess.Popen(
-            ["chano", "dev", "--host", "127.0.0.1", "--port", "0"],
-            cwd=tmp_path,
-            stderr=stderr,
-        ) as proc,
-    ):
-        try:
-            deadline = time.monotonic() + 15
-            while time.monotonic() < deadline and proc.poll() is None:
-                address = re.search(r"http://127\.0\.0\.1:\d+", log.read_text())
-                if address:
-                    try:
-                        with httpx.Client(base_url=address[0], trust_env=False) as c:
-                            assert c.get("/api").json() == {"ok": True}
-                            assert c.get("/api/hello.txt").text == "hello dev\n"
-                        return
-                    except httpx.ConnectError:
-                        pass
-                time.sleep(0.05)
-            pytest.fail(log.read_text())
-        finally:
-            proc.terminate()
-            proc.wait(timeout=10)
+    with dev_server(tmp_path) as client:
+        assert await_status(client, "/api", 200).json() == {"ok": True}
+        assert client.get("/api/hello.txt").text == "hello dev\n"
+        assert client.get("/api/new").status_code == 404
+        write_project(tmp_path, {"app/new/route.py": "def GET(): return 'new route'"})
+        assert await_status(client, "/api/new", 200).json() == "new route"
+        (tmp_path / "pyproject.toml").write_text('[tool.chano]\nbase_path = "/v2"')
+        assert await_status(client, "/v2/new", 200).json() == "new route"
+        assert client.get("/api/new").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("files", "error"),
+    [
+        ({}, "app directory not found"),
+        ({"app/route.py": "def GET(:"}, "SyntaxError"),
+        ({"app/route.py": "raise RuntimeError('broken import')"}, "broken import"),
+    ],
+)
+def test_cli_dev_serves_load_error_and_recovers(tmp_path, files, error):
+    write_project(tmp_path, files)
+    with dev_server(tmp_path) as client:
+        response = await_status(client, "/", 500)
+        assert "server log" in response.text
+        assert response.headers["cache-control"] == "no-store"
+        assert client.get("/other").status_code == 500
+        assert error in (tmp_path / "server.log").read_text()
+        write_project(tmp_path, {"app/route.py": "def GET(): return 'recovered'"})
+        assert await_status(client, "/", 200).json() == "recovered"
 
 
 def test_cli_routes_lists_prefixed_routes_in_match_order(tmp_path: Path):

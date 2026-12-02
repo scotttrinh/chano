@@ -9,7 +9,8 @@ from chano.config import PYPROJECT, read_pyproject
 
 UV_LOCK = "uv.lock"
 VENDOR_DIR = "_vendor"
-ENTRYPOINT = "index.py"
+ENTRYPOINT_MODULE = "_chano_entrypoint"
+ENTRYPOINT = f"{ENTRYPOINT_MODULE}.py"
 
 # Vercel's Python functions run on Amazon Linux 2023 (glibc 2.34).
 DEFAULT_PLATFORM = "x86_64-manylinux_2_28"
@@ -93,6 +94,7 @@ def _install_dependencies(
             "uv",
             "pip",
             "install",
+            "--no-sources",
             "--quiet",
             "--target",
             str(vendor_dir),

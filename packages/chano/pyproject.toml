@@ -25,6 +25,7 @@ Repository = "https://github.com/scotttrinh/chano"
 [project.optional-dependencies]
 dev = [
     "uvicorn>=0.30",
+    "watchfiles>=0.13",
 ]
 
 [project.scripts]

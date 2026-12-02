@@ -99,8 +99,11 @@ def test_stale_lockfile_fails_build(tmp_path, isolated_project_imports):
     (project / "pyproject.toml").write_text(
         pyproject.replace("dependencies = []", 'dependencies = ["msgspec"]')
     )
+    out = tmp_path / "out"
+    write_project(out, {"config.json": '{"version":3}\n'})
     with pytest.raises(RuntimeError, match=r"uv\.lock"):
-        build(project, platform=None, output=tmp_path / "out")
+        build(project, platform=None, output=out)
+    assert (out / "config.json").read_text() == '{"version":3}\n'
     assert (project / "uv.lock").read_text() == lock_before
 
     # Missing uv.lock also fails instead of resolving on the fly.
@@ -179,9 +182,20 @@ def test_build_size_limits_identify_the_oversized_function_and_package(
     monkeypatch.setattr(report_module, "SIZE_WARN_BYTES", 4096)
     with pytest.warns(UserWarning, match="index.*warning threshold.*images"):
         build(project)
+    published = project / ".vercel/output"
+    prior_files = {
+        p.relative_to(published): p.read_bytes()
+        for p in published.rglob("*")
+        if p.is_file()
+    }
     monkeypatch.setattr(report_module, "SIZE_LIMIT_BYTES", 4096)
     with pytest.raises(RuntimeError, match="index.*limit.*images"):
         build(project)
+    assert {
+        p.relative_to(published): p.read_bytes()
+        for p in published.rglob("*")
+        if p.is_file()
+    } == prior_files
 
 
 @pytest.mark.parametrize(
@@ -219,3 +233,34 @@ def test_build_bundle_route_config_conflict(
     assert "Bundle(" in msg
     assert "isolate = True" in msg
     assert "route.py" in msg
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("max_duration", "a minute"),
+        ("memory", 0),
+        ("max_duration", True),
+        ("regions", "iad1"),
+        ("regions", ["iad1", " "]),
+    ],
+)
+@pytest.mark.parametrize("bundled", [False, True], ids=["route", "bundle"])
+def test_invalid_function_settings_identify_source(
+    tmp_path, isolated_project_imports, stub_build_install, key, value, bundled
+):
+    files = {"pyproject.toml": "", "app/route.py": "def GET(): return 1\n"}
+    if bundled:
+        origin = "boundary.py"
+        files["app/boundary.py"] = (
+            "from chano import Boundary, Bundle\n"
+            f"boundary = Boundary(bundle=Bundle({key}={value!r}))\n"
+        )
+    else:
+        origin = "route.py"
+        files["app/route.py"] += f"{key} = {value!r}\n"
+    write_project(tmp_path, files)
+    stub_build_install()
+    with pytest.raises((ValueError, TypeError), match=key) as info:
+        build(tmp_path)
+    assert origin in str(info.value) or (bundled and "Bundle" in str(info.value))

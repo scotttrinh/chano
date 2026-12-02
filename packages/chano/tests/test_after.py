@@ -105,7 +105,7 @@ def test_emitted_entrypoint_hands_deferred_work_to_wait_until(
 import asyncio, json, site
 from pathlib import Path
 site.addsitedir('_vendor')
-from index import app
+from _chano_entrypoint import app
 from vercel_runtime.wait_until import begin_wait_until, finish_wait_until_async
 
 async def run():

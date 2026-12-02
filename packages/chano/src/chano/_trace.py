@@ -29,7 +29,7 @@ class FunctionSpec:
     """Function path under ``functions/``, without ``.func``."""
     route: Route | None
     entrypoint: str
-    """Source of the function's ``index.py``."""
+    """Source of the function's generated ASGI entrypoint."""
     vc_config: dict[str, object]
     """Content of the function's ``.vc-config.json``."""
     routes: tuple[Route, ...] = ()

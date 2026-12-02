@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -102,17 +103,59 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(tmp_path):
     assert not (out / "functions/web/status.json.func").exists()
     rules = json.loads((out / "config.json").read_bytes())["routes"]
     before_filesystem = rules[: rules.index({"handle": "filesystem"})]
-    for path, dest in (
-        ("/web", "/web/index.html"),
-        ("/web/feed", "/web/feed.json"),
-        ("/web/notes", "/web/notes.md"),
-        ("/web/about", "/web/about.html"),
+
+    def route_get(path, accept, method="GET"):
+        for rule in before_filesystem:
+            if not re.fullmatch(rule["src"], path) or method not in rule.get(
+                "methods", [method]
+            ):
+                continue
+            for condition in (*rule.get("missing", []), *rule.get("has", [])):
+                assert (condition["type"], condition["key"].lower()) == (
+                    "header",
+                    "accept",
+                )
+            if rule.get("missing") and accept is not None:
+                continue
+            for condition in rule.get("has", []):
+                if accept not in condition["value"]["inc"]:
+                    break
+            else:
+                return rule
+        pytest.fail(f"no prerender rule for {method} {path} ({accept=})")
+
+    for path, dest, media in (
+        ("/web", "/web/index.html", "text/html"),
+        ("/web/feed", "/web/feed.json", "application/json"),
+        ("/web/notes", "/web/notes.md", "text/markdown"),
+        ("/web/about", "/web/about.html", "text/html"),
+        ("/web/status.json", "/web/status.json", "application/json"),
     ):
-        assert {
-            "src": f"^{path}$",
-            "dest": dest,
-            "methods": ["GET", "HEAD"],
-        } in before_filesystem
+        for accept in (None, media, "*/*"):
+            rule = route_get(path, accept)
+            assert rule["dest"] == dest
+            assert rule["headers"]["Vary"] == "Accept"
+
+    for method, accept, status in [
+        ("GET", "text/html", 406),
+        ("GET", "application/json;q=0,*/*", 406),
+        ("HEAD", "*/*;q=0", 406),
+        ("HEAD", "application/*", 200),
+        ("GET", "application/*;q=0.8", 200),
+        ("GET", "text/plain, application/json;q=0.5", 200),
+    ]:
+        path = "/web/status.json"
+        dest = route_get(path, accept, method)["dest"]
+        res = invoke(
+            out, dest.lstrip("/"), path, method=method, headers={"accept": accept}
+        )
+        assert res["statusCode"] == status
+        assert {k.lower(): v for k, v in res["headers"].items()}["vary"] == ["Accept"]
+        if method == "HEAD":
+            assert not res["body"]
+        elif status == 200:
+            # The response captures the build request, not this request's header.
+            assert res["body"].encode() == (static / "status.json").read_bytes()
     assert json.loads(
         (out / "functions/web/live.prerender-config.json").read_bytes()
     ) == {"expiration": 30.5, "bypassToken": "refresh"}
@@ -179,6 +222,8 @@ def test_missing_asset_is_unversioned_in_dev_but_an_error_in_deployed_manifest(
     [
         ("id_", "prerender = True", "prerender"),
         ("status", "revalidate = True", "revalidate"),
+        ("status", "revalidate = float('nan')", "revalidate"),
+        ("status", "revalidate = float('inf')", "revalidate"),
         ("status", "prerender = True\nrevalidate = 30", "prerender"),
         ("status", 'bypass_token = "refresh"', "revalidate"),
         ("status", 'revalidate = 10\nbypass_token = " "', "bypass_token"),

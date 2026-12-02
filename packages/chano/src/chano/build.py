@@ -9,7 +9,7 @@
         └── api/items/[item_id].func/
             ├── .vc-config.json
             ├── vc__handler__python.py    trampoline into vercel-runtime
-            ├── index.py                  exposes this route's ASGI ``app``
+            ├── _chano_entrypoint.py      exposes this route's ASGI ``app``
             ├── app/ ...                  project source
             └── _vendor/                  dependencies for the target platform
 
@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import math
 import os
 import re
 import shutil
@@ -54,6 +55,7 @@ from chano._vendor import (
     DEFAULT_PLATFORM,
     DEFAULT_PYTHON,
     ENTRYPOINT,
+    ENTRYPOINT_MODULE,
     VENDOR_DIR,
     _find_workspace_root,
     _install_dependencies,
@@ -97,8 +99,19 @@ OUTPUT_DIR = Path(".vercel") / "output"
 HANDLER_MODULE = "vc__handler__python"
 BUNDLE_FUNCTION_PREFIX = "_bundles"
 
-IGNORE = shutil.ignore_patterns(".*", "__pycache__", "*.pyc", "node_modules", "uv.lock")
-ROOT_IGNORE = frozenset({"public", "tests"})
+IGNORE = shutil.ignore_patterns(
+    ".*",
+    "__pycache__",
+    "*.pyc",
+    "node_modules",
+    "uv.lock",
+    "*.sqlite*",
+    "*.db",
+    "*.db-wal",
+    "*.db-shm",
+    "*.db-journal",
+)
+ROOT_IGNORE = frozenset({"dist", "public", "tests"})
 
 ENTRYPOINT_SOURCE = """\
 import os
@@ -165,7 +178,7 @@ _here = os.path.dirname(__file__)
 
 os.environ.update({{
     "__VC_PY_BOOT_START_MS": str(int(time.monotonic() * 1000)),
-    "__VC_HANDLER_MODULE_NAME": "index",
+    "__VC_HANDLER_MODULE_NAME": "{ENTRYPOINT_MODULE}",
     "__VC_HANDLER_ENTRYPOINT": "{ENTRYPOINT}",
     "__VC_HANDLER_ENTRYPOINT_ABS": os.path.join(_here, "{ENTRYPOINT}"),
     "__VC_HANDLER_VENDOR_DIR": "{VENDOR_DIR}",
@@ -216,16 +229,35 @@ class BuildPlan:
     """Ordered ``(url_path, target)`` route-to-function mapping."""
 
 
-def _clone_config(value: object) -> object:
-    """Copy nested JSON containers without invoking ``__deepcopy__`` or
-    collapsing distinct dict keys like ``1`` and ``"1"``."""
-    if isinstance(value, dict):
-        return {key: _clone_config(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_clone_config(item) for item in value]
-    if isinstance(value, tuple):
-        return tuple(_clone_config(item) for item in value)
-    return value
+def _function_settings(source: ModuleType | Bundle, location: str) -> dict[str, object]:
+    settings: dict[str, object] = {}
+    for name, key in ROUTE_CONFIG.items():
+        if not hasattr(source, name):
+            continue
+        value = getattr(source, name)
+        if isinstance(source, Bundle) and value is None:
+            continue
+        if name == "regions":
+            if (
+                not isinstance(value, (list, tuple))
+                or not value
+                or not all(
+                    isinstance(region, str) and region.strip() for region in value
+                )
+            ):
+                raise ValueError(
+                    f"invalid `{name}` in {location}: "
+                    "expected a non-empty sequence of region names"
+                )
+            settings[key] = list(value)
+        elif type(value) is not int or value <= 0:
+            raise ValueError(
+                f"invalid `{name}` in {location}: "
+                f"expected a positive integer, got {value!r}"
+            )
+        else:
+            settings[key] = value
+    return settings
 
 
 def _sort_keys(value: object) -> object:
@@ -279,9 +311,7 @@ def _base_vc_config(python: str, module: ModuleType | None = None) -> dict[str, 
         "environment": {"PYTHONDONTWRITEBYTECODE": "1"},
     }
     if module is not None:
-        for name, key in ROUTE_CONFIG.items():
-            if hasattr(module, name):
-                config[key] = _clone_config(getattr(module, name))
+        config.update(_function_settings(module, module.__file__ or module.__name__))
     return config
 
 
@@ -318,8 +348,15 @@ def _read_prerender_config(module: ModuleType, file: Path) -> dict[str, object] 
             )
         return None
     raw = module.revalidate
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
-        raise ValueError(f"invalid `revalidate` in {file}: expected a positive number")
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or raw <= 0
+        or (isinstance(raw, float) and not math.isfinite(raw))
+    ):
+        raise ValueError(
+            f"invalid `revalidate` in {file}: expected a finite positive number"
+        )
     config: dict[str, object] = {"expiration": raw}
     if has_bypass:
         config["bypassToken"] = module.bypass_token
@@ -433,23 +470,16 @@ def _bundle_function_name(
             for idx, part in enumerate(rel_parts)
         )
         candidate = "/".join([*base_parts, BUNDLE_FUNCTION_PREFIX, *safe_rel])
+    return _unused_name(candidate, reserved)
+
+
+def _unused_name(candidate: str, reserved: set[str]) -> str:
     if candidate not in reserved:
         return candidate
     suffix = 2
     while f"{candidate}-{suffix}" in reserved:
         suffix += 1
     return f"{candidate}-{suffix}"
-
-
-def _bundle_vc_config(python: str, bundle: Bundle) -> dict[str, object]:
-    config = _base_vc_config(python)
-    if bundle.max_duration is not None:
-        config["maxDuration"] = _clone_config(bundle.max_duration)
-    if bundle.memory is not None:
-        config["memory"] = _clone_config(bundle.memory)
-    if bundle.regions is not None:
-        config["regions"] = list(bundle.regions)
-    return config
 
 
 INIT_FILE = "__init__.py"
@@ -559,7 +589,8 @@ def _plan_bundle_function(
             routes=_format_resolved_routes(routes_tuple),
             base_path=base_path,
         ),
-        vc_config=_bundle_vc_config(python, bundle),
+        vc_config=_base_vc_config(python)
+        | _function_settings(bundle, str(bundle_dir / BOUNDARY_FILE)),
         trace_roots=trace_roots,
         include=tuple(dict.fromkeys(member_includes)),
         source_file=bundle_dir / BOUNDARY_FILE,
@@ -788,7 +819,7 @@ def _prerender_route(
     *,
     has_function: bool = False,
     media_type: str | None = None,
-) -> tuple[StaticFile, dict[str, object] | None]:
+) -> tuple[StaticFile, dict[str, object] | None, str]:
     status, headers, body = _invoke_asgi_get(app, route.url_path, accept=media_type)
     if status != 200:
         raise RuntimeError(
@@ -808,7 +839,23 @@ def _prerender_route(
         }
     else:
         rewrite = None
-    return static_file, rewrite
+    return static_file, rewrite, headers.get("content-type", "")
+
+
+def _negotiated_prerender_rules(
+    path: str, static_path: str, media_type: str, fallback: str
+) -> tuple[dict[str, object], ...]:
+    match = {"src": f"^{re.escape(path)}$", "methods": ["GET", "HEAD"]}
+    static = {**match, "dest": f"/{static_path}", "headers": {"Vary": "Accept"}}
+    accept = {"type": "header", "key": "accept"}
+    # Only whole, unambiguous values take the edge fast path. In particular
+    # a wildcard in a list cannot override a more specific q=0 exclusion.
+    simple = {"inc": ["*/*", media_type]}
+    return (
+        {**static, "missing": [accept]},
+        {**static, "has": [{**accept, "value": simple}]},
+        {**match, "dest": f"/{fallback}"},
+    )
 
 
 def _iter_public_files(public_dir: Path) -> Iterator[tuple[str, Path]]:
@@ -985,7 +1032,7 @@ def _ignore_path(target: Path) -> Callable[[str, list[str]], set[str]]:
 
 
 def _project_ignore(
-    project_dir: Path, output: Path
+    project_dir: Path, *excluded: Path
 ) -> Callable[[str, list[str]], set[str]]:
     root = project_dir.resolve()
 
@@ -994,8 +1041,7 @@ def _project_ignore(
         ignored = set(IGNORE(src, names))
         if src_resolved == root:
             ignored.update(ROOT_IGNORE.intersection(names))
-        if src_resolved == output.parent and output.name in names:
-            ignored.add(output.name)
+        ignored.update(path.name for path in excluded if src_resolved == path.parent)
         return ignored
 
     return ignore
@@ -1132,8 +1178,9 @@ def plan_build(
         prerendered_pairs: list[tuple[StaticFile, Route, bool]] = []
         prerender_rewrites: list[dict[str, object]] = []
         prerender_static_by_route: dict[Route, str] = {}
+        snapshots: dict[str, tuple[str, str, StaticFile]] = {}
         for route, has_function, media_type in prerender_routes:
-            static_file, rewrite = _prerender_route(
+            static_file, rewrite, content_type = _prerender_route(
                 app,
                 route,
                 base_path,
@@ -1144,7 +1191,9 @@ def plan_build(
             prerendered_pairs.append((static_file, route, has_function))
             if not has_function:
                 prerender_static_by_route[route] = f"static/{static_file.path}"
-            if rewrite is not None:
+            if media_type is not None:
+                snapshots[route.url_path] = (media_type, content_type, static_file)
+            elif rewrite is not None:
                 prerender_rewrites.append(rewrite)
 
         prefix = _static_prefix(base_path)
@@ -1188,6 +1237,32 @@ def plan_build(
                 )
             else:
                 route_functions_list.append(slot)
+        if snapshots:
+            fallback = _unused_name(f"{prefix}_prerender", reserved_paths)
+            payloads = {
+                path: (media, mime, file.content)
+                for path, (media, mime, file) in snapshots.items()
+            }
+            route_functions_list.append(
+                FunctionSpec(
+                    name=fallback,
+                    route=None,
+                    entrypoint=(
+                        "from chano._prerender import snapshot_app\n\n"
+                        f"app = snapshot_app({payloads!r})\n"
+                    ),
+                    vc_config=_base_vc_config(python),
+                )
+            )
+            for path, (media_type, _, file) in snapshots.items():
+                prerender_rewrites.extend(
+                    _negotiated_prerender_rules(
+                        path,
+                        file.path,
+                        media_type,
+                        fallback,
+                    )
+                )
         route_functions = tuple(route_functions_list)
 
         all_functions = (
@@ -1345,81 +1420,99 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
     )
     output = plan.output_dir.resolve()
     _validate_output_dir(output, plan.project_dir, plan.app_dir, plan.public_dir)
-    if output.exists():
-        shutil.rmtree(output)
-    output.mkdir(parents=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if output.exists() and not output.is_dir():
+        raise NotADirectoryError(output)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".chano-build-") as tmp:
+        work = Path(tmp)
+        staged = work / "output"
+        staged.mkdir()
+        _emit_staged(plan, staged, work, explain_target)
+        previous = work / "previous"
+        try:
+            if output.exists():
+                output.rename(previous)
+            staged.rename(output)
+        except BaseException:
+            if previous.exists() and not output.exists():
+                previous.rename(output)
+            raise
+    return output
 
-    # Assemble shared project source and the dependency store once, then
-    # hard-link each function's files from them. Keep the staging directory
-    # inside output so os.link stays on the same filesystem and copytree
-    # excludes both output and staging together.
+
+def _emit_staged(
+    plan: BuildPlan, output: Path, work: Path, explain_target: str | None
+) -> None:
     func_dirs: list[tuple[str, Path]] = []
     explanation: FunctionExplanation | None = None
-    with tempfile.TemporaryDirectory(dir=output, prefix=".chano-") as tmp:
-        shared = Path(tmp) / "shared"
-        shutil.copytree(
-            plan.project_dir,
-            shared,
-            ignore=_project_ignore(plan.project_dir, output),
-            ignore_dangling_symlinks=True,
-        )
-        (shared / f"{HANDLER_MODULE}.py").write_text(TRAMPOLINE_SOURCE)
-        (shared / ASSET_MANIFEST_FILE).write_text(
-            _dump_json(dict(plan.asset_manifest), indent=2)
-        )
-        store_dir = Path(tmp) / "store"
-        _install_dependencies(
-            plan.workspace_root,
-            store_dir,
-            plan.python,
-            plan.platform,
-            plan.package,
-        )
-        store = index_store(store_dir)
-        all_distributions = tuple(store.distributions)
-        reports: list[FunctionReport] = []
-        for spec in plan.functions:
-            missing_required = [
-                dist
-                for dist in spec.required_distributions
-                if dist not in store.distributions
-            ]
-            if missing_required:
-                names = ", ".join(repr(dist) for dist in missing_required)
-                raise RuntimeError(
-                    f"Function {spec.name!r} requires {names} in the build "
-                    "dependency store. Add the missing package(s) to your project "
-                    "dependencies (for example `vercel-queue`, `vercel-workflow`, "
-                    "or `vercel>=0.10.0`)."
+    shared = work / "shared"
+    shutil.copytree(
+        plan.project_dir,
+        shared,
+        ignore=_project_ignore(plan.project_dir, plan.output_dir, work),
+        ignore_dangling_symlinks=True,
+    )
+    for module in (ENTRYPOINT_MODULE, HANDLER_MODULE):
+        for name in (f"{module}.py", module):
+            if (shared / name).exists():
+                raise ValueError(
+                    f"project path {name!r} is reserved for a generated handler"
                 )
-            func_dir = _write_function(spec, shared, output / "functions")
-            vendor_dest = func_dir / VENDOR_DIR
-            if plan.config.tree_shake:
-                distributions = resolve_distributions(
-                    spec, plan.project_dir, plan.config, store
-                )
-                _link_distributions(store_dir, vendor_dest, distributions, store)
-            else:
-                distributions = all_distributions
-                if store_dir.is_dir():
-                    shutil.copytree(
-                        store_dir,
-                        vendor_dest,
-                        copy_function=os.link,
-                        dirs_exist_ok=True,
-                    )
-            if spec.name == explain_target:
-                explanation = explain_function(
-                    spec, plan.project_dir, plan.config, store
-                )
-            func_dirs.append((spec.name, func_dir))
-            reports.append(
-                FunctionReport(
-                    name=spec.name,
-                    size=_dir_size(func_dir),
-                    distributions=distributions,
-                )
+    (shared / f"{HANDLER_MODULE}.py").write_text(TRAMPOLINE_SOURCE)
+    (shared / ASSET_MANIFEST_FILE).write_text(
+        _dump_json(dict(plan.asset_manifest), indent=2)
+    )
+    store_dir = work / "store"
+    _install_dependencies(
+        plan.workspace_root,
+        store_dir,
+        plan.python,
+        plan.platform,
+        plan.package,
+    )
+    store = index_store(store_dir)
+    all_distributions = tuple(store.distributions)
+    reports: list[FunctionReport] = []
+    for spec in plan.functions:
+        missing_required = [
+            dist
+            for dist in spec.required_distributions
+            if dist not in store.distributions
+        ]
+        if missing_required:
+            names = ", ".join(repr(dist) for dist in missing_required)
+            raise RuntimeError(
+                f"Function {spec.name!r} requires {names} in the build "
+                "dependency store. Add the missing package(s) to your project "
+                "dependencies (for example `vercel-queue`, `vercel-workflow`, "
+                "or `vercel>=0.10.0`)."
             )
+        func_dir = _write_function(spec, shared, output / "functions")
+        vendor_dest = func_dir / VENDOR_DIR
+        if plan.config.tree_shake:
+            distributions = resolve_distributions(
+                spec, plan.project_dir, plan.config, store
+            )
+            _link_distributions(store_dir, vendor_dest, distributions, store)
+        else:
+            distributions = all_distributions
+            if store_dir.is_dir():
+                shutil.copytree(
+                    store_dir,
+                    vendor_dest,
+                    copy_function=os.link,
+                    dirs_exist_ok=True,
+                )
+        if spec.name == explain_target:
+            explanation = explain_function(spec, plan.project_dir, plan.config, store)
+        func_dirs.append((spec.name, func_dir))
+        reports.append(
+            FunctionReport(
+                name=spec.name,
+                size=_dir_size(func_dir),
+                distributions=distributions,
+            )
+        )
 
     _report_functions(reports, store, route_map=plan.route_map, explanation=explanation)
     _check_function_imports(plan.platform, plan.python, plan.workspace_root, func_dirs)
@@ -1429,7 +1522,6 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
     if plan.schedules:
         config_json["schedules"] = dict(plan.schedules)
     (output / "config.json").write_text(_dump_json(config_json, indent=2))
-    return output
 
 
 def build(

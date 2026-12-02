@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -12,10 +13,12 @@ from pathlib import Path
 
 import msgspec
 
+from chano._primitives import handle_noop_lifespan
 from chano._pydantic import enc_hook as _pydantic_enc_hook
 from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, build
 from chano.config import PYPROJECT, ChanoConfig, load_config, project_base_path
 from chano.queues import invoke_queue, load_all_queues
+from chano.requests import Receive, Scope, Send
 from chano.responses import Response
 from chano.routing import discover_routes
 from chano.schedules import invoke_schedule, load_all_schedules
@@ -25,7 +28,24 @@ def dev_app():
     """App factory for ``chano dev``; uvicorn re-imports it on reload."""
     from chano import create_app
 
-    return create_app("app", public_dir="public")
+    try:
+        return create_app("app", public_dir="public")
+    except Exception:
+        logging.getLogger("uvicorn.error").exception("Could not load the Chano app")
+        return _dev_load_error
+
+
+async def _dev_load_error(scope: Scope, receive: Receive, send: Send) -> None:
+    if scope["type"] == "lifespan":
+        await handle_noop_lifespan(receive, send)
+    elif scope["type"] == "http":
+        response = Response(
+            "Could not load the Chano app. Check the development server log.\n",
+            status_code=500,
+            media_type="text/plain",
+            headers={"Cache-Control": "no-store"},
+        )
+        await response(receive, send, include_body=scope["method"] != "HEAD")
 
 
 def _print_result(result: object) -> None:
@@ -177,9 +197,8 @@ def _cmd_dev(args: argparse.Namespace) -> None:
     config = load_config(pyproject) if pyproject.is_file() else ChanoConfig()
 
     sys.path.insert(0, str(project_dir))
-    # base_path lives in pyproject.toml. Only the watchfiles reloader
-    # honors non-.py patterns; uvicorn warns about them otherwise.
-    includes = ["*.py", PYPROJECT] if find_spec("watchfiles") else None
+    if find_spec("watchfiles") is None:
+        raise SystemExit("chano dev requires watchfiles; install chano[dev]")
     watchers: list[subprocess.Popen[bytes]] = []
     try:
         for asset in config.assets:
@@ -192,7 +211,9 @@ def _cmd_dev(args: argparse.Namespace) -> None:
             port=args.port,
             reload=True,
             reload_dirs=[str(project_dir)],
-            reload_includes=includes,
+            reload_includes=["*.py", PYPROJECT],
+            # Start watching before the first request; watchfiles debounces edits.
+            reload_delay=0,
         )
     finally:
         for proc in watchers:

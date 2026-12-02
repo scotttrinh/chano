@@ -694,9 +694,9 @@ step = subscribe(topic='__billing_wkf_step_*')(flow.func)
                 "-c",
                 """import asyncio, sys, httpx
 sys.modules['vercel_runtime.workers'] = None
-import index
+from _chano_entrypoint import app
 async def deliver():
-    transport = httpx.ASGITransport(app=index.app)
+    transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
         for topic in sys.argv[2:]:
             headers = {'x-vqs-queue-name': topic.rstrip('*') + '1'}
@@ -769,8 +769,8 @@ def test_queue_and_schedule_stay_separate_from_their_http_bundle(
     monkeypatch.setitem(sys.modules, "vercel.queue", None)
 
     def load_entrypoint(func_rel: str) -> Any:
-        entry = out / "functions" / f"{func_rel}.func" / "index.py"
-        ns: dict[str, Any] = {"__file__": str(entry), "__name__": "index"}
+        entry = out / "functions" / f"{func_rel}.func" / "_chano_entrypoint.py"
+        ns: dict[str, Any] = {"__file__": str(entry), "__name__": entry.stem}
         exec(compile(entry.read_text(), str(entry), "exec"), ns)
         return ns["app"]
 
