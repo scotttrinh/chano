@@ -227,8 +227,7 @@ With the default `StatReload`, a newly created `app/new/route.py` stays 404 unti
 **P6. Dev says it is running while requests hang.** Fix. `chano/cli.py:24–28,188–196`. (A)
 A missing `app/`, a syntax error, or an import-time exception leaves the reloader alive and requests timing out. The real error is in the log, and fixing the file recovers without a restart.
 
-**P7. Invalid per-route settings build successfully.** Fix. `chano/build.py:274–285`. (A)
-`max_duration = "a minute"` is written into `.vc-config.json` as a string.
+**P7. Validate route settings before emission.** `RouteConfig` rejects invalid `max_duration` values at declaration. Build and dev report the file and setting; `.vc-config.json` only receives whole seconds.
 
 **P8. Part of every bundle is outside the application's lock.** Note. `chano/_vendor.py:92–107`. (A, S)
 The build appends unpinned `vercel-runtime` and `vercel>=0.10.0` to the locked requirements, so builds are not reproducible from `uv.lock` alone. Together with their dependencies they are why a one-route app builds to 54.4 MiB and 38 distributions. The CLI labels binary mebibytes as `MB`.
@@ -260,7 +259,7 @@ URL-encoded forms, `Body(media_types=...)`, custom `BodyDecoder`s, the 415 rule,
 A JSON `POST` with a foreign `Origin` returns `403 Cross-origin request forbidden`. Nothing public explains `Sec-Fetch-Site`, `trusted_origins`, or that this is not CORS.
 
 **D4. "One function per route" and "filesystem first" are stated as rules.** Fix. `apps/site/build.py:291–304`, `apps/site/content/guides/deploying-to-vercel.md:18–34`, `packages/chano/README.md:81–83`. (R)
-They are defaults. Bundles, `isolate`, prerendering, and ISR change both the output and the routing order, as `lat.md/build.md` records.
+They are defaults. Bundles, `RouteConfig(isolate=True)`, prerendering, and ISR change both the output and the routing order, as `lat.md/build.md` records.
 
 **D5. Three documented signatures do not match the code.** Fix. `apps/site/content/reference/requests-and-responses.md:84,97–98,118`. (A)
 `RedirectResponse` takes no `headers` (H7); `SSEResponse`'s positional order is `events, ping, status_code, headers`; cookie options are keyword-only.
@@ -310,7 +309,7 @@ The landing page gives reasons to choose Chano (isolated functions, smaller per-
 | Representations | Mentioned only |
 | Layouts | Mentioned only |
 | `chano-htmx` | Mentioned only |
-| Function bundles and `isolate` | Mentioned only |
+| Function bundles and `RouteConfig(isolate=True)` | Mentioned only |
 | Configuration and CLI | Covered |
 | Testing an app | Mentioned only |
 

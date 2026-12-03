@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from types import ModuleType
 from typing import Any, Literal
 
+from chano._durations import _SettingError
 from chano.params import is_generator_callable
 from chano.requests import Message, Receive, Request, Scope, Send
 
@@ -706,6 +707,9 @@ def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
     if rel.stem == norm_stem:
         try:
             module = importlib.import_module(full_name)
+        except _SettingError as exc:
+            sys.modules.pop(full_name, None)
+            raise _SettingError(f"{resolved}: {exc}") from exc
         except BaseException:
             sys.modules.pop(full_name, None)
             raise
@@ -730,6 +734,9 @@ def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
     sys.modules[full_name] = module
     try:
         spec.loader.exec_module(module)
+    except _SettingError as exc:
+        sys.modules.pop(full_name, None)
+        raise _SettingError(f"{resolved}: {exc}") from exc
     except BaseException:
         sys.modules.pop(full_name, None)
         raise

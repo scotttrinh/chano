@@ -7,12 +7,14 @@
   shell, skips both layouts on partial swaps targeting ``#console-main`` while
   appending ``<title>`` and ``#console-nav`` updates via ``on_slot``, and
   passes through all other partial swaps bare.
-- ``bundle=Bundle(max_duration=30, memory=1024)`` deploys the console routes
-  as one shared Vercel serverless function (except routes setting
-  ``isolate = True``, such as the SSE stream).
+- ``bundle=Bundle(max_duration=timedelta(seconds=30), memory=1024)`` deploys
+  the console routes as one shared Vercel serverless function (except routes setting
+  ``RouteConfig(isolate=True)``, such as the SSE stream).
 """
 
 from __future__ import annotations
+
+from datetime import timedelta
 
 from auth import PRIVATE_CACHE, require_console_auth
 from ui.layouts import console_shell, console_updates
@@ -37,5 +39,5 @@ boundary = Boundary(
             on_slot=console_updates,
         ),
     ),
-    bundle=Bundle(max_duration=30, memory=1024),
+    bundle=Bundle(max_duration=timedelta(seconds=30), memory=1024),
 )

@@ -1,12 +1,12 @@
+from datetime import timedelta
 from typing import Annotated
 
 from msgspec import Meta, Struct
 
-from chano import Depends, HTTPBearer
+from chano import Depends, HTTPBearer, RouteConfig
 from chano.status import Unauthorized
 
-# Per-function settings, like Next.js route segment config.
-max_duration = 10
+route = RouteConfig(max_duration=timedelta(seconds=10))
 
 
 class Item(Struct):

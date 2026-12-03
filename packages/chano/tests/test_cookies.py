@@ -1,5 +1,6 @@
 import asyncio
-from datetime import UTC, datetime
+import time
+from datetime import UTC, datetime, timedelta
 from http.cookies import SimpleCookie
 from typing import Annotated, Any
 
@@ -215,3 +216,61 @@ def test_set_cookie_rejects_unencodable_values(kwargs):
     # instead of a crash while sending headers.
     response = make_client(stream_app(handler))("GET", "/s")
     assert (response.status_code, response.text) == (500, "Internal Server Error")
+
+
+@pytest.mark.parametrize("lifetime", [-1, 0, 1])
+def test_relative_cookie_expiry_matches_numeric_seconds(lifetime, monkeypatch):
+    now = datetime(2030, 1, 2, 3, 4, 5, tzinfo=UTC)
+    monkeypatch.setattr(time, "time", now.timestamp)
+
+    def headers(duration):
+        def handler():
+            response = Response("ok")
+            response.set_cookie("relative", max_age=duration, expires=duration)
+            response.set_cookie("absolute", expires=datetime(1970, 1, 1, tzinfo=UTC))
+            return response
+
+        return make_client(stream_app(handler))("GET", "/s").headers.get_list(
+            "set-cookie"
+        )
+
+    sent = headers(timedelta(seconds=lifetime))
+    assert sent == headers(lifetime)
+    cookies = SimpleCookie()
+    for header in sent:
+        cookies.load(header)
+    assert cookies["relative"]["max-age"] == str(lifetime)
+    assert cookies["relative"]["expires"] == (
+        now + timedelta(seconds=lifetime)
+    ).strftime("%a, %d %b %Y %H:%M:%S GMT")
+    assert cookies["absolute"]["expires"] == "Thu, 01 Jan 1970 00:00:00 GMT"
+
+
+@given(st.integers(min_value=-86_400, max_value=86_400))
+def test_cookie_max_age_wire_is_signed_whole_seconds(seconds):
+    def handler():
+        response = Response("ok")
+        response.set_cookie("numeric", max_age=seconds)
+        response.set_cookie("duration", max_age=timedelta(seconds=seconds))
+        return response
+
+    cookies = SimpleCookie()
+    for header in make_client(stream_app(handler))("GET", "/s").headers.get_list(
+        "set-cookie"
+    ):
+        cookies.load(header)
+    assert (
+        cookies["numeric"]["max-age"] == cookies["duration"]["max-age"] == str(seconds)
+    )
+
+
+@pytest.mark.parametrize("field", ["max_age", "expires"])
+@pytest.mark.parametrize("value", [True, 1.5, 10**100, timedelta(microseconds=-1)])
+def test_cookie_rejects_invalid_whole_seconds(field, value):
+    with pytest.raises(ValueError, match=field):
+        Response().set_cookie("session", **{field: value})
+
+
+def test_cookie_expires_rejects_out_of_range_http_date():
+    with pytest.raises(ValueError, match="expires.*HTTP date out of range"):
+        Response().set_cookie("session", expires=timedelta(days=999_999_999))

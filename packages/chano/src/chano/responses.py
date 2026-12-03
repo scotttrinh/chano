@@ -4,11 +4,11 @@ import asyncio
 import functools
 import hashlib
 import json
-import math
 import operator
 import os
 import re
 import stat
+import time
 import types
 from collections.abc import (
     AsyncIterable,
@@ -20,7 +20,8 @@ from collections.abc import (
 )
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -41,6 +42,13 @@ from urllib.parse import quote
 
 import msgspec
 
+from chano._durations import (
+    _MILLISECOND,
+    _ZERO,
+    _integral_duration,
+    _positive_interval,
+    _whole_units,
+)
 from chano._pydantic import enc_hook as _pydantic_enc_hook
 from chano.config import normalize_base_path
 
@@ -122,8 +130,8 @@ class Response:
         key: str,
         value: str = "",
         *,
-        max_age: int | None = None,
-        expires: datetime | int | str | None = None,
+        max_age: int | timedelta | None = None,
+        expires: datetime | int | timedelta | str | None = None,
         path: str | None = "/",
         domain: str | None = None,
         secure: bool = True,
@@ -135,9 +143,9 @@ class Response:
         ``value`` may be any Latin-1 text and is quoted as needed; encode
         other text yourself (for example with ``urllib.parse.quote``).
         ``path``, ``domain`` and a string ``expires`` must be printable ASCII
-        without ``;``. ``expires`` is a datetime (naive means UTC), seconds
-        from now, or an HTTP date string. Anything invalid raises
-        ``ValueError``.
+        without ``;``. ``max_age`` and relative ``expires`` accept signed whole
+        seconds or a ``timedelta``. ``expires`` also accepts an absolute datetime
+        (naive means UTC) or an HTTP date string.
         """
         if not _is_latin_1(value):
             raise ValueError(f"cookie value must be Latin-1 text, not {value!r}")
@@ -148,7 +156,16 @@ class Response:
             raise ValueError(f"invalid cookie name {key!r}") from exc
         morsel = cookie[key]
         if max_age is not None:
-            morsel["max-age"] = max_age
+            age = _integral_duration(max_age, "max_age")
+            morsel["max-age"] = _whole_units(age, "max_age")
+        if expires is not None and not isinstance(expires, (datetime, str)):
+            relative = _integral_duration(expires, "expires")
+            try:
+                expires = datetime.fromtimestamp(time.time(), UTC) + relative
+            except (OverflowError, OSError, ValueError) as exc:
+                raise ValueError(
+                    "invalid `expires`: relative HTTP date out of range"
+                ) from exc
         if isinstance(expires, datetime):
             if expires.tzinfo is None:
                 expires = expires.replace(tzinfo=UTC)
@@ -546,28 +563,48 @@ class StreamingResponse(Response):
             pass
 
 
-class ServerSentEvent(msgspec.Struct):
-    """One SSE event. ``data`` that is not a ``str`` is JSON-encoded, so
-    ``None`` is ``null``; leave ``data`` unset for an event without data."""
+# @lat: [[handlers#Duration units]]
+@dataclass(init=False, slots=True)
+class ServerSentEvent:
+    """One SSE event. Non-string data is JSON-encoded; omit it for no data.
 
-    data: Any = msgspec.UNSET
-    event: str | None = None
-    id: str | None = None
-    retry: int | None = None
+    ``retry`` is a nonnegative number of whole milliseconds or a ``timedelta``.
+    """
 
-    def __post_init__(self) -> None:
-        for field in ("event", "id"):
-            value = getattr(self, field)
+    data: Any
+    event: str | None
+    id: str | None
+    retry: timedelta | None
+
+    def __init__(
+        self,
+        data: Any = msgspec.UNSET,
+        event: str | None = None,
+        id: str | None = None,
+        retry: int | timedelta | None = None,
+    ) -> None:
+        for field, value in (("event", event), ("id", id)):
             if value is not None and ("\n" in value or "\r" in value):
                 raise ValueError(f"SSE {field} must not contain a newline")
+        self.data = data
+        self.event = event
+        self.id = id
+        self.retry = (
+            None
+            if retry is None
+            else _integral_duration(retry, "retry", unit=_MILLISECOND, minimum=_ZERO)
+        )
 
     def encode(self) -> bytes:
         """The event's wire framing, ending in a blank line."""
         lines = [
             f"{field}: {value}"
-            for field in ("event", "id", "retry")
-            if (value := getattr(self, field)) is not None
+            for field, value in (("event", self.event), ("id", self.id))
+            if value is not None
         ]
+        if self.retry is not None:
+            retry_ms = _whole_units(self.retry, "retry", unit=_MILLISECOND)
+            lines.append(f"retry: {retry_ms}")
         if self.data is not msgspec.UNSET:
             data = self.data
             if not isinstance(data, str):
@@ -583,32 +620,30 @@ class SSEResponse(StreamingResponse):
     """Server-sent events from an async or sync iterable.
 
     Each event is a ``ServerSentEvent``, a ``str`` (the data) or any value
-    ``msgspec`` can JSON-encode. With ``ping``, a comment line is sent every
-    ``ping`` seconds to keep the connection alive.
+    ``msgspec`` can JSON-encode. Set ``ping`` to a positive interval in seconds
+    or a ``timedelta`` to send keepalive comments.
     """
 
     def __init__(
         self,
         events: AsyncIterable[Any] | Iterable[Any],
-        ping: float | None = None,
+        ping: float | timedelta | None = None,
         status_code: int = 200,
         headers: dict[str, str] | None = None,
     ) -> None:
-        if ping is not None and not (math.isfinite(ping) and ping > 0):
-            raise ValueError(
-                f"SSE ping must be a positive number of seconds, not {ping}"
-            )
+        interval = _positive_interval(ping, "ping") if ping is not None else None
         headers = {key.lower(): value for key, value in (headers or {}).items()}
         headers["content-type"] = "text/event-stream"
         headers["cache-control"] = "no-cache"
-        super().__init__(self._frames(events, ping), status_code, headers)
+        super().__init__(self._frames(events, interval), status_code, headers)
 
     @staticmethod
     async def _frames(
-        events: AsyncIterable[Any] | Iterable[Any], ping: float | None
+        events: AsyncIterable[Any] | Iterable[Any], interval: timedelta | None
     ) -> AsyncIterator[bytes]:
         iterator = _async_iterator(events)
         loop = asyncio.get_running_loop()
+        ping = interval.total_seconds() if interval is not None else None
         next_ping = None if ping is None else loop.time() + ping
         pending: asyncio.Future[Any] | None = None
         try:

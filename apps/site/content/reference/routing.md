@@ -59,16 +59,37 @@ GET  POST  PUT  PATCH  DELETE  OPTIONS  HEAD
 - If `GET` is defined without `HEAD`, `HEAD` requests run `GET` and suppress the response body.
 - Returning a `dict`, `list`, `msgspec.Struct`, or other JSON-serializable value produces a `200` `JSONResponse`. Returning a `Response` instance sends it directly.
 
-## Route-level module options
+## Module settings
 
-A `route.py` may define module-level variables to configure its deployed Vercel function:
+In `route.py`, export `route = RouteConfig(...)` only if the handlers need
+settings. A handler-only module uses the defaults. `RouteConfig`, `QueueConfig`,
+and `ScheduleConfig` are frozen, keyword-only records and share these optional fields:
 
-| Variable | Type | Default | Effect |
+| Field | Input | Default | Effect |
 | --- | --- | --- | --- |
-| `max_duration` | `int` | Platform default | Sets `maxDuration` (seconds) in `.vc-config.json` |
-| `memory` | `int` | Platform default | Sets `memory` (MB) in `.vc-config.json` |
-| `regions` | `list[str]` | Platform default | Sets `regions` in `.vc-config.json` |
-| `include` | `Sequence[str]` | `()` | Extra distribution names bundled into this function |
+| `max_duration` | `int` or `timedelta` | `None` | Positive whole seconds for `maxDuration` in `.vc-config.json` |
+| `memory` | `int` | `None` | Positive `memory` (MB) in `.vc-config.json` |
+| `regions` | sequence of region names | `None` | Nonempty `regions` in `.vc-config.json` |
+| `include` | sequence of distribution names | `()` | Extra distributions bundled into this function |
+
+A route can also set `isolate=True` (default `False`) to opt out of an ancestor
+bundle and `cache` (default `None`) to select one cache mode:
+
+```python
+from datetime import timedelta
+from chano import Revalidate, RouteConfig
+
+route = RouteConfig(cache=Revalidate(after=timedelta(minutes=1)))
+```
+
+Use `Prerender()` for a build-time snapshot of a static GET. `Revalidate(after=..., bypass_token=None)`
+keeps a dedicated ISR function. `after` is a positive finite number of seconds
+or a `timedelta`, including fractional seconds. Numeric intervals round to the
+nearest microsecond; an interval that rounds to zero is rejected.
+
+Function duration fields store `timedelta` values even when passed numbers.
+`Bundle` accepts the same `max_duration`, `memory`, and `regions` inputs. In a
+bundle those settings come from `Bundle`, not its routes; route includes are merged.
 
 ## OpenAPI operation metadata
 
@@ -151,27 +172,29 @@ Queue consumers (`queue.py`) and private schedules (`schedule.py`) live under `a
 
 ### `queue.py` (Vercel Queues)
 
+Export `queue = QueueConfig(topic=...)` and a sync or async `CONSUME` handler. The handler cannot be a generator; its parameters default to JSON body fields.
+
 Each `app/**/queue.py` compiles to `functions/_queues/<path>.func/` (`app/queue.py` -> `_queues/index`) with a `queue/v2beta` trigger in `.vc-config.json` and requires `vercel-queue` in the build dependency store.
 
-| Export | Type | Required / Default | Description |
+| Config field | Input | Required / Default | Description |
 | --- | --- | --- | --- |
-| `CONSUME` | sync or async callable | Required | Handler invoked per message (non-generator; parameters default to JSON body fields) |
 | `topic` | `str` | Required | Topic name (`[A-Za-z0-9_-]+`), wildcard prefix (`prefix*`), or `*` |
 | `consumer` | `str` | `"default"` | Consumer group name (reversibly sanitized to match `vercel.queue`) |
-| `retry_after` | `int` | `None` | Seconds before retry (`1`–`86400` -> `retryAfterSeconds`) |
-| `initial_delay` | `int` | `None` | Initial delivery delay in seconds (`0`–`86400` -> `initialDelaySeconds`) |
+| `retry_after` | `int` or `timedelta` | `None` | Whole seconds before retry (`1`–`86400` -> `retryAfterSeconds`) |
+| `initial_delay` | `int` or `timedelta` | `None` | Initial delivery delay in whole seconds (`0`–`86400` -> `initialDelaySeconds`) |
 | `max_concurrency` | `int` | `None` | Maximum concurrent deliveries (`>= 1` -> `maxConcurrency`) |
 
 Duplicate or overlapping wildcard topics within the same consumer group raise `ValueError`. Returning normally acknowledges the message; raising or returning a `>= 400` `Response` triggers retries.
 
 ### `schedule.py` (Vercel Schedules)
 
+Export `schedule = ScheduleConfig(cron=...)` and a sync or async `RUN` handler. The handler cannot be a generator; it supports `Depends()` and `after()`.
+
 Each `app/**/schedule.py` compiles to `functions/_schedules/<path>.func/` (`app/schedule.py` -> `_schedules/index`) with `experimentalTriggers: [{"type": "schedule/v1beta"}]` and a `config.json["schedules"][name]` entry.
 
-| Export | Type | Required / Default | Description |
+| Config field | Input | Required / Default | Description |
 | --- | --- | --- | --- |
-| `RUN` | sync or async callable | Required | Handler invoked on schedule (non-generator; supports `Depends()` and `after()`) |
-| `schedule` | `str` | Required | 5-field cron expression (cannot constrain both day-of-month and day-of-week) |
+| `cron` | `str` | Required | 5-field cron expression (cannot constrain both day-of-month and day-of-week) |
 | `timezone` | `str` | `None` | Optional IANA timezone name (for example `"UTC"` or `"America/New_York"`) |
 | `name` | `str` | Path with `/` -> `-` | Schedule key (`1`–`256` chars, alnum start, `[A-Za-z0-9._-]`) |
 

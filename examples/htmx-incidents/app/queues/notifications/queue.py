@@ -9,13 +9,18 @@ to Slack/PagerDuty/webhooks, and triggers on-demand ISR revalidation of
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 
 from models import NotificationJob
 
-topic = "incident-notifications"
-consumer = "webhooks"
-retry_after = 30
-max_concurrency = 10
+from chano import QueueConfig
+
+queue = QueueConfig(
+    topic="incident-notifications",
+    consumer="webhooks",
+    retry_after=timedelta(seconds=30),
+    max_concurrency=10,
+)
 
 log = logging.getLogger("pulse.queue.notifications")
 

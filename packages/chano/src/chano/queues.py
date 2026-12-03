@@ -1,16 +1,9 @@
 """Vercel Queues support: ``app/**/queue.py`` files become private consumers.
 
-Each ``queue.py`` module exports a ``CONSUME`` handler (sync or async) and
-module-level ``topic`` (required), plus optional queue tuning:
-
-- ``consumer`` (str, default ``"default"``)
-- ``retry_after`` (int in ``1..86400`` -> ``retryAfterSeconds``)
-- ``initial_delay`` (int in ``0..86400`` -> ``initialDelaySeconds``)
-- ``max_concurrency`` (int >= 1 -> ``maxConcurrency``)
-
-Plus the standard Vercel function options (``max_duration``, ``memory``,
-``regions``, ``include``). Queue consumers are never exposed as public HTTP
-routes or documented in OpenAPI.
+Each ``queue.py`` exports ``queue = QueueConfig(topic=...)`` beside a sync
+or async ``CONSUME`` handler. The declaration holds the consumer, retry and
+initial delivery delays (whole seconds or ``timedelta``), concurrency, and
+function settings. Queue consumers have no public route or OpenAPI operation.
 
 In deployed functions, ``create_queue_app`` registers the consumer with
 ``vercel.queue`` and serves push callbacks through
@@ -25,7 +18,6 @@ from __future__ import annotations
 import contextlib
 import importlib
 import logging
-import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +26,7 @@ from typing import Any, cast
 
 import msgspec
 
+from chano._durations import _whole_units
 from chano._primitives import (
     AppDiscoveryCache,
     discover_app_files,
@@ -53,6 +46,7 @@ from chano.app import (
     EndpointASGIApp,
     _after_scope,
 )
+from chano.module_config import QueueConfig
 from chano.params import Endpoint
 from chano.requests import Receive, Request, Scope, Send
 from chano.responses import Failure, PlainTextResponse, Response
@@ -60,10 +54,6 @@ from chano.responses import Failure, PlainTextResponse, Response
 QUEUE_FILE = "queue.py"
 QUEUE_FUNCTION_PREFIX = "_queues"
 QUEUE_TRIGGER_TYPE = "queue/v2beta"
-QUEUE_MAX_DURATION_SECONDS = 86_400
-
-VQS_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
-
 _queue_log = logging.getLogger("chano.queues")
 
 
@@ -85,38 +75,31 @@ class QueueConsumer:
 
 
 @dataclass(frozen=True)
-class QueueTrigger:
-    """Validated Vercel Queue trigger configuration from a ``queue.py`` module."""
+class LoadedQueue:
+    """A discovered consumer with its declaration, platform name and endpoint."""
 
-    topic: str
-    consumer: str = "default"
-    retry_after: int | None = None
-    initial_delay: int | None = None
-    max_concurrency: int | None = None
+    spec: QueueConsumer
+    config: QueueConfig
+    consumer: str
+    endpoint: Endpoint
 
     def to_vc_trigger(self) -> dict[str, object]:
         trigger: dict[str, object] = {
             "type": QUEUE_TRIGGER_TYPE,
-            "topic": self.topic,
+            "topic": self.config.topic,
             "consumer": self.consumer,
         }
-        if self.retry_after is not None:
-            trigger["retryAfterSeconds"] = self.retry_after
-        if self.initial_delay is not None:
-            trigger["initialDelaySeconds"] = self.initial_delay
-        if self.max_concurrency is not None:
-            trigger["maxConcurrency"] = self.max_concurrency
+        if self.config.retry_after is not None:
+            trigger["retryAfterSeconds"] = _whole_units(
+                self.config.retry_after, "retry_after"
+            )
+        if self.config.initial_delay is not None:
+            trigger["initialDelaySeconds"] = _whole_units(
+                self.config.initial_delay, "initial_delay"
+            )
+        if self.config.max_concurrency is not None:
+            trigger["maxConcurrency"] = self.config.max_concurrency
         return trigger
-
-
-@dataclass(frozen=True)
-class LoadedQueue:
-    """A discovered queue consumer with validated config and compiled ``Endpoint``."""
-
-    spec: QueueConsumer
-    trigger: QueueTrigger
-    endpoint: Endpoint
-    module: ModuleType
 
 
 def discover_queues(
@@ -156,77 +139,14 @@ def sanitize_queue_name(name: str) -> str:
     return "".join(result)
 
 
-def validate_queue_topic(topic: object, file: Path) -> str:
-    """Validate a Vercel Queues topic name or wildcard pattern."""
-    if not isinstance(topic, str) or not topic.strip():
-        raise ValueError(
-            f"invalid `topic` in {file}: expected a non-empty string, got {topic!r}"
+# @lat: [[platform#Queue delivery]]
+def _read_queue_config(module: ModuleType, file: Path) -> QueueConfig:
+    config = vars(module).get("queue")
+    if not isinstance(config, QueueConfig):
+        raise TypeError(
+            f"invalid `queue` in {file}: expected QueueConfig, got {config!r}"
         )
-    cleaned = topic.strip()
-    if cleaned != "*":
-        prefix = cleaned.removesuffix("*")
-        if not prefix or not VQS_NAME_PATTERN.fullmatch(prefix):
-            raise ValueError(
-                f"invalid `topic` in {file}: {cleaned!r} must contain only "
-                "ASCII letters, digits, '_' and '-' (optionally ending with '*')"
-            )
-    return cleaned
-
-
-def _read_optional_int(
-    module: ModuleType,
-    name: str,
-    file: Path,
-    *,
-    minimum: int,
-    maximum: int | None = None,
-) -> int | None:
-    if not hasattr(module, name):
-        return None
-    value = getattr(module, name)
-    if value is None:
-        return None
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int)
-        or value < minimum
-        or (maximum is not None and value > maximum)
-    ):
-        bound = (
-            f"between {minimum} and {maximum}"
-            if maximum is not None
-            else f">= {minimum}"
-        )
-        raise ValueError(
-            f"invalid `{name}` in {file}: expected an integer {bound}, got {value!r}"
-        )
-    return value
-
-
-def read_queue_trigger(module: ModuleType, file: Path) -> QueueTrigger:
-    """Validate and return the ``QueueTrigger`` declared by ``module``."""
-    topic = validate_queue_topic(getattr(module, "topic", None), file)
-    consumer = getattr(module, "consumer", "default")
-    if not isinstance(consumer, str) or not consumer.strip():
-        raise ValueError(
-            f"invalid `consumer` in {file}: expected a non-empty string, "
-            f"got {consumer!r}"
-        )
-    normalized_consumer = sanitize_queue_name(consumer.strip())
-    retry_after = _read_optional_int(
-        module, "retry_after", file, minimum=1, maximum=QUEUE_MAX_DURATION_SECONDS
-    )
-    initial_delay = _read_optional_int(
-        module, "initial_delay", file, minimum=0, maximum=QUEUE_MAX_DURATION_SECONDS
-    )
-    max_concurrency = _read_optional_int(module, "max_concurrency", file, minimum=1)
-    return QueueTrigger(
-        topic=topic,
-        consumer=normalized_consumer,
-        retry_after=retry_after,
-        initial_delay=initial_delay,
-        max_concurrency=max_concurrency,
-    )
+    return config
 
 
 def load_queue(queue: QueueConsumer) -> LoadedQueue:
@@ -235,13 +155,13 @@ def load_queue(queue: QueueConsumer) -> LoadedQueue:
     handler = validate_handler(
         module, "CONSUME", queue.file, kind_plural="queue consumers"
     )
-    trigger = read_queue_trigger(module, queue.file)
+    config = _read_queue_config(module, queue.file)
     endpoint = Endpoint(handler, set(), default_source="body")
     return LoadedQueue(
         spec=queue,
-        trigger=trigger,
+        config=config,
+        consumer=sanitize_queue_name(config.consumer),
         endpoint=endpoint,
-        module=module,
     )
 
 
@@ -277,17 +197,17 @@ def load_all_queues(
     by_consumer: dict[str, list[LoadedQueue]] = {}
     for queue in discover_queues(app_dir, _cache=_cache):
         item = load_queue(queue)
-        consumer = item.trigger.consumer
+        consumer = item.consumer
         for existing in by_consumer.get(consumer, ()):
-            if existing.trigger.topic == item.trigger.topic:
+            if existing.config.topic == item.config.topic:
                 raise ValueError(
-                    f"duplicate queue consumer for topic {item.trigger.topic!r} "
+                    f"duplicate queue consumer for topic {item.config.topic!r} "
                     f"and consumer {consumer!r}: {existing.spec.file} and {queue.file}"
                 )
-            if _topics_overlap(existing.trigger.topic, item.trigger.topic):
+            if _topics_overlap(existing.config.topic, item.config.topic):
                 raise ValueError(
-                    f"overlapping queue topics {existing.trigger.topic!r} and "
-                    f"{item.trigger.topic!r} for consumer {consumer!r}: "
+                    f"overlapping queue topics {existing.config.topic!r} and "
+                    f"{item.config.topic!r} for consumer {consumer!r}: "
                     f"{existing.spec.file} and {queue.file}"
                 )
         by_consumer.setdefault(consumer, []).append(item)
@@ -314,8 +234,8 @@ def resolve_queues(
     matches = [
         q
         for q in queues
-        if _topic_matches_pattern(q.trigger.topic, topic)
-        and (normalized_consumer is None or q.trigger.consumer == normalized_consumer)
+        if _topic_matches_pattern(q.config.topic, topic)
+        and (normalized_consumer is None or q.consumer == normalized_consumer)
     ]
     if not matches:
         detail = f"topic {topic!r}" + (
@@ -343,8 +263,8 @@ def _synthetic_queue_request(
     default_headers = {
         "content-type": "application/json",
         "ce-type": "com.vercel.queue.v2beta",
-        "ce-vqsqueuename": topic or loaded.trigger.topic,
-        "ce-vqsconsumergroup": loaded.trigger.consumer,
+        "ce-vqsqueuename": topic or loaded.config.topic,
+        "ce-vqsconsumergroup": loaded.consumer,
     }
     return synthetic_post_request(
         f"/{loaded.spec.function}",
@@ -382,7 +302,7 @@ async def invoke_resolved_queues(
         )
     results: dict[str, Any] = {}
     for item in matches:
-        results[item.trigger.consumer] = await invoke_loaded_queue(
+        results[item.consumer] = await invoke_loaded_queue(
             item, payload, topic=topic, headers=headers
         )
     return results
@@ -490,30 +410,30 @@ def _register_vercel_queue_subscriber(
     Returns the registered subscriber callable; callers must retain a strong
     reference because ``vercel.queue`` stores weak references in its registry.
     """
-    trigger = loaded.trigger
+    config = loaded.config
     byte_transport_cls = getattr(queue_module, "ByteBufferTransport", None)
-    is_pattern = trigger.topic.endswith("*")
+    is_pattern = config.topic.endswith("*")
     topic_cls = getattr(queue_module, "TopicPattern" if is_pattern else "Topic", None)
     if callable(topic_cls) and callable(byte_transport_cls):
-        topic_arg: Any = topic_cls(trigger.topic, transport=byte_transport_cls())
+        topic_arg: Any = topic_cls(config.topic, transport=byte_transport_cls())
     else:
-        topic_arg = trigger.topic
+        topic_arg = config.topic
 
     sanitized_cls = getattr(queue_module, "SanitizedName", None)
     consumer_arg: Any = (
-        sanitized_cls(trigger.consumer) if callable(sanitized_cls) else trigger.consumer
+        sanitized_cls(loaded.consumer) if callable(sanitized_cls) else loaded.consumer
     )
 
     kwargs: dict[str, Any] = {
         "topic": topic_arg,
         "consumer_group": consumer_arg,
     }
-    if trigger.retry_after is not None:
-        kwargs["retry_after"] = trigger.retry_after
-    if trigger.initial_delay is not None:
-        kwargs["initial_delay"] = trigger.initial_delay
-    if trigger.max_concurrency is not None:
-        kwargs["max_concurrency"] = trigger.max_concurrency
+    if config.retry_after is not None:
+        kwargs["retry_after"] = _whole_units(config.retry_after, "retry_after")
+    if config.initial_delay is not None:
+        kwargs["initial_delay"] = _whole_units(config.initial_delay, "initial_delay")
+    if config.max_concurrency is not None:
+        kwargs["max_concurrency"] = config.max_concurrency
 
     msg_cls = getattr(queue_module, "Message", None)
     message_annotation: Any = Any

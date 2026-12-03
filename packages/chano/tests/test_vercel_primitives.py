@@ -10,13 +10,14 @@ import shutil
 import subprocess
 import sys
 import types
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import httpx
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from chano import (
@@ -35,6 +36,7 @@ from chano.queues import QueueNotFoundError, discover_queues
 from chano.requests import Message
 from chano.schedules import ScheduleNotFoundError
 from chano.status import ServiceUnavailable
+from chano.workflows import workflow_flow_trigger, workflow_step_trigger
 from tests.helpers import make_client, make_dist, write_project
 
 
@@ -60,7 +62,9 @@ def test_deployed_queue_worker_retries_the_same_cloudevent(
             "app/orders/queue.py": """from chano import Request
 from chano.status import ServiceUnavailable
 
-topic = 'worker-orders'
+from chano import QueueConfig
+
+queue = QueueConfig(topic='worker-orders')
 seen = []
 
 def CONSUME(order: dict, request: Request):
@@ -142,8 +146,41 @@ def test_deployed_workflow_worker_answers_queue_probe(
     assert deliver({"queueName": topic}).status_code == 400
 
 
+@pytest.mark.parametrize(
+    ("topic", "retry_source", "delay_source", "retry_seconds", "delay_seconds"),
+    [
+        pytest.param("orders-numeric-zero", "20", "0", 20, 0, id="numeric-zero-delay"),
+        pytest.param(
+            "orders-timedelta-zero",
+            "timedelta(seconds=20)",
+            "timedelta(0)",
+            20,
+            0,
+            id="timedelta-zero-delay",
+        ),
+        pytest.param(
+            "orders-numeric-day", "86400", "86400", 86_400, 86_400, id="numeric-one-day"
+        ),
+        pytest.param(
+            "orders-timedelta-day",
+            "timedelta(days=1)",
+            "timedelta(days=1)",
+            86_400,
+            86_400,
+            id="timedelta-one-day",
+        ),
+    ],
+)
 def test_queue_real_sdk_registration_sanitization_and_delivery(
-    tmp_path: Path, isolated_project_imports: Any, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    isolated_project_imports: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    stub_build_install,
+    topic: str,
+    retry_source: str,
+    delay_source: str,
+    retry_seconds: int,
+    delay_seconds: int,
 ):
     """End-to-end test with the real vercel-queue SDK: Message[bytes] metadata,
     SanitizedName consumer normalization matching .vc-config.json, and real
@@ -156,14 +193,17 @@ def test_queue_real_sdk_registration_sanitization_and_delivery(
         {
             "pyproject.toml": '[project]\nname = "realq"\nversion = "0.1.0"\n',
             "app/orders/queue.py": (
+                "from datetime import timedelta\n"
                 "import msgspec\n"
-                "from chano import Request, Response\n"
+                "from chano import QueueConfig, Request, Response\n"
                 "from chano.status import ServiceUnavailable\n"
-                'topic = "real-sdk-orders"\n'
-                'consumer = "order_worker.v1"\n'
-                "retry_after = 20\n"
-                "initial_delay = 0\n"
-                "max_concurrency = 4\n"
+                "queue = QueueConfig(\n"
+                f"    topic={topic!r},\n"
+                '    consumer="order_worker.v1",\n'
+                f"    retry_after={retry_source},\n"
+                f"    initial_delay={delay_source},\n"
+                "    max_concurrency=4,\n"
+                ")\n"
                 "seen = []\n"
                 "class Order(msgspec.Struct):\n"
                 "    id: str\n"
@@ -183,27 +223,34 @@ def test_queue_real_sdk_registration_sanitization_and_delivery(
         },
     )
 
-    plan = plan_build(project, python="3.12", platform=None)
-    q_spec = next(f for f in plan.functions if f.name == "_queues/orders")
-    triggers = q_spec.vc_config["experimentalTriggers"]
-    assert isinstance(triggers, list)
-    emitted_trigger = triggers[0]
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("vercel-queue", "vercel/queue"),
+        }
+    )
+    out = build(project, platform=None)
+    config = json.loads(
+        (out / "functions/_queues/orders.func/.vc-config.json").read_text()
+    )
+    [emitted_trigger] = config["experimentalTriggers"]
     assert emitted_trigger == {
         "type": "queue/v2beta",
-        "topic": "real-sdk-orders",
+        "topic": topic,
         "consumer": "order__worker_Dv1",
-        "retryAfterSeconds": 20,
-        "initialDelaySeconds": 0,
+        "retryAfterSeconds": retry_seconds,
+        "initialDelaySeconds": delay_seconds,
         "maxConcurrency": 4,
     }
 
     monkeypatch.setitem(sys.modules, "vercel_runtime.workers", None)
     app = create_queue_app(project / "app", "_queues/orders")
-    subs = [s for s in vq.get_subscriptions() if s.topic == "real-sdk-orders"]
+    subs = [s for s in vq.get_subscriptions() if s.topic == topic]
     assert len(subs) == 1
     assert subs[0].consumer_group == emitted_trigger["consumer"]
-    assert subs[0].retry_after_seconds == 20
-    assert subs[0].initial_delay_seconds == 0
+    assert subs[0].retry_after_seconds == emitted_trigger["retryAfterSeconds"]
+    assert subs[0].initial_delay_seconds == emitted_trigger["initialDelaySeconds"]
     assert subs[0].max_concurrency == 4
 
     with pytest.raises(RequestValidationError):
@@ -220,9 +267,10 @@ def test_queue_real_sdk_registration_sanitization_and_delivery(
     assert client("GET", "/_queues/orders").status_code == 405
 
     async def deliver() -> tuple[str | None, list[Any]]:
-        async with embedded_queue_service() as svc:
+        async with embedded_queue_service(manual_clock=True) as svc:
+            svc.server.shift(delay_seconds)
             client = svc.get_async_client()
-            msg_id = await client.send("real-sdk-orders", {"id": "ord-99"})
+            msg_id = await client.send(topic, {"id": "ord-99"})
             mod = discover_queues(project / "app")[0].load()
             for _ in range(100):
                 if mod.seen:
@@ -314,8 +362,8 @@ def test_queue_cli_list_and_send(
             "pyproject.toml": '[project]\nname = "qcli"\nversion = "0.1.0"\n',
             "app/jobs/queue.py": (
                 "import msgspec\n"
-                'topic = "jobs"\n'
-                'consumer = "worker"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="jobs", consumer="worker")\n'
                 "class Job(msgspec.Struct):\n"
                 "    name: str\n"
                 "def CONSUME(job: Job):\n"
@@ -346,13 +394,14 @@ def test_schedule_dev_trigger_and_cli(
         {
             "pyproject.toml": '[project]\nname = "scli"\nversion = "0.1.0"\n',
             "app/cleanup/schedule.py": (
-                'schedule = "0 * * * *"\n'
-                'timezone = "UTC"\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *", timezone="UTC")\n'
                 "def RUN():\n"
                 '    return {"job": "cleanup"}\n'
             ),
             "app/reports/daily/schedule.py": (
-                'schedule = "0 8 * * *"\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 8 * * *")\n'
                 "def RUN():\n"
                 '    return {"job": "daily-report"}\n'
             ),
@@ -399,15 +448,18 @@ def test_queue_build_output_and_tree_shaking(
             "app/route.py": 'def GET():\n    return {"ok": True}\n',
             "app/orders/queue.py": (
                 "import queue_only_pkg\n"
-                'topic = "orders"\n'
-                'consumer = "fulfillment"\n'
-                "retry_after = 30\n"
-                "initial_delay = 5\n"
-                "max_concurrency = 4\n"
-                "max_duration = 120\n"
-                "memory = 1024\n"
-                'regions = ["iad1"]\n'
-                'include = ["extra-queue-pkg"]\n'
+                "from chano import QueueConfig\n"
+                "queue = QueueConfig(\n"
+                '    topic="orders",\n'
+                '    consumer="fulfillment",\n'
+                "    retry_after=30,\n"
+                "    initial_delay=5,\n"
+                "    max_concurrency=4,\n"
+                "    max_duration=120,\n"
+                "    memory=1024,\n"
+                '    regions=["iad1"],\n'
+                '    include=["extra-queue-pkg"],\n'
+                ")\n"
                 "def CONSUME(payload: dict):\n"
                 "    return queue_only_pkg.VALUE\n"
             ),
@@ -473,25 +525,33 @@ def test_schedule_build_output_and_tree_shaking(
                 "def deny(): return Response(status_code=403)\n"
                 "boundary = Boundary(guards=[deny])\n"
             ),
-            "app/job/queue.py": 'topic = "tasks"\ndef CONSUME(): return "received"\n',
+            "app/job/queue.py": (
+                'from chano import QueueConfig\nqueue = QueueConfig(topic="tasks")\n'
+                'def CONSUME(): return "received"\n'
+            ),
             "app/health/route.py": ('def GET():\n    return {"ok": True}\n'),
             "app/cleanup/schedule.py": (
                 "import sched_only_pkg\n"
-                'schedule = "*/30 * * * *"\n'
-                'timezone = "America/New_York"\n'
-                "max_duration = 60\n"
-                "memory = 512\n"
-                'regions = ["sfo1"]\n'
-                'include = ["extra-sched-pkg"]\n'
+                "from chano import ScheduleConfig\n"
+                "schedule = ScheduleConfig(\n"
+                '    cron="*/30 * * * *",\n'
+                '    timezone="America/New_York",\n'
+                "    max_duration=60,\n"
+                "    memory=512,\n"
+                '    regions=["sfo1"],\n'
+                '    include=["extra-sched-pkg"],\n'
+                ")\n"
                 "def RUN():\n"
                 "    return sched_only_pkg.OK\n"
             ),
             "app/reports/nightly/schedule.py": (
-                'schedule = "0 0 1,15 * *"\ndef RUN():\n    return None\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 0 1,15 * *")\ndef RUN():\n'
+                "    return None\n"
             ),
             "app/custom/schedule.py": (
-                'name = "custom.job_1"\n'
-                'schedule = "0 0 * * 0,7"\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(name="custom.job_1", cron="0 0 * * 0,7")\n'
                 "def RUN():\n"
                 "    return None\n"
             ),
@@ -636,12 +696,36 @@ def test_workflow_build_output_and_sequential_replays(
     assert spec.vc_config["experimentalTriggers"] == [{**trigger, "maxConcurrency": 1}]
 
 
+@pytest.mark.parametrize(
+    ("kind", "namespaces", "topics", "expected_values"),
+    [
+        pytest.param(
+            "flow",
+            (None, "billing"),
+            {"__wkf_workflow_*": "default", "__billing_wkf_workflow_*": "billing"},
+            (60, 5, 0),
+            id="flow",
+        ),
+        pytest.param(
+            "step",
+            ("stepother", "stepbilling"),
+            {"__stepbilling_wkf_step_*": "stepbilling"},
+            ("max", 13, 9),
+            id="step",
+        ),
+    ],
+)
 def test_emitted_workflows_route_flow_and_owned_step_by_namespace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     isolated_project_imports,
     stub_build_install,
+    kind: str,
+    namespaces: tuple[str | None, str],
+    topics: dict[str, str],
+    expected_values: tuple[int | str, int, int],
 ):
+    first_namespace, billing_namespace = namespaces
     monkeypatch.setenv("WORKFLOW_LOCAL_DATA_DIR", str(tmp_path / "workflow-data"))
     project = write_project(
         tmp_path / "project",
@@ -651,7 +735,10 @@ def test_emitted_workflows_route_flow_and_owned_step_by_namespace(
                 '[[tool.vercel.workflows]]\nentrypoint = "registries:default"\n'
                 '[[tool.vercel.workflows]]\nentrypoint = "registries:billing"\n'
             ),
-            "registries.py": """from vercel import workflow
+            "registries.py": (
+                f"first_namespace = {first_namespace!r}\n"
+                f"billing_namespace = {billing_namespace!r}\n"
+                """from vercel import workflow
 from vercel.queue import get_subscriptions, subscribe
 
 class Registry(workflow.Workflows):
@@ -660,11 +747,15 @@ class Registry(workflow.Workflows):
         headers = {'x-registry': self.namespace or 'default'}
         return workflow.HTTPResponse(202, body, headers)
 
-default = Registry()
-billing = Registry(namespace='billing')
-flow = next(s for s in get_subscriptions() if s.topic == '__billing_wkf_workflow_*')
-step = subscribe(topic='__billing_wkf_step_*')(flow.func)
-""",
+default = Registry(namespace=first_namespace)
+billing = Registry(namespace=billing_namespace)
+flow_topic = f'__{billing_namespace}_wkf_workflow_*'
+flow = next(s for s in get_subscriptions() if s.topic == flow_topic)
+step = subscribe(
+    topic=f'__{billing_namespace}_wkf_step_*', retry_after=13, initial_delay=9
+)(flow.func)
+"""
+            ),
         },
     )
     stub_build_install(
@@ -678,21 +769,20 @@ step = subscribe(topic='__billing_wkf_step_*')(flow.func)
     out = build(project, platform=None, output=tmp_path / "out")
     functions = out / "functions/.well-known/workflow/v1"
     shutil.rmtree(project)
-    for kind, topics in (
-        (
-            "flow",
-            {"__wkf_workflow_*": "default", "__billing_wkf_workflow_*": "billing"},
-        ),
-        ("step", {"__billing_wkf_step_*": "billing"}),
-    ):
-        function = functions / f"{kind}.func"
-        config = json.loads((function / ".vc-config.json").read_text())
-        assert {t["topic"] for t in config["experimentalTriggers"]} == set(topics)
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                """import asyncio, sys, httpx
+    function = functions / f"{kind}.func"
+    config = json.loads((function / ".vc-config.json").read_text())
+    assert {t["topic"] for t in config["experimentalTriggers"]} == set(topics)
+    for trigger in config["experimentalTriggers"]:
+        assert (
+            config["maxDuration"],
+            trigger["retryAfterSeconds"],
+            trigger["initialDelaySeconds"],
+        ) == expected_values
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import asyncio, sys, httpx
 sys.modules['vercel_runtime.workers'] = None
 from _chano_entrypoint import app
 async def deliver():
@@ -705,16 +795,16 @@ async def deliver():
             print(r.headers['x-registry'])
 asyncio.run(deliver())
 """,
-                f"/.well-known/workflow/v1/{kind}",
-                *topics,
-            ],
-            cwd=function,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert proc.returncode == 0, proc.stderr
-        assert proc.stdout.splitlines() == list(topics.values())
+            f"/.well-known/workflow/v1/{kind}",
+            *topics,
+        ],
+        cwd=function,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.splitlines() == list(topics.values())
 
 
 def test_queue_and_schedule_stay_separate_from_their_http_bundle(
@@ -744,11 +834,14 @@ def test_queue_and_schedule_stay_separate_from_their_http_bundle(
             ),
             "app/orders/route.py": 'def GET(): return {"kind": "http"}',
             "app/orders/queue.py": (
-                'topic = "orders"\n\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders")\n'
                 'def CONSUME(payload: dict):\n    return {"order": payload["id"]}\n'
             ),
             "app/cleanup/schedule.py": (
-                'schedule = "0 * * * *"\n\ndef RUN():\n    return {"cleaned": True}\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *")\n\ndef RUN():\n'
+                '    return {"cleaned": True}\n'
             ),
         },
     )
@@ -801,7 +894,8 @@ def test_dispatch_delivers_the_same_group_id_as_the_sdk(
                 Path(directory),
                 {
                     "app/jobs/queue.py": (
-                        f'topic = "jobs"\nconsumer = {group!r}\n'
+                        "from chano import QueueConfig\n"
+                        f'queue = QueueConfig(topic="jobs", consumer={group!r})\n'
                         "from chano import Request\n"
                         "def CONSUME(request: Request):\n"
                         '    return request.headers["ce-vqsconsumergroup"]\n'
@@ -827,7 +921,8 @@ def test_queue_consume_sync_async_validation_and_depends(
                 "import msgspec\n"
                 "from chano import Depends, Request, after\n"
                 "\n"
-                'topic = "orders"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders")\n'
                 "after_events = []\n"
                 "\n"
                 "class OrderEvent(msgspec.Struct):\n"
@@ -853,7 +948,8 @@ def test_queue_consume_sync_async_validation_and_depends(
                 "    }\n"
             ),
             "app/sync_job/queue.py": (
-                'topic = "sync-events"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="sync-events")\n'
                 "def CONSUME(item: dict[str, int]):\n"
                 '    return {"total": sum(item.values())}\n'
             ),
@@ -870,8 +966,7 @@ def test_queue_consume_sync_async_validation_and_depends(
         "topic_header": "orders",
         "consumer_header": "default",
     }
-    orders_queue = next(q for q in app.queues if q.trigger.topic == "orders")
-    assert orders_queue.module.after_events == ["123"]
+    assert importlib.import_module("app.orders.queue").after_events == ["123"]
 
     sync_result = asyncio.run(
         invoke_queue(project / "app", "sync-events", {"a": 2, "b": 3})
@@ -897,16 +992,16 @@ def test_queue_multi_consumer_dev_trigger_and_asgi_app(
                 "boundary = Boundary(recover=[handle_runtime])\n"
             ),
             "app/billing/queue.py": (
-                'topic = "orders"\n'
-                'consumer = "billing"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders", consumer="billing")\n'
                 "def CONSUME(payload: dict):\n"
                 '    if payload.get("boom"):\n'
                 '        raise RuntimeError("retry me")\n'
                 '    return {"billed": payload["id"]}\n'
             ),
             "app/analytics/queue.py": (
-                'topic = "orders"\n'
-                'consumer = "analytics"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders", consumer="analytics")\n'
                 "async def CONSUME(payload: dict):\n"
                 '    return {"tracked": payload["id"]}\n'
             ),
@@ -977,8 +1072,8 @@ def test_queue_wildcard_dispatch_and_deterministic_consumer_matching(
             "pyproject.toml": '[project]\nname = "qwild"\nversion = "0.1.0"\n',
             "app/wild/queue.py": (
                 "from chano import Request\n"
-                'topic = "orders-*"\n'
-                'consumer = "order.worker"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders-*", consumer="order.worker")\n'
                 "def CONSUME(payload: dict, request: Request):\n"
                 "    return {\n"
                 '        "which": "dot",\n'
@@ -988,8 +1083,8 @@ def test_queue_wildcard_dispatch_and_deterministic_consumer_matching(
             ),
             "app/escaped/queue.py": (
                 "from chano import Request\n"
-                'topic = "orders-*"\n'
-                'consumer = "order_Dworker"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders-*", consumer="order_Dworker")\n'
                 "def CONSUME(payload: dict, request: Request):\n"
                 "    return {\n"
                 '        "which": "literal_underscore_D",\n'
@@ -1039,8 +1134,8 @@ def test_queue_consumer_lookup_strips_whitespace(tmp_path: Path):
         tmp_path,
         {
             "app/orders/queue.py": (
-                'topic = "orders"\n'
-                'consumer = " default "\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders", consumer=" default ")\n'
                 'def CONSUME(item_id: int):\n    return {"item_id": item_id}\n'
             ),
         },
@@ -1061,8 +1156,14 @@ def test_queue_duplicate_topic_consumer_rejected(
         tmp_path,
         {
             "pyproject.toml": '[project]\nname = "qdup"\nversion = "0.1.0"\n',
-            "app/a/queue.py": 'topic = "orders"\ndef CONSUME():\n    return 1\n',
-            "app/b/queue.py": 'topic = "orders"\ndef CONSUME():\n    return 2\n',
+            "app/a/queue.py": (
+                'from chano import QueueConfig\nqueue = QueueConfig(topic="orders")\n'
+                "def CONSUME():\n    return 1\n"
+            ),
+            "app/b/queue.py": (
+                'from chano import QueueConfig\nqueue = QueueConfig(topic="orders")\n'
+                "def CONSUME():\n    return 2\n"
+            ),
         },
     )
     with pytest.raises(ValueError, match="duplicate queue consumer"):
@@ -1077,8 +1178,14 @@ def test_overlapping_topics_cannot_deliver_twice_to_one_group(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/wild/queue.py": 'topic = "orders-*"\ndef CONSUME(): pass\n',
-            "app/other/queue.py": f"topic = {other_topic!r}\ndef CONSUME(): pass\n",
+            "app/wild/queue.py": (
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders-*")\ndef CONSUME(): pass\n'
+            ),
+            "app/other/queue.py": (
+                "from chano import QueueConfig\n"
+                f"queue = QueueConfig(topic={other_topic!r})\ndef CONSUME(): pass\n"
+            ),
         },
     )
     with pytest.raises(ValueError, match="overlapping queue topics"):
@@ -1095,7 +1202,8 @@ def test_schedule_run_sync_async_depends_and_asgi(
             "app/cleanup/schedule.py": (
                 "from typing import Annotated\n"
                 "from chano import Depends, Request, after\n"
-                'schedule = "*/15 * * * *"\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="*/15 * * * *")\n'
                 "after_log = []\n"
                 "def get_limit() -> int:\n"
                 "    return 25\n"
@@ -1107,7 +1215,9 @@ def test_schedule_run_sync_async_depends_and_asgi(
                 '    return {"deleted": limit, "method": request.method}\n'
             ),
             "app/sync_job/schedule.py": (
-                'schedule = "0 0 * * *"\ndef RUN():\n    return {"sync": True}\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 0 * * *")\ndef RUN():\n'
+                '    return {"sync": True}\n'
             ),
         },
     )
@@ -1115,8 +1225,7 @@ def test_schedule_run_sync_async_depends_and_asgi(
     app = create_app(project / "app")
     res = asyncio.run(app.run_schedule("cleanup"))
     assert res == {"deleted": 25, "method": "POST"}
-    cleanup_job = next(s for s in app.schedules if s.spec.name == "cleanup")
-    assert cleanup_job.module.after_log == [25]
+    assert importlib.import_module("app.cleanup.schedule").after_log == [25]
 
     sync_res = asyncio.run(invoke_schedule(project / "app", "_schedules/sync_job"))
     assert sync_res == {"sync": True}
@@ -1143,7 +1252,8 @@ def test_schedule_handler_keyerror_returns_500_and_runs_once(
         {
             "pyproject.toml": '[project]\nname = "skeyerr"\nversion = "0.1.0"\n',
             "app/buggy/schedule.py": (
-                'schedule = "0 * * * *"\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *")\n'
                 "calls = 0\n"
                 "def RUN():\n"
                 "    global calls\n"
@@ -1154,7 +1264,7 @@ def test_schedule_handler_keyerror_returns_500_and_runs_once(
     )
 
     app = create_app(project / "app")
-    job = app.schedules[0]
+    job = importlib.import_module("app.buggy.schedule")
     client = make_client(app)
 
     assert client("POST", "/_chano/schedules/nope").status_code == 404
@@ -1163,11 +1273,11 @@ def test_schedule_handler_keyerror_returns_500_and_runs_once(
 
     resp = client("POST", "/_chano/schedules/buggy")
     assert resp.status_code == 500
-    assert job.module.calls == 1
+    assert job.calls == 1
 
     with pytest.raises(KeyError, match="'missing'"):
         asyncio.run(app.run_schedule("buggy"))
-    assert job.module.calls == 2
+    assert job.calls == 2
 
 
 def test_queue_build_fails_when_vercel_queue_missing_from_store(
@@ -1178,7 +1288,8 @@ def test_queue_build_fails_when_vercel_queue_missing_from_store(
         {
             "pyproject.toml": '[project]\nname = "qmissing"\nversion = "0.1.0"\n',
             "app/orders/queue.py": (
-                'topic = "orders"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="orders")\n'
                 'def CONSUME(payload: dict):\n    return {"ok": payload}\n'
             ),
         },
@@ -1199,15 +1310,18 @@ def test_queue_build_fails_when_vercel_queue_missing_from_store(
 @pytest.mark.parametrize(
     ("declaration", "field"),
     [
-        ("", "topic"),
-        ('topic = "bad topic!"', "topic"),
-        ('topic = "t"\nconsumer = ""', "consumer"),
-        ('topic = "t"\nretry_after = 0', "retry_after"),
-        ('topic = "t"\nretry_after = 86401', "retry_after"),
-        ('topic = "t"\nretry_after = True', "retry_after"),
-        ('topic = "t"\ninitial_delay = -1', "initial_delay"),
-        ('topic = "t"\ninitial_delay = 86401', "initial_delay"),
-        ('topic = "t"\nmax_concurrency = 0', "max_concurrency"),
+        ('topic="bad topic!"', "topic"),
+        ('topic="t", consumer=""', "consumer"),
+        ('topic="t", retry_after=0', "retry_after"),
+        ('topic="t", retry_after=86401', "retry_after"),
+        ('topic="t", retry_after=True', "retry_after"),
+        (
+            'topic="t", retry_after=timedelta(milliseconds=1500)',
+            "retry_after",
+        ),
+        ('topic="t", initial_delay=-1', "initial_delay"),
+        ('topic="t", initial_delay=86401', "initial_delay"),
+        ('topic="t", max_concurrency=0', "max_concurrency"),
     ],
 )
 def test_build_rejects_invalid_queue_trigger(
@@ -1217,7 +1331,10 @@ def test_build_rejects_invalid_queue_trigger(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/job/queue.py": declaration + "\ndef CONSUME(): pass\n",
+            "app/job/queue.py": (
+                "from datetime import timedelta\nfrom chano import QueueConfig\n"
+                f"queue = QueueConfig({declaration})\ndef CONSUME(): pass\n"
+            ),
         },
     )
     with pytest.raises(ValueError, match=f"invalid `{field}`"):
@@ -1227,16 +1344,15 @@ def test_build_rejects_invalid_queue_trigger(
 @pytest.mark.parametrize(
     ("declaration", "reason"),
     [
-        ("", "invalid `schedule`"),
-        ('schedule = "* * *"', "5-field cron"),
-        ('schedule = "60 0 * * *"', "out of bounds"),
-        ('schedule = "*/0 * * * *"', "step must be >= 1"),
-        ('schedule = "5-2 * * * *"', "out of bounds"),
-        ('schedule = "0 9 * * MON"', "invalid day-of-week field"),
-        ('schedule = "0 0 1 * 1"', "cannot constrain both day-of-month"),
-        ('schedule = "1,,2 * * * *"', "empty item"),
-        ('schedule = "0 * * * *"\ntimezone = "Mars/Olympus"', "unknown IANA timezone"),
-        ('schedule = "0 * * * *"\nname = "-bad"', "invalid schedule name"),
+        ('cron="* * *"', "5-field cron"),
+        ('cron="60 0 * * *"', "out of bounds"),
+        ('cron="*/0 * * * *"', "step must be >= 1"),
+        ('cron="5-2 * * * *"', "out of bounds"),
+        ('cron="0 9 * * MON"', "invalid day-of-week field"),
+        ('cron="0 0 1 * 1"', "cannot constrain both day-of-month"),
+        ('cron="1,,2 * * * *"', "empty item"),
+        ('cron="0 * * * *", timezone="Mars/Olympus"', "unknown IANA timezone"),
+        ('cron="0 * * * *", name="-bad"', "invalid schedule name"),
     ],
 )
 def test_build_rejects_invalid_schedule(
@@ -1246,7 +1362,10 @@ def test_build_rejects_invalid_schedule(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/job/schedule.py": declaration + "\ndef RUN(): pass\n",
+            "app/job/schedule.py": (
+                "from chano import ScheduleConfig\n"
+                f"schedule = ScheduleConfig({declaration})\ndef RUN(): pass\n"
+            ),
         },
     )
     with pytest.raises(ValueError, match=reason):
@@ -1256,12 +1375,33 @@ def test_build_rejects_invalid_schedule(
 @pytest.mark.parametrize(
     ("file", "source", "reason"),
     [
-        ("queue.py", 'topic = "jobs"', "invalid `CONSUME`"),
-        ("schedule.py", 'schedule = "0 * * * *"', "invalid `RUN`"),
-        ("queue.py", 'topic = "jobs"\ndef CONSUME(): yield 1', "generator functions"),
+        (
+            "queue.py",
+            'from chano import QueueConfig\nqueue = QueueConfig(topic="jobs")',
+            "invalid `CONSUME`",
+        ),
         (
             "schedule.py",
-            'schedule = "0 * * * *"\ndef RUN(): yield 1',
+            (
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *")'
+            ),
+            "invalid `RUN`",
+        ),
+        (
+            "queue.py",
+            (
+                'from chano import QueueConfig\nqueue = QueueConfig(topic="jobs")\n'
+                "def CONSUME(): yield 1"
+            ),
+            "generator functions",
+        ),
+        (
+            "schedule.py",
+            (
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *")\ndef RUN(): yield 1'
+            ),
             "generator functions",
         ),
     ],
@@ -1281,9 +1421,15 @@ def test_schedule_name_collision_rejected(
         tmp_path,
         {
             "pyproject.toml": '[project]\nname = "scollide"\nversion = "0.1.0"\n',
-            "app/a/b/schedule.py": 'schedule = "0 * * * *"\ndef RUN():\n    return 1\n',
+            "app/a/b/schedule.py": (
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *")\ndef RUN():\n'
+                "    return 1\n"
+            ),
             "app/other/schedule.py": (
-                'name = "a-b"\nschedule = "0 * * * *"\ndef RUN():\n    return 2\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *", name="a-b")\n'
+                "def RUN():\n    return 2\n"
             ),
         },
     )
@@ -1569,3 +1715,109 @@ def test_workflow_ignores_unrelated_queue_subscriber_on_step_topic(
         s.topic == "__review_wkf_step_*" and s.consumer_group == "unrelated"
         for s in vq.get_subscriptions()
     )
+
+
+@pytest.mark.parametrize(
+    ("filename", "handler", "config_name"),
+    [("queue", "CONSUME", "QueueConfig"), ("schedule", "RUN", "ScheduleConfig")],
+)
+@pytest.mark.parametrize(
+    "declaration", ["", "{export} = {{}}\n"], ids=["missing", "wrong-type"]
+)
+def test_dev_and_build_require_typed_job_exports(
+    tmp_path, isolated_project_imports, filename, handler, config_name, declaration
+):
+    source = f"def {handler}(): return 1\n{declaration.format(export=filename)}"
+    write_project(tmp_path, {"pyproject.toml": "", f"app/job/{filename}.py": source})
+    match = rf"{filename}.*{filename}\.py.*{config_name}"
+    with pytest.raises(TypeError, match=match):
+        create_app(tmp_path / "app")
+    with pytest.raises(TypeError, match=match):
+        plan_build(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "build_trigger",
+    [workflow_flow_trigger, workflow_step_trigger],
+    ids=["flow", "step"],
+)
+def test_workflow_trigger_distinguishes_omitted_and_zero_duration(build_trigger):
+    assert build_trigger(initial_delay=timedelta()) == build_trigger(initial_delay=0)
+    assert build_trigger(retry_after=timedelta(seconds=5)) == build_trigger()
+    assert build_trigger()["initialDelaySeconds"] == 0
+    assert "initialDelaySeconds" not in build_trigger(initial_delay=None)
+    assert "retryAfterSeconds" not in build_trigger(retry_after=None)
+
+
+def test_build_emits_equivalent_duration_forms(
+    tmp_path, isolated_project_imports, stub_build_install
+):
+    stub_build_install(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("vercel-queue", "vercel/queue"),
+        }
+    )
+
+    @settings(max_examples=15, deadline=None)
+    @given(
+        seconds=st.integers(1, 86_400),
+        delay=st.integers(0, 86_400),
+        half_seconds=st.integers(1, 172_800),
+    )
+    @example(seconds=86_400, delay=0, half_seconds=61)
+    @example(seconds=1, delay=86_400, half_seconds=1)
+    def check(seconds, delay, half_seconds):
+        expiration = half_seconds / 2
+        with TemporaryDirectory(dir=tmp_path) as directory:
+            files = {"pyproject.toml": ""}
+            for name, duration, initial, after in [
+                ("numeric", repr(seconds), repr(delay), repr(expiration)),
+                (
+                    "interval",
+                    f"timedelta(seconds={seconds})",
+                    f"timedelta(seconds={delay})",
+                    f"timedelta(seconds={expiration})",
+                ),
+            ]:
+                files[f"app/{name}/route.py"] = (
+                    "from datetime import timedelta\n"
+                    "from chano import RouteConfig, Revalidate\n"
+                    f"route = RouteConfig(max_duration={duration}, "
+                    f"cache=Revalidate(after={after}))\n"
+                    "def GET(): return 1\n"
+                )
+                files[f"app/{name}/queue.py"] = (
+                    "from datetime import timedelta\nfrom chano import QueueConfig\n"
+                    f"queue = QueueConfig(topic={name!r}, max_duration={duration}, "
+                    f"retry_after={duration}, initial_delay={initial})\n"
+                    "def CONSUME(): return 1\n"
+                )
+            out = (
+                build(write_project(Path(directory), files), platform=None)
+                / "functions"
+            )
+            for name in ("numeric", "interval"):
+                route_config = json.loads(
+                    (out / f"{name}.func/.vc-config.json").read_text()
+                )
+                assert route_config["maxDuration"] == seconds
+                assert json.loads(
+                    (out / f"{name}.prerender-config.json").read_text()
+                ) == {"expiration": expiration}
+                queue_config = json.loads(
+                    (out / f"_queues/{name}.func/.vc-config.json").read_text()
+                )
+                assert queue_config["maxDuration"] == seconds
+                assert queue_config["experimentalTriggers"] == [
+                    {
+                        "type": "queue/v2beta",
+                        "topic": name,
+                        "consumer": "default",
+                        "retryAfterSeconds": seconds,
+                        "initialDelaySeconds": delay,
+                    }
+                ]
+
+    check()

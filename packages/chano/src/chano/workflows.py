@@ -30,9 +30,11 @@ import os
 import re
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from chano._durations import _ZERO, _integral_duration, _whole_units
 from chano._primitives import (
     handle_noop_lifespan,
     headers_from_scope,
@@ -51,10 +53,10 @@ WORKFLOW_FLOW_PATH = f"/{WORKFLOW_FLOW_FUNCTION}"
 WORKFLOW_MANIFEST_PATH = "/.well-known/workflow/v1/manifest.json"
 
 WORKFLOW_CONSUMER = "default"
-WORKFLOW_FLOW_MAX_DURATION = 60
+WORKFLOW_FLOW_MAX_DURATION = timedelta(seconds=60)
 WORKFLOW_STEP_MAX_DURATION = "max"
-WORKFLOW_RETRY_AFTER_SECONDS = 5
-WORKFLOW_INITIAL_DELAY_SECONDS = 0
+WORKFLOW_RETRY_AFTER = timedelta(seconds=5)
+WORKFLOW_INITIAL_DELAY = timedelta()
 WORKFLOW_SEQUENTIAL_REPLAYS_ENV = "WORKFLOW_SEQUENTIAL_REPLAYS"
 
 _NAMESPACE_RE = re.compile(r"^[a-z][a-z0-9]*$")
@@ -104,8 +106,8 @@ def workflow_flow_trigger(
     namespace: str | None = None,
     topic: str | None = None,
     consumer: str = WORKFLOW_CONSUMER,
-    retry_after: int | None = WORKFLOW_RETRY_AFTER_SECONDS,
-    initial_delay: int | None = WORKFLOW_INITIAL_DELAY_SECONDS,
+    retry_after: int | timedelta | None = WORKFLOW_RETRY_AFTER,
+    initial_delay: int | timedelta | None = WORKFLOW_INITIAL_DELAY,
     max_concurrency: int | None = None,
     sequential_replays: bool | None = None,
 ) -> dict[str, object]:
@@ -122,9 +124,14 @@ def workflow_flow_trigger(
         "consumer": consumer,
     }
     if retry_after is not None:
-        trigger["retryAfterSeconds"] = retry_after
+        trigger["retryAfterSeconds"] = _whole_units(
+            _integral_duration(retry_after, "retry_after", minimum=_ZERO), "retry_after"
+        )
     if initial_delay is not None:
-        trigger["initialDelaySeconds"] = initial_delay
+        trigger["initialDelaySeconds"] = _whole_units(
+            _integral_duration(initial_delay, "initial_delay", minimum=_ZERO),
+            "initial_delay",
+        )
     if enabled:
         trigger["maxConcurrency"] = 1
     elif max_concurrency is not None:
@@ -137,8 +144,8 @@ def workflow_step_trigger(
     namespace: str | None = None,
     topic: str | None = None,
     consumer: str = WORKFLOW_CONSUMER,
-    retry_after: int | None = WORKFLOW_RETRY_AFTER_SECONDS,
-    initial_delay: int | None = WORKFLOW_INITIAL_DELAY_SECONDS,
+    retry_after: int | timedelta | None = WORKFLOW_RETRY_AFTER,
+    initial_delay: int | timedelta | None = WORKFLOW_INITIAL_DELAY,
 ) -> dict[str, object]:
     """Build a ``queue/v2beta`` trigger for ``.well-known/workflow/v1/step.func``."""
     resolved_topic = topic or f"{get_step_topic_prefix(namespace)}*"
@@ -148,9 +155,14 @@ def workflow_step_trigger(
         "consumer": consumer,
     }
     if retry_after is not None:
-        trigger["retryAfterSeconds"] = retry_after
+        trigger["retryAfterSeconds"] = _whole_units(
+            _integral_duration(retry_after, "retry_after", minimum=_ZERO), "retry_after"
+        )
     if initial_delay is not None:
-        trigger["initialDelaySeconds"] = initial_delay
+        trigger["initialDelaySeconds"] = _whole_units(
+            _integral_duration(initial_delay, "initial_delay", minimum=_ZERO),
+            "initial_delay",
+        )
     return trigger
 
 
@@ -222,15 +234,17 @@ def _trigger_from_subscription(sub: Any, *, kind: WorkflowKind) -> dict[str, obj
         if getattr(sub, "consumer_group", None)
         else WORKFLOW_CONSUMER
     )
+    sdk_retry = getattr(sub, "retry_after_seconds", None)
+    sdk_delay = getattr(sub, "initial_delay_seconds", None)
     retry_after = (
-        sub.retry_after_seconds
-        if getattr(sub, "retry_after_seconds", None) is not None
-        else WORKFLOW_RETRY_AFTER_SECONDS
+        WORKFLOW_RETRY_AFTER
+        if sdk_retry is None
+        else _integral_duration(sdk_retry, "retry_after_seconds", minimum=_ZERO)
     )
     initial_delay = (
-        sub.initial_delay_seconds
-        if getattr(sub, "initial_delay_seconds", None) is not None
-        else WORKFLOW_INITIAL_DELAY_SECONDS
+        WORKFLOW_INITIAL_DELAY
+        if sdk_delay is None
+        else _integral_duration(sdk_delay, "initial_delay_seconds", minimum=_ZERO)
     )
     if kind == "step":
         return workflow_step_trigger(

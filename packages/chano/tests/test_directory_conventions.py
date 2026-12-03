@@ -221,13 +221,15 @@ def test_queues_and_schedules_can_import_a_unicode_route(
             "app/\uff2b/route.py": ('def GET():\n    return {"from": "fullwidth"}\n'),
             "app/queue.py": (
                 "from app.\uff2b.route import GET\n\n"
-                'topic = "events"\n'
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="events")\n'
                 "def CONSUME(payload: dict):\n"
                 '    return {"route": GET(), "payload": payload}\n'
             ),
             "app/schedule.py": (
                 "from app.\uff2b.route import GET\n\n"
-                'schedule = "0 * * * *"\n'
+                "from chano import ScheduleConfig\n"
+                'schedule = ScheduleConfig(cron="0 * * * *")\n'
                 "def RUN():\n"
                 '    return {"route": GET()}\n'
             ),

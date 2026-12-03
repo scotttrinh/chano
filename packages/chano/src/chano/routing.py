@@ -58,6 +58,7 @@ from chano.config import (
     project_config,
 )
 from chano.layouts import check_boundary_error_views, check_route_layouts
+from chano.module_config import RouteConfig
 from chano.params import BodyDecoder
 from chano.queues import (
     LoadedQueue,
@@ -90,6 +91,7 @@ from chano.workflows import mount_workflows
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 ROUTE_FILE = "route.py"
 BOUNDARY_FILE = "boundary.py"
+_DEFAULT_ROUTE_CONFIG = RouteConfig()
 
 
 @dataclass(frozen=True)
@@ -415,11 +417,14 @@ def load_segment_boundaries(modules: Sequence[ModuleType]) -> tuple[Boundary, ..
     return tuple(boundaries)
 
 
-def _is_cached_module(module: ModuleType) -> bool:
-    """Return True when a route module configures static prerendering or ISR."""
-    return bool(getattr(module, "prerender", False)) or (
-        getattr(module, "revalidate", None) is not None
-    )
+# @lat: [[routing#From folder to URL]]
+def _read_route_config(module: ModuleType, file: Path) -> RouteConfig:
+    config = vars(module).get("route", _DEFAULT_ROUTE_CONFIG)
+    if not isinstance(config, RouteConfig):
+        raise TypeError(
+            f"invalid `route` in {file}: expected RouteConfig, got {config!r}"
+        )
+    return config
 
 
 def _add_route(
@@ -439,7 +444,7 @@ def _add_route(
         route_file=file,
     )
     module = load_module(file, app_dir=app_dir)
-    cached_route = _is_cached_module(module)
+    cached_route = _read_route_config(module, file).cache is not None
     for method in HTTP_METHODS:
         handler = getattr(module, method, None)
         if callable(handler):
