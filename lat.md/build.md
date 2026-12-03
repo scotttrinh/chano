@@ -12,6 +12,16 @@ By default each HTTP route has its own function. [[packages/chano/src/chano/buil
 
 [[packages/chano/src/chano/build.py#_prerender_route|Prerendering]] runs a static-path GET through the app and writes its 200 response as a file. GET and HEAD reuse those bytes. Negotiated pages share a [[packages/chano/src/chano/_prerender.py#snapshot_app|snapshot function]] that enforces `Accept` without running the application handler again; other methods on the same URL retain their application function. In contrast, [[packages/chano/src/chano/module_config.py#Revalidate|revalidation]] keeps a dedicated function with an expiration for Vercel’s cache. The modes are mutually exclusive and follow the [[representations#One cached URL, one representation|same representation constraint]].
 
+## The documentation site
+
+The [[apps/site/README.md|documentation app]] uses one prerendered HTML route per public page, such as the [[apps/site/app/guides/getting_started/route.py#GET|getting-started guide]]. Markdown articles and the landing page use the same document layout; navigation and article text are available without a client-side render.
+
+The [[vercel.toml|repository build command]] runs in `apps/site` and emits to the root `.vercel/output`. A browser with a compatible, comma-separated `Accept` header receives the same complete HTML through the shared snapshot function as a client on the static-file path. Neither path renders Markdown at request time. Framework-generated `/docs` and `/openapi.json` are separate from the site's 13 documents.
+
+Chano matches the literal index paths `/guides` and `/reference`. In production, [[vercel.toml|Vercel’s trailing-slash policy]] redirects the legacy `/guides/` and `/reference/` URLs. For local development, the [[apps/site/site_dev.py#create_app|site factory]] registers just those two aliases as Chano routes; their [[apps/site/site_dev.py#_canonical_index|308 redirect]] preserves the query string. Stock `chano dev` serves the canonical paths without the aliases.
+
+The [[apps/site/tests/inventory.json|reader-facing inventory]] defines the documents and navigation checked by the [[apps/site/tests/test_site.py|site contract]]. The pre-merge preview also checks the actual Vercel routes, including the trailing-slash section links, against the final commit.
+
 ## Emit and route the artifacts
 
 [[packages/chano/src/chano/build.py#emit_build|Emission]] stages project code and dependencies once, then links them into each function. Build and import checks run against the staged tree; `.vercel/output` is replaced only after that tree is complete.

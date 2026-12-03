@@ -1,0 +1,444 @@
+{
+  "sidebar": {
+    "Guides": {
+      "/guides/": "Overview",
+      "/guides/getting-started": "Getting started",
+      "/guides/vercel-functions": "Vercel Functions model",
+      "/guides/application-structure": "Application structure",
+      "/guides/outcomes": "Outcomes",
+      "/guides/representations-and-layouts": "Representations and layouts",
+      "/guides/deploying-to-vercel": "Deploying to Vercel"
+    },
+    "Reference": {
+      "/reference/": "Overview",
+      "/reference/routing": "Routing and special files",
+      "/reference/parameters-and-validation": "Parameters and validation",
+      "/reference/requests-and-responses": "Requests and responses",
+      "/reference/configuration-and-cli": "Configuration and CLI"
+    }
+  },
+  "pages": {
+    "/": {
+      "title": "Chano",
+      "description": "Python web framework for Vercel Functions with familiar typed handlers, msgspec validation, and per-route or bundled functions.",
+      "h1": "Python at Vercel scale",
+      "headings": [],
+      "links": [
+        [
+          "Get started",
+          "/guides/getting-started"
+        ],
+        [
+          "API reference",
+          "/reference/routing"
+        ],
+        [
+          "install from a checkout",
+          "/guides/getting-started#configure-pyproject-toml"
+        ],
+        [
+          "Explore application structure",
+          "/guides/application-structure"
+        ],
+        [
+          "serve HTML and JSON from one route",
+          "/guides/representations-and-layouts"
+        ],
+        [
+          "See ASGI hosting.",
+          "/guides/deploying-to-vercel#running-on-other-platforms-asgi"
+        ],
+        [
+          "Guides Walk through project setup, the Vercel Functions model, folder conventions, and deployment.",
+          "/guides/getting-started"
+        ],
+        [
+          "Reference Look up exact routing rules, parameter markers, response classes, pyproject.toml keys, and CLI flags.",
+          "/reference/routing"
+        ]
+      ],
+      "prose_sha256": "45c0c3df9d99c59c4facfe929f81b82278a74e3c387eaa8169cb480e35001686",
+      "code_sha256": [
+        "de57098609aa64c666c7e9928d6577d71906e3028849aa37e6867f8e1e6b2b8a",
+        "93aa21b585747df8812f9a228154a34bb324357753956f571ec7b7556f4a0734",
+        "a779a7e60ba7c3c15b2568a39c86af235e635c9c0505ce3a315d20744bd65ada",
+        "6bca8b8bce929fcf7b78fe48dad14faf2d47e4e4cd32b2511c743f441817d696"
+      ]
+    },
+    "/guides/": {
+      "title": "Guides | Chano",
+      "description": "Practical walkthroughs for building and deploying Python APIs with Chano on Vercel.",
+      "h1": "Guides",
+      "headings": [
+        "h2#recommended-reading-order"
+      ],
+      "links": [
+        [
+          "Getting started",
+          "/guides/getting-started"
+        ],
+        [
+          "Vercel Functions model",
+          "/guides/vercel-functions"
+        ],
+        [
+          "Application structure",
+          "/guides/application-structure"
+        ],
+        [
+          "Outcomes and typed errors",
+          "/guides/outcomes"
+        ],
+        [
+          "Representations and layouts",
+          "/guides/representations-and-layouts"
+        ],
+        [
+          "Deploying to Vercel",
+          "/guides/deploying-to-vercel"
+        ],
+        [
+          "Reference",
+          "/reference/"
+        ]
+      ],
+      "prose_sha256": "69da3466ac5a680b19381880531d063410c219f07d332e698b1fdcd12abdbfb9",
+      "code_sha256": []
+    },
+    "/guides/getting-started": {
+      "title": "Getting started | Chano",
+      "description": "Create a Chano project with uv, define your first route, and run the local development server.",
+      "h1": "Getting started",
+      "headings": [
+        "h2#prerequisites",
+        "h2#project-layout",
+        "h2#configure-pyproject-toml",
+        "h2#write-your-first-routes",
+        "h2#run-locally",
+        "h2#next-steps"
+      ],
+      "links": [
+        [
+          "uv",
+          "https://docs.astral.sh/uv/"
+        ],
+        [
+          "Vercel Functions model",
+          "/guides/vercel-functions"
+        ],
+        [
+          "Application structure",
+          "/guides/application-structure"
+        ]
+      ],
+      "prose_sha256": "42bb29d7dd7fe155761dc57d458418acd6907ea341b48cb4e4ffa8bbe0b0f35c",
+      "code_sha256": [
+        "09aab2230c0e9dcd98cf3e0304b21d879e8d7c0d61924fac2c6c014251728667",
+        "b34e38830447579c26966c7dcceea4a5280901fc6353ba50c009450f96b43865",
+        "68119a64277139b59d7fecb31570bd1b12440485f25762fe4b6699f9572ee66b",
+        "16aa054ee18210cf5f058102be9f1977a22bdd8362e94d01c9a3bd15fa35f0a4",
+        "1f367246748b69d4ca90bd94b8a7d5fd0f429d4de03be001e96d1b8eba07e6eb",
+        "67e2c92c6483d2b585d4fc680350653da68d508f2961d1477a460e8140262114",
+        "5d65f487ccc639536caabcd612cad3cd2804b5b4f32d2b8d1feabf8d2b15def5",
+        "211ecd43ced78f33d3330da876704dc5cdd9668bf4743b5a3a2f74560db2de96",
+        "33988ee65642a8fea609f1d04a112bb7028903840ae725d9ed3331fd1f159c9f"
+      ]
+    },
+    "/guides/vercel-functions": {
+      "title": "Vercel Functions model | Chano",
+      "description": "Understand Chano's default one-function-per-route architecture for Vercel Build Output API v3, and how to run the whole app as ASGI elsewhere.",
+      "h1": "Vercel Functions model",
+      "headings": [
+        "h2#from-a-long-lived-server-to-vercel-functions",
+        "h3#five-concepts-that-shape-your-code",
+        "h2#how-chano-maps-familiar-patterns-to-vercel",
+        "h2#why-msgspec-and-a-minimal-asgi-core",
+        "h2#running-as-a-single-asgi-app"
+      ],
+      "links": [
+        [
+          "msgspec",
+          "https://jcristharif.com/msgspec/"
+        ],
+        [
+          "Running on other platforms (ASGI)",
+          "/guides/deploying-to-vercel#running-on-other-platforms-asgi"
+        ]
+      ],
+      "prose_sha256": "766231d0a0989f4404a83257e7c061230221f916b466076b3dd36c8cc5465463",
+      "code_sha256": []
+    },
+    "/guides/application-structure": {
+      "title": "Application structure | Chano",
+      "description": "Structure shared authentication, middleware, error boundaries, lazy singletons, and background work in Chano.",
+      "h1": "Application structure",
+      "headings": [
+        "h2#dependencies-and-authentication",
+        "h2#folder-scoped-boundary-py",
+        "h2#lazy-instead-of-startup-hooks",
+        "h2#background-work-with-after",
+        "h2#streaming-and-server-sent-events",
+        "h2#queues-schedules-and-workflows",
+        "h3#queue-consumers-queue-py",
+        "h3#scheduled-jobs-schedule-py",
+        "h3#durable-workflows-tool-vercel-workflows"
+      ],
+      "links": [
+        [
+          "Configuration and CLI",
+          "/reference/configuration-and-cli"
+        ]
+      ],
+      "prose_sha256": "97304bdfbe9eff786fab939bba58850c9e374755bfd99e9606984e31b039fa03",
+      "code_sha256": [
+        "97e21ea8b3e5f63d1d9bd958316dde0c9c7e2b51a56711ae508766ab728f2f05",
+        "c778831e57127153c7d1f70e971c109e90a54576ad8d64890c947cda2195e9b7",
+        "c64105ff429bcf75c4ab9056226d2affae800b136ab0b87c7fbd694457ae5688",
+        "184770e565c179afffc73f2747b736c962f6ecb45aba9005a761b65ae749dfd6",
+        "1d1f794845d129e2b6952d1a98922fb3bd0a766be8cb5640eb3315b62178737c",
+        "61f501f3c50b4e852e8c0e716fb8ab20499b7c06c2ae1ad2c30493d4405a5829",
+        "00c3b4ac01cb492ad7e41d7881b82b8e189350cf4c9310400a75850a12df80f7",
+        "6f9456085daa9bf6c470db82eb22b0505b0ab8019a77d87931b897a8e46ce3a5",
+        "2d845749f96c3485124891c4920c30b1239790fc1f0ff6e1edb61ea78516bd7f",
+        "ed63f0552094e307c08511eaeefc27d4a71c13b4a4722fbad4c4f8d770b0fcee",
+        "0fb769ce49a1f0dd635fc86a07ac58c67032a9f4e8fc165e4c11e486dba6c370"
+      ]
+    },
+    "/guides/outcomes": {
+      "title": "Outcomes and typed errors | Chano",
+      "description": "Declare HTTP statuses, structured error payloads, envelopes, and checked dependencies directly in Python return annotations.",
+      "h1": "Outcomes and typed errors",
+      "headings": [
+        "h2#why-outcomes",
+        "h2#named-statuses-in-chano-status",
+        "h2#envelopes-and-custom-error-formats",
+        "h2#checked-depends-and-short-circuiting"
+      ],
+      "links": [],
+      "prose_sha256": "9533c3a4ddfdecf606bce188b498b1dde4e47c7710f64b2e9b470ac46de89cfc",
+      "code_sha256": [
+        "29186ef44acd57c54a2c6483a4f9cee586c7685b242efd2d97c7737f12c8fb8d",
+        "fec240560b63289abeea242b8cf67bf13f3a1f14617a74013d7e2f0ad9030ab7",
+        "1e95a1960efa24531fa7e58282b96b3ce935dbc917aa8c368f67381b5d7a0caa",
+        "5883c1a92c6ddf7b430b61411c26431d0c68f1786922c3ad2bfdf2a1c09b47ee"
+      ]
+    },
+    "/guides/representations-and-layouts": {
+      "title": "Representations and layouts | Chano",
+      "description": "Serve HTML and JSON from one handler, wrap full pages or HTMX fragments, and choose how to cache a public page.",
+      "h1": "Representations and layouts",
+      "headings": [
+        "h2#serve-html-and-json-at-the-same-url",
+        "h2#wrap-a-full-page-omit-the-shell-for-a-partial-request",
+        "h2#build-and-link-static-assets",
+        "h2#cache-a-single-public-representation"
+      ],
+      "links": [
+        [
+          "Chano project",
+          "/guides/getting-started"
+        ],
+        [
+          "Pulse\u2019s HTMX example",
+          "https://github.com/scotttrinh/chano/tree/main/examples/htmx-incidents"
+        ],
+        [
+          "Deploying to Vercel",
+          "/guides/deploying-to-vercel"
+        ]
+      ],
+      "prose_sha256": "917d57182a1a4b2ad7b9b261021a983381ed1206f54b83cde40da36291d34b32",
+      "code_sha256": [
+        "00f096f1aef9858a9ff8995caf43ef53fd8ee1faa9957c8eefb70b45301109a9",
+        "2c0c5fdb5408534097669d0c1d6aed547da111e27fb670089af78a48700a5dff",
+        "fe6aa7fa8c2dc556659dea514e3690f8c98d7d658f85be72ac3057acfa3021a9",
+        "e66f7cafaf7f92de405d0c20ab12da59d9507ae088d99ae4478c994cd99f9813",
+        "3fc2d0057996b99eab0940d71b3ebbce07a33a31b59f8bbae12c346b5cf6a84e"
+      ]
+    },
+    "/guides/deploying-to-vercel": {
+      "title": "Deploying to Vercel | Chano",
+      "description": "Build Vercel Build Output API v3 artifacts, tune per-route function settings, inspect tree-shaking, and deploy to production.",
+      "h1": "Deploying to Vercel",
+      "headings": [
+        "h2#build-for-production",
+        "h2#tune-per-route-function-settings",
+        "h2#dependency-tree-shaking-and-explain",
+        "h2#pairing-with-a-frontend-using-base-path",
+        "h2#running-on-other-platforms-asgi"
+      ],
+      "links": [
+        [
+          "registered workflow triggers",
+          "/guides/application-structure"
+        ],
+        [
+          "Representations and layouts",
+          "/guides/representations-and-layouts"
+        ],
+        [
+          "Vercel CLI",
+          "https://vercel.com/docs/cli"
+        ]
+      ],
+      "prose_sha256": "7055a590f3eac95a57c6ce0b1c5fdb7fab8bd01acf5452fbcc9b3b7004f78f8f",
+      "code_sha256": [
+        "69d1f89cdda433d8a90a2124f4d554f767de843176c3a56ebb1849845ac3614f",
+        "57c50e4376b3a894eeeaeca4bc6635f5c40ca37ba8f1800f3ff0f54d63763632",
+        "3dd282df96ce152777a872f08d17999fbe22d0777b2538b267ea7c9f8652bcdf",
+        "c953372c2504f5389e6f3468d398324a533f776e5c5437bb2a26bc3022972afc",
+        "a9e84ad2b5f955723a1d9a65f599dfc5a2c7e4cf75e5275788cb6dc3a50e5abb",
+        "4a6df0d86329f6355ccc4b7358087f8fdc4d907ca22a5b1a25b7224c4dfdf7b5",
+        "832e9b49fc756765f8567f8dc76423283abc0d059f3a7d5a6b246db7e22284d1"
+      ]
+    },
+    "/reference/": {
+      "title": "Reference | Chano",
+      "description": "Complete technical reference for Chano routing, parameters, responses, configuration, and CLI commands.",
+      "h1": "Reference",
+      "headings": [
+        "h2#reference-sections"
+      ],
+      "links": [
+        [
+          "Routing and special files",
+          "/reference/routing"
+        ],
+        [
+          "Parameters and validation",
+          "/reference/parameters-and-validation"
+        ],
+        [
+          "Requests, responses, and background work",
+          "/reference/requests-and-responses"
+        ],
+        [
+          "Configuration and CLI",
+          "/reference/configuration-and-cli"
+        ],
+        [
+          "Getting started guide",
+          "/guides/getting-started"
+        ]
+      ],
+      "prose_sha256": "dc4a623bb3a8d58b1b9d43b0607233eec2ad1fddffd311a7b86a50e9aaffd48c",
+      "code_sha256": []
+    },
+    "/reference/routing": {
+      "title": "Routing and special files | Chano",
+      "description": "File-system routing conventions, HTTP method exports, match precedence, folder-scoped hooks, and route-level options.",
+      "h1": "Routing and special files",
+      "headings": [
+        "h2#file-system-routing",
+        "h2#match-precedence",
+        "h2#http-method-handlers",
+        "h2#module-settings",
+        "h2#openapi-operation-metadata",
+        "h2#folder-scoped-boundary-py",
+        "h3#cross-origin-protection",
+        "h3#guards",
+        "h3#recover",
+        "h3#wrap",
+        "h2#private-vercel-primitive-files",
+        "h3#queue-py-vercel-queues",
+        "h3#schedule-py-vercel-schedules"
+      ],
+      "links": [],
+      "prose_sha256": "292df15d867bfe529552d953d782bffab08d68bc51d447e8ecf83fc9dc022204",
+      "code_sha256": [
+        "e8a8a9210f12019212e48c67435a94fc3d66584fe9c15fd3a0ce16f12e4954ef",
+        "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",
+        "6fcf18d3e4f4209031f61317359e7d08050c0e1f470a2b49f061bae78e9eb760",
+        "41863d6d3040c0c222c0609e06ed269237d32947007fed995c3ab19cd358567b",
+        "93988449b5e22d955f2ab67e7081ad74dbe8e203385c19bf452b05e2772b6683",
+        "92824231df312d330fa64a8cc97b22b55ede8e74772329823278ab37d64c542b"
+      ]
+    },
+    "/reference/parameters-and-validation": {
+      "title": "Parameters and validation | Chano",
+      "description": "Parameter source inference, Annotated markers, msgspec and Pydantic validation, dependency injection, lazy singletons, security schemes, and validation errors.",
+      "h1": "Parameters and validation",
+      "headings": [
+        "h2#source-inference-order",
+        "h2#parameter-markers",
+        "h2#validation-with-msgspec-meta-and-models",
+        "h2#body-decoding-and-coercion",
+        "h3#custom-body-decoders",
+        "h3#other-input-sources",
+        "h2#depends-fn",
+        "h2#lazy-factory",
+        "h2#httpbearer",
+        "h3#httpbearer-name-httpbearer",
+        "h2#validation-errors",
+        "h3#requestvalidationerror-errors"
+      ],
+      "links": [],
+      "prose_sha256": "e92497fd1a3bdde7e6d554aebda5211dc6fff3074924bde1d32f3288652a9611",
+      "code_sha256": [
+        "53f2c7a67608febbd0f48ce807279072b5537f2ac4ab5d23816189e27ad6e725",
+        "7e9c388a2784d260d90bb477f895929e01344855efc481ee7fcbde04892ebcd2",
+        "df0740427793cca24c19aff1055f6ba3d1a4c970f403d51cdaeea5b705330db6",
+        "8cc64fe2f52e77288383137c92e2e93ba7192542be038553dc61d5570de33854",
+        "5ddad3080c72e87b507caa3e4eb99ffdc960b12296396ed4d61d953aab73a4b5",
+        "9e55fe8a072beb02aadbc1e02cf483718fa2de32ab1d05f79a0f84252634523e",
+        "e62a25dc43c029d25fc4b363487ea0c170e2636931292312400a2c28973bfee6",
+        "bd210c0b7a85448711dc5fa0f862f7766a4ecf688e54587b24830d24373afa45",
+        "45caa878e0ad4fdb83cafdfbcd04fc197f4398990066bb6bbdcc1e833c40d931",
+        "3f86cad3c98d82f7bd472027c22fbfa880388e060d5bc8853155b210fe7d1af0"
+      ]
+    },
+    "/reference/requests-and-responses": {
+      "title": "Requests, responses, and background work | Chano",
+      "description": "Reference for Request, Geo, Response classes, cookies, StreamingResponse, SSEResponse, and after().",
+      "h1": "Requests, responses, and background work",
+      "headings": [
+        "h2#request",
+        "h3#streaming-request-bodies",
+        "h3#geo-fields",
+        "h2#outcomes-and-chano-status",
+        "h2#buffered-responses",
+        "h2#cookies",
+        "h2#streamingresponse",
+        "h2#sseresponse-and-serversentevent",
+        "h2#after-fn-args-kwargs"
+      ],
+      "links": [],
+      "prose_sha256": "55a64deb982db33992641d2d3eafdfa5a220cee4b8f9d7bb6640f2110fc595dd",
+      "code_sha256": [
+        "233036e2be98d7c5606a28703cc9b604306e757cc8517da2c2d4c20e8c64bd53",
+        "1eb94d237b9b40d34a131cc53d0ba39f5e6ee11e0398d2eb5a5a1cbb12587fe2",
+        "f0a3e1ecd851e33ab0d764b66ed78f27bcfc58b874a4c3825883e0c33539f6c8",
+        "d5bff22764d1af75674e6cf5722189535bad5bcb2565fc0bca6515ca3d61491c",
+        "2e0656b48d3a7d18257249f71216b8c6a06d565bb64f314e48814e2fcbee9c4b"
+      ]
+    },
+    "/reference/configuration-and-cli": {
+      "title": "Configuration and CLI | Chano",
+      "description": "Reference for [tool.chano] configuration in pyproject.toml, CLI commands, and programmatic ASGI factories.",
+      "h1": "Configuration and CLI",
+      "headings": [
+        "h2#tool-chano-in-pyproject-toml",
+        "h3#base-path-rules",
+        "h2#tool-vercel-workflows-in-pyproject-toml",
+        "h2#cli-commands",
+        "h3#chano-dev",
+        "h3#chano-build",
+        "h3#chano-routes",
+        "h3#chano-queue",
+        "h3#chano-schedule",
+        "h2#programmatic-factories"
+      ],
+      "links": [],
+      "prose_sha256": "7ab82719d59b81fdc88029dee25058bf6adc595046c9d689a0901e14cb427dd4",
+      "code_sha256": [
+        "2c73feee671c7c01c2f92c4243d62ebdafa6d0042c5b3a0e8c6db1b1b43ade6b",
+        "e4d836aee3c6d888df0e71a07fb9068455cc7092f451fae2506c195ef15c218c",
+        "1cf5351ddd8acc2e00c0fce74b8314d189a10c9e20c6ba7b8e10a21754df5bd3",
+        "567ce0123197e15f2ac148aa32699b2a8312c03ddd0b77e70e4d010921555d09",
+        "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",
+        "67b5e91d0d047e1c2a39fe269208a03dc5e9db3df60b8c7f1edbf9b05f756458",
+        "704ad09d96604266d1c2444d1c3e7450de5ca19a965646752906fa85feaa98b0"
+      ]
+    }
+  }
+}

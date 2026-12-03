@@ -17,7 +17,7 @@ Start with what an app author or client can observe: send a request, run `chano`
 - uv run pytest -m "not slow"
 - uv run ty check
 - uv run ruff check .
-- uv run ruff format --check packages examples apps/site/build.py
+- uv run ruff format --check packages examples apps/site
 - lat check
 - gh actions-lock (updates `.github/workflows/actions.lock` after editing GitHub Actions pins)
 - uvx zizmor . (audits `.github/workflows/` and the lockfile)

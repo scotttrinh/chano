@@ -29,7 +29,7 @@ chano-htmx = { workspace = true }
 htmx-incidents = { path = "examples/htmx-incidents" }
 
 [tool.pytest.ini_options]
-testpaths = ["packages/chano/tests", "packages/chano-htmx/tests"]
+testpaths = ["packages/chano/tests", "packages/chano-htmx/tests", "apps/site/tests"]
 markers = [
     "slow: tests that invoke real uv or full example/workspace builds",
 ]
@@ -39,6 +39,10 @@ line-length = 88
 target-version = "py313"
 src = ["packages/chano/src", "packages/chano-htmx/src"]
 
+[tool.ruff.format]
+# Fenced samples are published verbatim and covered by the site contract.
+exclude = ["apps/site/app/**/content.md"]
+
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
 
@@ -46,4 +50,4 @@ select = ["E", "F", "I", "UP", "B", "SIM"]
 extend-immutable-calls = ["chano.Depends", "chano.params.Depends"]
 
 [tool.ty.src]
-exclude = ["apps/site", "packages/chano/tests/typing/bad.py"]
+exclude = ["packages/chano/tests/typing/bad.py"]
