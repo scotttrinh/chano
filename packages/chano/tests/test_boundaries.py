@@ -5,7 +5,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from chano import Boundary, Chano, create_app, create_route_app
+from chano import Boundary, Chano, create_app
+from chano.routing import create_route_app
 from tests.helpers import make_client, write_project
 
 WRAPPER = """\

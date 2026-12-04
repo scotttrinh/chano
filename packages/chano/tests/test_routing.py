@@ -16,10 +16,10 @@ from chano import (
     Query,
     Request,
     create_app,
-    create_route_app,
     load_config,
 )
 from chano.openapi import swagger_html
+from chano.routing import create_route_app
 from tests.helpers import (
     make_client,
     raw_get,
@@ -499,8 +499,9 @@ def test_compatible_view_renders_the_payload(
 
 
 def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
-    from chano import CrossOrigin, create_bundle_app
+    from chano import CrossOrigin
     from chano.responses import ASSET_MANIFEST_FILE
+    from chano.routing import create_bundle_app
 
     class TextBodyDecoder:
         media_type = "text/plain"

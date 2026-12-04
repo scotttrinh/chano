@@ -149,7 +149,7 @@ The form above returns `{"name":"Tea","quantity":2}`. Sending JSON to this handl
 
 ### Custom body decoders
 
-A `BodyDecoder` supplies a `media_type` and an async `decode(request, annotation)` method that returns the decoded value. Register instances with `Chano(body_decoders=[...])`, `create_app(..., body_decoders=[...])`, or `create_route_app(..., body_decoders=[...])`. Extra decoders supplement the built-ins; registering the same media type replaces its decoder.
+A `BodyDecoder` supplies a `media_type` and an async `decode(request, annotation)` method that returns the decoded value. Register instances with `Chano(body_decoders=[...])`, `create_app(..., body_decoders=[...])`, or `chano.routing.create_route_app(..., body_decoders=[...])`. Extra decoders supplement the built-ins; registering the same media type replaces its decoder.
 
 ```python
 from typing import Annotated, Any

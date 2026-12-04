@@ -19,12 +19,12 @@ from chano import (
     Request,
     Response,
     create_app,
-    create_route_app,
     recover_view,
     represent_html,
     represent_json,
     represent_markdown,
 )
+from chano.routing import create_route_app
 from chano.status import (
     OK,
     Forbidden,

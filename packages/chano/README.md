@@ -15,7 +15,7 @@ uv add --prerelease=allow 'chano==1.0.0a3'
 uv add --dev --prerelease=allow 'chano[dev]==1.0.0a3'
 ```
 
-The dev extra installs the local server and reloader without shipping them in your functions. If your index does not yet have this prerelease, see the local-checkout instructions in [Getting started](../../apps/site/content/guides/getting-started.md).
+The dev extra installs the local server and reloader without shipping them in your functions. If your index does not yet have this prerelease, see the local-checkout instructions in [Getting started](https://chanochano.com/guides/getting-started).
 
 ## Usage
 

@@ -1,6 +1,35 @@
 # Chano
 
-A serverless-first Python web framework and supporting ecosystem, managed as a `uv` workspace monorepo.
+A serverless-first Python web framework for Vercel. You write typed handlers in an `app/` directory; `chano dev` serves them locally as one ASGI app, and `chano build` compiles them into Vercel's [Build Output API](https://vercel.com/docs/build-output-api), with one tree-shaken function per dynamic route and static files served from the CDN.
+
+```python
+# app/api/items/item_id_/route.py  ->  GET/PUT /api/items/{item_id}
+from typing import Annotated
+
+from msgspec import Meta, Struct
+
+
+class Item(Struct):
+    name: str
+    price: Annotated[float, Meta(gt=0)]
+
+
+def GET(item_id: int, verbose: bool = False):
+    return {"item_id": item_id, "verbose": verbose}
+
+
+async def PUT(item_id: int, item: Item) -> Item:
+    return item
+```
+
+The signature is the contract. `item_id` comes from the path, `verbose` from the query string and `item` from the JSON body, all validated with [msgspec](https://jcristharif.com/msgspec/). Invalid input gets a `422`, and the same types generate the OpenAPI schema and Swagger UI, which are prerendered as static files.
+
+Beyond routing, Chano provides:
+
+- **Typed outcomes:** `Outcome`, `Failure` and `chano.status` declare status codes and error bodies in return types, so type checkers and the OpenAPI document both see them.
+- **Folder-scoped policies:** `boundary.py` applies guards, error recovery and wrappers to a subtree of routes.
+- **Content negotiation:** one handler can serve JSON, full HTML pages and HTMX fragments through views and layouts.
+- **Vercel primitives:** `queue.py`, `schedule.py` and Vercel Workflows run as private functions, with matching `chano queue` and `chano schedule` commands for local runs.
 
 ## Install
 
@@ -11,7 +40,7 @@ uv add --prerelease=allow 'chano==1.0.0a3'
 uv add --dev --prerelease=allow 'chano[dev]==1.0.0a3'
 ```
 
-If your package index does not yet have the alpha, follow the [getting-started guide](apps/site/content/guides/getting-started.md) to install from this checkout instead.
+Then follow the [getting-started guide](apps/site/app/guides/getting_started/content.md), which also covers installing from this checkout if your package index does not yet have the alpha. The [`examples/hello`](examples/hello) app is the smallest runnable project.
 
 ## Repository Structure
 

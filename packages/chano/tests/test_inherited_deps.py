@@ -6,15 +6,8 @@ from typing import Annotated, Any
 import msgspec
 import pytest
 
-from chano import (
-    Body,
-    Boundary,
-    Chano,
-    Depends,
-    Header,
-    create_app,
-    create_route_app,
-)
+from chano import Body, Boundary, Chano, Depends, Header, create_app
+from chano.routing import create_route_app
 from chano.status import Forbidden
 from tests.helpers import (
     bearer,

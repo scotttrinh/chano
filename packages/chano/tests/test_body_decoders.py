@@ -14,9 +14,9 @@ from chano import (
     Request,
     RequestValidationError,
     create_app,
-    create_route_app,
     represent_html,
 )
+from chano.routing import create_route_app
 from chano.status import OK
 from tests.helpers import make_client
 

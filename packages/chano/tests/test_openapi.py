@@ -2,13 +2,7 @@ import json
 
 import pytest
 
-from chano import (
-    Chano,
-    Depends,
-    HTTPBearer,
-    create_app,
-    openapi,
-)
+from chano import Chano, Depends, HTTPBearer, create_app, openapi
 from chano.build import build
 from chano.routing import create_route_app
 from chano.status import (

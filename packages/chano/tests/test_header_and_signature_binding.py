@@ -2,7 +2,8 @@ from typing import Annotated
 
 import pytest
 
-from chano import Chano, Depends, Header, create_app, create_route_app
+from chano import Chano, Depends, Header, create_app
+from chano.routing import create_route_app
 from tests.helpers import make_client, write_project
 
 

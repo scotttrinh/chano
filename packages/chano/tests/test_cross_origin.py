@@ -14,9 +14,9 @@ from chano import (
     JSONResponse,
     Request,
     create_app,
-    create_route_app,
     represent_html,
 )
+from chano.routing import create_route_app
 from chano.status import OK, Forbidden
 from tests.helpers import make_client, write_project
 
