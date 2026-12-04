@@ -245,11 +245,43 @@ def _call_sync_handler(handler: Recover, request: Request, exc: Exception) -> An
         return handler(request, exc)
 
 
+def _recover_name(fn: Recover) -> str:
+    module = getattr(fn, "__module__", type(fn).__module__)
+    return f"{module}.{getattr(fn, '__qualname__', repr(fn))}"
+
+
+def _is_recover_annotation(annotation: Any) -> bool:
+    """Whether ``_matches_recover`` can match errors against ``annotation``:
+    a class, a parameterized class, ``Any``, or a union of those."""
+    annotation = _unwrap_type(annotation)
+    if annotation is Any:
+        return True
+    origin = get_origin(annotation)
+    if origin in (types.UnionType, Union):
+        return all(_is_recover_annotation(arg) for arg in get_args(annotation))
+    return isinstance(origin or annotation, type)
+
+
 def _recover_annotation(fn: Recover) -> Any:
-    params = list(inspect.signature(fn, eval_str=True).parameters.values())
+    """The error type ``fn`` handles, from its second parameter's annotation
+    (``Exception`` when unannotated). Raises ``TypeError`` naming ``fn`` when
+    the annotation cannot be resolved or is not an error type."""
+    try:
+        params = list(inspect.signature(fn, eval_str=True).parameters.values())
+    except (NameError, TypeError, ValueError) as exc:
+        raise TypeError(
+            f"recover {_recover_name(fn)}: cannot resolve its signature: {exc}"
+        ) from exc
     if len(params) < 2 or params[1].annotation is inspect.Parameter.empty:
         return Exception
-    return params[1].annotation
+    annotation = params[1].annotation
+    if not _is_recover_annotation(annotation):
+        raise TypeError(
+            f"recover {_recover_name(fn)}: parameter {params[1].name!r} must be "
+            "annotated with the error type it handles (an exception class, a "
+            f"union of them, or Any), got {annotation!r}"
+        )
+    return annotation
 
 
 def _matches_recover(error: Exception, annotation: Any) -> bool:
@@ -271,8 +303,18 @@ def _matches_recover(error: Exception, annotation: Any) -> bool:
     return isinstance(annotation, type) and isinstance(error, annotation)
 
 
-def _recover_candidates(boundaries: Sequence[Boundary]) -> tuple[Recover, ...]:
-    return tuple(fn for b in reversed(boundaries) for fn in b.recover)
+type _RecoverRule = tuple[Recover, Any]
+"""A recover function and the error annotation it was registered with."""
+
+
+def _recover_rules(boundaries: Sequence[Boundary]) -> tuple[_RecoverRule, ...]:
+    """Each recover function with its error annotation, nearest folder first.
+
+    Annotations are resolved here, when the route is registered, so a bad one
+    fails at startup instead of on the first error."""
+    return tuple(
+        (fn, _recover_annotation(fn)) for b in reversed(boundaries) for fn in b.recover
+    )
 
 
 def _effective_cross_origin(
@@ -285,7 +327,7 @@ def _effective_cross_origin(
 
 
 async def _run_recover(
-    candidates: Sequence[Recover], request: Request, exc: Exception
+    candidates: Sequence[_RecoverRule], request: Request, exc: Exception
 ) -> tuple[Response, bool]:
     """Run matching recover functions (nearest folder first, list order).
 
@@ -293,8 +335,8 @@ async def _run_recover(
     when a recover hook produced the response and ``False`` when it fell back
     to ``error_response``.
     """
-    for fn in candidates:
-        if not _matches_recover(exc, _recover_annotation(fn)):
+    for fn, annotation in candidates:
+        if not _matches_recover(exc, annotation):
             continue
         tb = exc.__traceback__
         try:
@@ -311,9 +353,8 @@ async def _run_recover(
                 if inspect.isawaitable(response):
                     response = await response
                 if not isinstance(response, Response):
-                    name = getattr(fn, "__qualname__", repr(fn))
                     raise TypeError(
-                        f"recover {fn.__module__}.{name} "
+                        f"recover {_recover_name(fn)} "
                         f"returned {response!r}, not a Response"
                     ) from None
                 return response, True
@@ -390,6 +431,8 @@ class Chano:
         """``(path, method)`` pairs served but left out of the OpenAPI schema."""
         self.boundaries: dict[str, tuple[Boundary, ...]] = {}
         """Each path's ancestor boundaries, root to leaf."""
+        self._recover: dict[str, tuple[_RecoverRule, ...]] = {}
+        """Each path's recover functions with their error annotations."""
         self._layouts: dict[str, tuple[BoundLayout, ...]] = {}
         """Each path's compiled layouts, root to leaf."""
         self._mounted_apps: dict[str, ASGIApp] = {}
@@ -462,7 +505,17 @@ class Chano:
         without documenting it in OpenAPI.
 
         ``boundaries`` (root to leaf) supply guards, recover functions, and
-        wrappers for ``path``. Each call for one path must pass the same chain."""
+        wrappers for ``path``. Each call for one path must pass the same chain.
+
+        ``cached`` marks a response that is stored and replayed (a
+        ``RouteConfig(cache=...)`` route), so layouts always render the full
+        document instead of asking ``Layout.match``. ``skip_accept`` serves a
+        handler's only representation without reading ``Accept``, for
+        deployed cached routes whose stored response cannot vary by it.
+
+        Raises ``ValueError`` for a repeated path parameter name and
+        ``TypeError`` for a guard or recover function that could never work
+        as declared."""
         if include_in_schema is None:
             info = openapi_info(handler)
             include_in_schema = (
@@ -470,7 +523,14 @@ class Chano:
                 if info is None or info.include_in_schema is None
                 else info.include_in_schema
             )
-        path_params = {name for _, name, _ in _iter_path_params(path)}
+        names = [name for _, name, _ in _iter_path_params(path)]
+        path_params = set(names)
+        if len(path_params) != len(names):
+            repeated = sorted({name for name in names if names.count(name) > 1})
+            raise ValueError(
+                f"route path {path!r} repeats path parameter "
+                f"{', '.join(map(repr, repeated))}: each name can appear once"
+            )
         chain = tuple(boundaries)
         endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
         endpoint.cached = cached
@@ -490,6 +550,7 @@ class Chano:
             endpoints = {}
             self.routes.append((path, _compile_path(path), endpoints))
             self.boundaries[path] = chain
+            self._recover[path] = _recover_rules(chain)
             self._layouts[path] = tuple(
                 bind_layout(layout, path_params) for b in chain for layout in b.layouts
             )
@@ -503,6 +564,8 @@ class Chano:
                 self.hidden_operations.add((path, method))
 
     def openapi(self) -> dict[str, Any]:
+        """The OpenAPI 3.1 document for every registered route not hidden with
+        ``include_in_schema=False``, as a JSON-serializable ``dict``."""
         return openapi_schema(self)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -510,11 +573,19 @@ class Chano:
             while True:
                 message = await receive()
                 if message["type"] == "lifespan.startup":
-                    for hook in self._startup_hooks:
+                    hooks = self._startup_hooks
+                else:
+                    hooks = list(reversed(self._shutdown_hooks))
+                try:
+                    for hook in hooks:
                         await hook()
-                elif message["type"] == "lifespan.shutdown":
-                    for hook in reversed(self._shutdown_hooks):
-                        await hook()
+                except Exception as exc:
+                    traceback.print_exception(exc, file=sys.stderr)
+                    failure = f"{type(exc).__name__}: {exc}"
+                    await send(
+                        {"type": f"{message['type']}.failed", "message": failure}
+                    )
+                    return
                 await send({"type": f"{message['type']}.complete"})
                 if message["type"] == "lifespan.shutdown":
                     return
@@ -579,7 +650,7 @@ class Chano:
                 layouts = self._layouts.get(path, ())
                 call = self._endpoint_call(
                     endpoints,
-                    _recover_candidates(boundaries),
+                    self._recover.get(path, ()),
                     layouts,
                     self.body_decoders,
                     _effective_cross_origin(boundaries, self.cross_origin),
@@ -666,7 +737,7 @@ class Chano:
     @staticmethod
     def _endpoint_call(
         endpoints: dict[str, Endpoint],
-        recover: Sequence[Recover],
+        recover: Sequence[_RecoverRule],
         layouts: Sequence[BoundLayout],
         body_decoders: Mapping[str, BodyDecoder],
         cross_origin: CrossOrigin,

@@ -56,6 +56,7 @@ from chano.config import (
     normalize_base_path,
     project_base_path,
     project_config,
+    project_info,
 )
 from chano.layouts import check_boundary_error_views, check_route_layouts
 from chano.module_config import RouteConfig
@@ -92,10 +93,14 @@ HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 ROUTE_FILE = "route.py"
 BOUNDARY_FILE = "boundary.py"
 _DEFAULT_ROUTE_CONFIG = RouteConfig()
+_DEFAULT_TITLE = "Chano"
 
 
 @dataclass(frozen=True)
 class Route:
+    """One discovered ``route.py``: its URL, its source file, and the function
+    it becomes in the build output."""
+
     url_path: str
     """URL path template, e.g. ``/api/items/{item_id}``."""
     file: Path
@@ -104,6 +109,8 @@ class Route:
     pattern: str | None
     """Regex matching this route's URLs, or None if the path is static."""
     rank: tuple[int, ...]
+    """Specificity of each URL segment, for ordering: literals sort before
+    parameters, and catch-alls last."""
     segments: tuple[Path, ...]
     """Directories from ``app/`` down to the route's own, root to leaf.
     Route groups and dynamic directories count."""
@@ -555,6 +562,27 @@ def _wire_dev_schedules(app: Chano, loaded_schedules: Sequence[LoadedSchedule]) 
     )
 
 
+class _Info(TypedDict, total=False):
+    title: str
+    version: str
+
+
+def _openapi_info(
+    app_dir: str | Path,
+    override_title: str | None = None,
+    fallback_title: str | None = None,
+) -> _Info:
+    """``Chano`` keyword arguments for the OpenAPI ``info`` of the project
+    owning ``app_dir``, leaving out what should keep ``Chano``'s default."""
+    name, version = project_info(app_dir)
+    info: _Info = {}
+    if (resolved := override_title or name or fallback_title) is not None:
+        info["title"] = resolved
+    if version is not None:
+        info["version"] = version
+    return info
+
+
 def _assemble_app(
     app_dir: str | Path,
     *,
@@ -564,15 +592,22 @@ def _assemble_app(
     schedules: Sequence[LoadedSchedule] | None = None,
     discovery_cache: AppDiscoveryCache | None = None,
     public_dir: str | Path | None = None,
-    title: str = "Chano",
+    title: str = _DEFAULT_TITLE,
+    override_title: str | None = None,
     base_path: str | None = None,
     body_decoders: Sequence[BodyDecoder] = (),
     cross_origin: CrossOrigin | None = None,
 ) -> Chano:
+    """Build the app serving ``routes``, queues, schedules, and workflows.
+
+    The OpenAPI ``info`` comes from ``[project]`` in the ``pyproject.toml``
+    beside ``app_dir``: its title is ``override_title`` when given, else
+    ``[project].name``, else ``title``; its version is ``[project].version``
+    when declared."""
     if base_path is None:
         base_path = config.base_path
     app = Chano(
-        title=title,
+        **_openapi_info(app_dir, override_title, title),
         public_dir=public_dir,
         base_path=base_path,
         body_decoders=body_decoders,
@@ -613,7 +648,7 @@ def create_app(
     app_dir: str | Path = "app",
     *,
     public_dir: str | Path | None = None,
-    title: str = "Chano",
+    title: str | None = None,
     base_path: str | None = None,
     body_decoders: Sequence[BodyDecoder] = (),
     cross_origin: CrossOrigin | None = None,
@@ -623,7 +658,9 @@ def create_app(
 
     ``public_dir`` is only for local development: in a deployment, static
     files are served by the platform. ``base_path=None`` reads it from
-    ``[tool.chano]`` in the ``pyproject.toml`` beside ``app_dir``.
+    ``[tool.chano]`` in the ``pyproject.toml`` beside ``app_dir``. The OpenAPI
+    ``info`` uses that file's ``[project].name`` and ``[project].version``
+    when declared; ``title`` overrides the name.
 
     Queue consumers (``queue.py``), private schedules (``schedule.py``) and
     configured ``[[tool.vercel.workflows]]`` endpoints are wired for local
@@ -641,7 +678,7 @@ def create_app(
         routes=routes,
         discovery_cache=discovery_cache,
         public_dir=public_dir,
-        title=title,
+        override_title=title,
         base_path=effective_base,
         body_decoders=body_decoders,
         cross_origin=cross_origin,
@@ -680,6 +717,7 @@ def create_resolved_app(
     if base_path is None:
         base_path = project_base_path(app_dir)
     app = Chano(
+        **_openapi_info(app_dir),
         docs=False,
         base_path=base_path,
         after_backend=after_backend,

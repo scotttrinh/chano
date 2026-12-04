@@ -116,8 +116,8 @@ boundary = Boundary(
 )
 ```
 
-- **`guards`** run **root-to-leaf** before handler arguments resolve, sharing the per-request `Depends(...)` cache. A guard returning any `Response` short-circuits the request. Because `_admin` is a route group, `app/_admin/users/route.py` is served at `/users` without adding `/admin` to the URL.
-- **`recover`** functions are selected by their second parameter's type annotation (`C` matches `isinstance(error, C)`; `C[B]` on an `Outcome` also checks `isinstance(error.content, B)`), running **leaf-to-root** then in list order. Returning a `Response` is final; raising continues outward to remaining candidates or Chano's default error mapping.
+- **`guards`** run **root-to-leaf** before handler arguments resolve, sharing the per-request `Depends(...)` cache. Only a `Response` blocks: a guard that returns one (such as `Forbidden(...)`) or raises one short-circuits the request with it. Any other return value, including `False` or `None`, lets the request continue and is only kept for a `Depends(...)` on the same callable, so a guard annotated to return `bool` is rejected when the app loads. Because `_admin` is a route group, `app/_admin/users/route.py` is served at `/users` without adding `/admin` to the URL.
+- **`recover`** functions are selected by their second parameter's type annotation (`C` matches `isinstance(error, C)`; `C[B]` on an `Outcome` also checks `isinstance(error.content, B)`), running **leaf-to-root** then in list order. Returning a `Response` is final; raising continues outward to remaining candidates or Chano's default error mapping. Annotations are resolved when the app loads, so one that cannot be resolved or is not a type fails at startup.
 - **`wrap`** functions run **root-to-leaf** (outermost to innermost) on HTTP routes only. `call_next` always returns a `Response`, and returning without awaiting `call_next` short-circuits inner wrappers and the handler.
 
 ## `lazy()` instead of startup hooks

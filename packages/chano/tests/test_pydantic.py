@@ -30,7 +30,7 @@ def test_pydantic_openapi_dev_and_build(
     (project / "app" / "orders").mkdir(parents=True)
     (project / "app" / "ping").mkdir(parents=True)
     (project / "pyproject.toml").write_text(
-        '[project]\nname = "pydantic-openapi-app"\nversion = "0.1.0"\n'
+        '[project]\nname = "pydantic-openapi-app"\nversion = "2.3.4"\n'
     )
     (project / "app" / "orders" / "route.py").write_text(
         """
@@ -82,7 +82,7 @@ def GET() -> Pong:
 """
     )
 
-    app = create_app(project / "app", title=project.name)
+    app = create_app(project / "app")
     client = make_client(app)
     dev_res = client("GET", "/openapi.json")
     assert dev_res.status_code == 200
@@ -92,6 +92,7 @@ def GET() -> Pong:
     openapi_file = built / "static" / "openapi.json"
     build_schema = json.loads(openapi_file.read_text())
     assert build_schema == dev_schema
+    assert dev_schema["info"] == {"title": "pydantic-openapi-app", "version": "2.3.4"}
 
     components = dev_schema["components"]["schemas"]
     assert {"Order", "Item", "Tag", "Pong"} <= set(components)

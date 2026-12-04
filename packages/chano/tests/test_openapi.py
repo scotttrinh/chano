@@ -487,3 +487,36 @@ def test_openapi_rejects_duplicate_explicit_operation_ids():
     app.add_route("/items", items, ["GET", "POST"])
     with pytest.raises(ValueError, match="duplicate OpenAPI operationId 'items'"):
         app.openapi()
+
+
+@pytest.mark.parametrize(
+    "pyproject,expected",
+    [
+        (
+            '[project]\nname = "shop-api"\nversion = "2.3.4"\n',
+            {"title": "shop-api", "version": "2.3.4"},
+        ),
+        (
+            '[project]\nname = "shop-api"\ndynamic = ["version"]\n',
+            {"title": "shop-api", "version": "0.1.0"},
+        ),
+        ("", {"title": "Chano", "version": "0.1.0"}),
+    ],
+    ids=["name-and-version", "dynamic-version", "no-project-table"],
+)
+def test_openapi_info_comes_from_project_metadata(
+    tmp_path, isolated_project_imports, pyproject, expected
+):
+    write_project(
+        tmp_path,
+        {"pyproject.toml": pyproject, "app/route.py": "def GET(): return 1\n"},
+    )
+    app_dir = tmp_path / "app"
+
+    served = make_client(create_app(app_dir))("GET", "/openapi.json").json()
+    assert served["info"] == expected
+    assert create_route_app(app_dir, "index").openapi()["info"] == expected
+    assert create_app(app_dir, title="Custom").openapi()["info"] == {
+        **expected,
+        "title": "Custom",
+    }

@@ -371,3 +371,29 @@ def test_tagged_body_struct_union_dispatches_to_each_member():
         client("POST", "/items", json={"type": "TextItem", "text": "hi"}).json() == "hi"
     )
     assert client("POST", "/items", json={"type": "CountItem", "count": 2}).json() == 2
+
+
+@pytest.mark.parametrize(
+    "raw", [b"{bad", b"", b'"\xff"'], ids=["syntax", "empty", "utf8"]
+)
+def test_request_json_rejects_malformed_json_like_a_body_parameter(raw):
+    def model(item: TodoIn):
+        return item
+
+    async def untyped(request: Request):
+        return await request.json()
+
+    app = Chano()
+    app.add_route("/model", model, ["POST"])
+    app.add_route("/untyped", untyped, ["POST"])
+    client = make_client(app)
+    headers = {"content-type": "application/json"}
+
+    typed = client("POST", "/model", content=b"{bad", headers=headers)
+    response = client("POST", "/untyped", content=raw, headers=headers)
+
+    assert response.status_code == typed.status_code == 422
+    assert [error["loc"] for error in response.json()["detail"]] == [["body"]]
+    assert response.json().keys() == typed.json().keys()
+    assert response.json()["detail"][0]["msg"].startswith("JSON is malformed")
+    assert typed.json()["detail"][0]["msg"].startswith("JSON is malformed")

@@ -131,7 +131,7 @@ Your local server exposes:
 
 - API routes at `http://127.0.0.1:8000`
 - Interactive Swagger UI at `http://127.0.0.1:8000/docs`
-- OpenAPI 3.1 schema at `http://127.0.0.1:8000/openapi.json`
+- OpenAPI 3.1 schema at `http://127.0.0.1:8000/openapi.json`, titled and versioned from `[project]` `name` and `version` in `pyproject.toml`
 - Files from `public/` at the root path (for example, `http://127.0.0.1:8000/hello.txt`)
 
 From a second terminal, try the static file, then update an item. Each request returns `200 OK`:

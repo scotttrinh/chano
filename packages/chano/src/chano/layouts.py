@@ -539,8 +539,6 @@ def view_meta_types(view: Callable[..., Any]) -> set[Any] | None:
                 found.add(type(None) if arg is None else arg)
             else:
                 found.add(type(None))
-        elif member is Rendered:
-            found.add(type(None))
         else:
             found.add(type(None))
     return found

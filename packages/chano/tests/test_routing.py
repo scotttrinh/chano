@@ -968,3 +968,42 @@ def test_colocated_second_app_binds_over_prior_regular_package(
     app2 = create_app(proj2 / "app")
     assert make_client(app2)("GET", "/abc").json() == {"key": "abc", "v": "two"}
     assert make_client(app1)("GET", "/").json() == {"v": "one"}
+
+
+def test_repeated_path_parameter_is_rejected_with_its_name():
+    with pytest.raises(ValueError, match=r"'/a/\{id\}/b/\{id\}' repeats.*'id'"):
+        Chano().add_route("/a/{id}/b/{id}", lambda id: id, methods=["GET"])
+
+
+@pytest.mark.parametrize("phase", ["startup", "shutdown"])
+def test_failing_lifespan_hook_reports_failure_to_the_server(phase, capsys):
+    import asyncio
+
+    async def ok() -> None:
+        return None
+
+    async def broken() -> None:
+        raise RuntimeError("database unreachable")
+
+    app = Chano()
+    app.on_startup(broken if phase == "startup" else ok)
+    app.on_shutdown(broken)
+    incoming = [{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+    sent: list[dict[str, Any]] = []
+
+    async def receive() -> dict[str, Any]:
+        return incoming.pop(0)
+
+    async def send(message: Any) -> None:
+        sent.append(dict(message))
+
+    asyncio.run(app({"type": "lifespan"}, receive, send))
+
+    assert sent[-1] == {
+        "type": f"lifespan.{phase}.failed",
+        "message": "RuntimeError: database unreachable",
+    }
+    assert [m["type"] for m in sent[:-1]] == (
+        [] if phase == "startup" else ["lifespan.startup.complete"]
+    )
+    assert "database unreachable" in capsys.readouterr().err

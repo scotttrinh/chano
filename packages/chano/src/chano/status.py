@@ -1,4 +1,25 @@
-"""Named HTTP status outcomes and failures."""
+"""Named HTTP status outcomes and failures.
+
+Each class is an ``Outcome`` whose status code is fixed by its name, so a
+handler's return annotation documents every response it can produce:
+
+- Successes carry a typed payload: ``OK[T]`` (200), ``Created[T]`` (201) and
+  ``Accepted[T]`` (202, payload optional).
+- ``NoContent()`` (204) and ``NotModified()`` (304) have no body, and
+  ``SeeOther(location)`` (303) redirects after a form post.
+- Failures are both responses and exceptions, so return them (checked) or
+  raise them (from deep code): ``BadRequest`` (400), ``Unauthorized`` (401),
+  ``Forbidden`` (403), ``NotFound`` (404), ``MethodNotAllowed`` (405),
+  ``NotAcceptable`` (406), ``Conflict`` (409), ``Gone`` (410),
+  ``UnsupportedMediaType`` (415), ``UnprocessableContent`` (422),
+  ``TooManyRequests`` (429), ``InternalServerError`` (500) and
+  ``ServiceUnavailable`` (503). ``NotFound("message")`` sends
+  ``{"detail": "message"}``; ``NotFound[Model](model)`` sends a typed payload.
+
+Subclass one to name a domain outcome. A subclass's own docstring becomes its
+OpenAPI response description; without one the description is the standard
+reason phrase, which is why the classes here have no docstrings.
+"""
 
 from __future__ import annotations
 

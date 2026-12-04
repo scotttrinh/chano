@@ -28,4 +28,4 @@ A Chano duration is a `timedelta` after construction. Number shorthand keeps the
 
 [[packages/chano/src/chano/openapi.py#openapi_schema|OpenAPI generation]] walks documented endpoints, not the directory tree. It combines inputs from handlers, guards and dependencies with body media types, security schemes, declared representations, and annotated outcomes and recovery responses.
 
-[[packages/chano/src/chano/openapi.py#openapi|Operation metadata]] can refine or hide an operation without disabling its route. Local docs read this schema from the app; [[build|the build]] publishes it as a static file.
+[[packages/chano/src/chano/openapi.py#openapi|Operation metadata]] can refine or hide an operation without disabling its route. Local docs read this schema from the app; [[build|the build]] publishes it as a static file. Both take the document title and version from [[packages/chano/src/chano/config.py#project_info|the project's `[project]` table]] when it declares them.

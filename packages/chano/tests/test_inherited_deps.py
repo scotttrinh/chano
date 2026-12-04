@@ -515,3 +515,42 @@ def test_checks_returning_generators_fail_closed():
         response = make_client(app)("GET", "/")
         assert response.status_code == 500
         assert "handler" not in calls
+
+
+def bool_guard() -> bool:
+    return False
+
+
+async def optional_bool_guard() -> bool | None:
+    return False
+
+
+@pytest.mark.parametrize("guard", [bool_guard, optional_bool_guard])
+def test_guards_annotated_to_return_bool_are_rejected(guard):
+    def handler() -> str:
+        return "ok"
+
+    with pytest.raises(TypeError, match=r"guard .*bool.*never blocks.*Forbidden"):
+        Chano().add_route(
+            "/", handler, methods=["GET"], boundaries=[Boundary(guards=[guard])]
+        )
+
+
+def test_only_a_response_from_a_guard_blocks_the_request():
+    def falsy():
+        return False
+
+    def blocking(deny: bool = False) -> None | Forbidden:
+        return Forbidden("denied") if deny else None
+
+    def handler(seen: bool = Depends(falsy)) -> dict[str, bool]:
+        return {"seen": seen}
+
+    app = Chano()
+    boundary = Boundary(guards=[falsy, blocking])
+    app.add_route("/", handler, methods=["GET"], boundaries=[boundary])
+    client = make_client(app)
+
+    allowed = client("GET", "/")
+    assert (allowed.status_code, allowed.json()) == (200, {"seen": False})
+    assert client("GET", "/?deny=1").status_code == 403

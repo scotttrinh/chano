@@ -86,18 +86,42 @@ def Depends[T](dependency: Callable[..., Awaitable[T | Response]]) -> T: ...
 @overload
 def Depends[T](dependency: Callable[..., T | Response]) -> T: ...
 def Depends(dependency: Callable[..., Any]) -> Any:
+    """Declare a parameter as the result of calling ``dependency``.
+
+    Use it as a default value: ``user: User = Depends(current_user)``. The
+    dependency's own parameters are request inputs resolved like a handler's,
+    it runs at most once per request (guards, handler, views and layouts share
+    the result), and returning a ``Response`` from it ends the request with
+    that response. Generator functions are not supported.
+    """
     return DependsInfo(dependency)
 
 
 def Query(*, alias: str | None = None) -> ParamInfo:
+    """Read a parameter from the query string: ``q: Annotated[str, Query()]``.
+
+    Needed only to override the inferred source, such as for a model that
+    would otherwise be the body, or to read a name the parameter cannot have
+    with ``alias``. A list annotation collects every value given for the name.
+    """
     return ParamInfo("query", alias)
 
 
 def Header(*, alias: str | None = None) -> ParamInfo:
+    """Read a parameter from a request header: ``Annotated[str, Header()]``.
+
+    The header name is the parameter name with ``_`` as ``-``
+    (``user_agent`` reads ``user-agent``) unless ``alias`` names it. Names
+    match case-insensitively, and a list annotation collects repeated headers.
+    """
     return ParamInfo("header", alias)
 
 
 def Cookie(*, alias: str | None = None) -> ParamInfo:
+    """Read a parameter from a request cookie: ``Annotated[str, Cookie()]``.
+
+    The cookie name is the parameter name unless ``alias`` names it.
+    """
     return ParamInfo("cookie", alias)
 
 
@@ -106,6 +130,13 @@ def Body(
     alias: str | None = None,
     media_types: Sequence[str] | None = None,
 ) -> ParamInfo:
+    """Read a parameter from the request body: ``Annotated[T, Body()]``.
+
+    Models are body parameters already; use this for other types, to accept
+    only some ``media_types`` (others get ``415``), or to rename a key with
+    ``alias``. One body parameter decodes the whole body; several are each one
+    key of a JSON object or one field of a form.
+    """
     return ParamInfo("body", alias, media_types=media_types)
 
 
@@ -228,6 +259,15 @@ def is_generator_callable(func: Callable[..., Any]) -> bool:
         inspect.isgeneratorfunction(target) or inspect.isasyncgenfunction(target)
         for target in (func, type(func).__call__)
     )
+
+
+def _returns_bool(func: Callable[..., Any]) -> bool:
+    """Whether ``func``'s return annotation is ``bool`` or a union including it."""
+    try:
+        annotation = inspect.signature(func, eval_str=True).return_annotation
+    except (NameError, TypeError, ValueError):
+        return False
+    return any(member is bool for member in _union_members(annotation))
 
 
 def _named(func: Callable[[], Any], factory: Callable[..., Any]) -> Callable[[], Any]:
@@ -379,6 +419,13 @@ class Endpoint:
                 raise TypeError(
                     f"inherited check {check!r} is a generator function: it "
                     "would never run; use a plain or async function"
+                )
+            if _returns_bool(check):
+                raise TypeError(
+                    f"guard {check!r} is annotated to return bool, but a "
+                    "returned value never blocks a request: return or raise a "
+                    "Response such as Forbidden(...) to block, and return None "
+                    "(or a value for Depends to share) to continue"
                 )
         self.check_groups = [
             [Endpoint(check, path_params) for check in group] for group in dependencies

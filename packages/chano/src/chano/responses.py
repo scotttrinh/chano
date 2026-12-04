@@ -420,14 +420,25 @@ class JSONResponse(Response):
 
 
 class HTMLResponse(Response):
+    """A buffered ``text/html; charset=utf-8`` response from a ``str`` or ``bytes``."""
+
     media_type = "text/html"
 
 
 class PlainTextResponse(Response):
+    """A buffered ``text/plain; charset=utf-8`` response from a ``str`` or ``bytes``."""
+
     media_type = "text/plain"
 
 
 class RedirectResponse(Response):
+    """An empty response redirecting to ``url`` through the ``location`` header.
+
+    The default ``307`` keeps the method and body; pass ``303`` to follow a
+    form post with a ``GET``. Characters not allowed in a URL are
+    percent-encoded.
+    """
+
     def __init__(
         self, url: str, status_code: int = 307, headers: dict[str, str] | None = None
     ) -> None:

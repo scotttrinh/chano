@@ -21,7 +21,7 @@ Annotate any handler or dependency parameter with `request: Request` to receive 
 | `request.cookies` | `dict[str, str]` | Parsed cookies; unquoted, first occurrence wins |
 | `await request.body()` | `bytes` | Cached raw request body bytes |
 | `request.stream()` | `AsyncIterator[bytes]` | Async iterator yielding non-empty request body chunks |
-| `await request.json()` | `Any` | Parsed JSON request body |
+| `await request.json()` | `Any` | Parsed JSON request body; malformed JSON raises `RequestValidationError` (`422`) |
 | `request.id` | `str` | `x-vercel-id` header, or a generated UUID4 hex string locally |
 | `request.ip` | `str \| None` | `x-real-ip`, else first `x-forwarded-for`, else ASGI client host |
 | `request.geo` | `Geo` | Frozen struct populated from Vercel `x-vercel-ip-*` headers |

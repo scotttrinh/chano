@@ -270,3 +270,29 @@ boundary = Boundary(wrap=[wrap])
     )
     response = make_client(create_app(tmp_path / "app"))("GET", "/")
     assert (response.status_code, response.text) == (500, "Internal Server Error")
+
+
+@pytest.mark.parametrize(
+    "annotation,message",
+    [
+        ("Missing", r"recover app\.boundary\.recover: cannot resolve.*Missing"),
+        ("404", r"recover app\.boundary\.recover: parameter 'exc' must be.*got 404"),
+    ],
+    ids=["unresolvable", "not-a-type"],
+)
+def test_bad_recover_annotation_fails_when_the_app_loads(
+    tmp_path, isolated_project_imports, annotation, message
+):
+    write_project(
+        tmp_path,
+        {
+            "app/boundary.py": f"""\
+from chano import Boundary, PlainTextResponse
+def recover(request, exc: "{annotation}"): return PlainTextResponse("recovered")
+boundary = Boundary(recover=[recover])
+""",
+            "app/route.py": ROUTE,
+        },
+    )
+    with pytest.raises(TypeError, match=message):
+        create_app(tmp_path / "app")

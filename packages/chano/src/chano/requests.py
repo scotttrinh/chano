@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, unquote
 
 import msgspec
 
-from chano.exceptions import ClientDisconnect
+from chano.exceptions import ClientDisconnect, RequestValidationError
 
 if TYPE_CHECKING:
     from chano.representations import SelectedRepresentation
@@ -177,6 +177,12 @@ class Request:
         return parse_qs(query, keep_blank_values=True)
 
     def stream(self) -> AsyncIterator[bytes]:
+        """Iterate over the request body in chunks as they arrive.
+
+        The body can be streamed once; a second call raises ``RuntimeError``
+        unless ``body()`` already buffered it. A client that disconnects
+        mid-body raises ``ClientDisconnect``.
+        """
         if self._body is not None:
             return self._cached_stream()
         if self._stream_consumed:
@@ -224,6 +230,7 @@ class Request:
             self._body_done.set()
 
     async def body(self) -> bytes:
+        """The whole request body, read once and cached for later calls."""
         if self._body is None:
             self._body = b"".join([chunk async for chunk in self.stream()])
         return self._body
@@ -260,4 +267,14 @@ class Request:
                 return message
 
     async def json(self) -> Any:
-        return json.loads(await self.body())
+        """The body parsed as JSON, without validation against a model.
+
+        A body that is not valid JSON raises ``RequestValidationError``, so
+        the client gets the same ``422`` as for a malformed body parameter.
+        """
+        try:
+            return json.loads(await self.body())
+        except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError
+            raise RequestValidationError(
+                [{"loc": ["body"], "msg": f"JSON is malformed: {exc}"}]
+            ) from None

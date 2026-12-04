@@ -198,6 +198,23 @@ def project_config(app_dir: str | Path) -> ChanoConfig:
     return load_config(pyproject) if pyproject.is_file() else ChanoConfig()
 
 
+def project_info(app_dir: str | Path) -> tuple[str | None, str | None]:
+    """``[project].name`` and ``[project].version`` from the ``pyproject.toml``
+    beside ``app_dir``; ``None`` for each one that is absent, empty, or not a
+    string (such as a dynamic version)."""
+    pyproject = Path(os.path.abspath(app_dir)).parent / PYPROJECT
+    if not pyproject.is_file():
+        return None, None
+    project = read_pyproject(pyproject).get("project")
+    if not isinstance(project, Mapping):
+        return None, None
+    name, version = project.get("name"), project.get("version")
+    return (
+        name if isinstance(name, str) and name.strip() else None,
+        version if isinstance(version, str) and version.strip() else None,
+    )
+
+
 def project_base_path(app_dir: str | Path) -> str:
     """The ``base_path`` configured beside ``app_dir``, or ``""`` if the
     project has no ``pyproject.toml``."""

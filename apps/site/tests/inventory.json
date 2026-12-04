@@ -131,7 +131,7 @@
           "/guides/application-structure"
         ]
       ],
-      "prose_sha256": "42bb29d7dd7fe155761dc57d458418acd6907ea341b48cb4e4ffa8bbe0b0f35c",
+      "prose_sha256": "18d35e47b542f7acb2e4cac305bdb54ab7f790ba04bd64052d1ae32f19ee4dcb",
       "code_sha256": [
         "09aab2230c0e9dcd98cf3e0304b21d879e8d7c0d61924fac2c6c014251728667",
         "b34e38830447579c26966c7dcceea4a5280901fc6353ba50c009450f96b43865",
@@ -189,7 +189,7 @@
           "/reference/configuration-and-cli"
         ]
       ],
-      "prose_sha256": "97304bdfbe9eff786fab939bba58850c9e374755bfd99e9606984e31b039fa03",
+      "prose_sha256": "9ada2cf65116539d16612dc44d72f2585e5fa1cb628383869183842521f30bfe",
       "code_sha256": [
         "97e21ea8b3e5f63d1d9bd958316dde0c9c7e2b51a56711ae508766ab728f2f05",
         "c778831e57127153c7d1f70e971c109e90a54576ad8d64890c947cda2195e9b7",
@@ -403,7 +403,7 @@
         "h2#after-fn-args-kwargs"
       ],
       "links": [],
-      "prose_sha256": "55a64deb982db33992641d2d3eafdfa5a220cee4b8f9d7bb6640f2110fc595dd",
+      "prose_sha256": "74d8ceaf0194f3f5944973e4cb5f4bdf4556998692899266a85bd7009a603073",
       "code_sha256": [
         "233036e2be98d7c5606a28703cc9b604306e757cc8517da2c2d4c20e8c64bd53",
         "1eb94d237b9b40d34a131cc53d0ba39f5e6ee11e0398d2eb5a5a1cbb12587fe2",
