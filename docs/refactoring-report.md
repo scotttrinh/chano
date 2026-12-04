@@ -1,8 +1,10 @@
 # Chano: deeper refactoring report
 
-This report is for colleagues and the owner deciding what to refactor after first feedback. It covers structural refactors only. Each item lists the problem with evidence, why it matters, a proposed shape (a sketch, not an implementation), migration steps, risks and the tests that protect it, size, and dependencies. Citations are `file:line` at `main` (`001d729a`), relative to `packages/chano/src/chano/` unless a path says otherwise.
+This report is for colleagues and the owner deciding what to refactor after first feedback. It covers structural refactors, plus four features (F1–F4) that the owner chose to ship alongside them. Each item lists the problem with evidence, why it matters, a proposed shape (a sketch, not an implementation), migration steps, risks and the tests that protect it, size, and dependencies. Citations are `file:line` at `main` (`001d729a`), relative to `packages/chano/src/chano/` unless a path says otherwise.
 
 > Already addressed separately (not covered here): CLI error handling and `--version`, malformed JSON from `request.json()` returning the same 422 as body parsing, the OpenAPI version, binary prerender, `dist/`/`tests/` packaging, load-time checks for recover annotations, the guard `bool` annotation check, trimming `create_*_app` and typing helpers from `chano.__all__`, docstrings, splitting `test_vercel_primitives.py`, and replacing `stub_build_install`.
+
+Decisions the owner made while reviewing this report are recorded in place, under "Decided (owner)". Citations added with those decisions are `file:line` at `20655273`, the commit that added this report, so they can differ by a few lines from the original citations for the same code.
 
 Verification legend: unmarked claims were checked against the source. "(unverified)" marks reviewer-reported facts not reproduced for this report.
 
@@ -45,16 +47,33 @@ class ErrorContext:
 async def to_response(exc: Exception, ctx: ErrorContext) -> Response: ...
 ```
 
-`_dispatch` wraps the whole `wrap` chain plus the endpoint in this function. `_handle` routes unmatched 404s through the root boundary's recover. Early returns (403, 406) become raised `Failure`s.
+`_handle` routes unmatched 404s through the root boundary's recover. Early returns (403, 406) become raised `Failure`s.
+
+**Decided (owner): `wrap` semantics.** Recover does not move outside the `wrap` chain. The endpoint's recover stays where it is, inside every wrapper, and a second catch goes just outside each wrapper:
+
+- **Contract.** Before the response starts, `call_next(request)` returns a `Response` at every level. Handler errors are recovered before any wrapper sees them, as today.
+- **Wrapper errors.** An exception a wrapper raises is recovered by the recover hooks of that wrapper's own folder and its ancestors, nearest first. Hooks in deeper folders do not see it. The resulting response then passes out through the wrappers outside the one that raised.
+- **Raised only.** A `Failure` that a wrapper returns is not recovered again, because wrappers legitimately pass through a `Failure` that came back from `call_next`.
+- **Why not recover outside the whole chain.** Response-decorating wrappers would be skipped on every error. Both wrappers in the repo have that shape: `timing` (`apps/site/site_views.py:74`) and `private_console` (`examples/htmx-incidents/app/_console/boundary.py:26`), whose `cache-control` header would vanish from error pages in the private console.
+- **Prior art (researched for this decision; summarized from primary docs, only the two linked pages re-checked).** Starlette handles typed exceptions inside user middleware and sends the response back through it; only its catch-all `Exception`/500 handler sits outside ([Starlette exceptions](https://starlette.dev/exceptions/)). Next.js keeps outer layouts around an `error.js` fallback ([error.js](https://nextjs.org/docs/app/api-reference/file-conventions/error)). Neither lets scoped handlers catch an error raised in middleware, and both have user complaints about that. Next.js does not let a segment's `error.js` catch that segment's own `layout.js`; Chano deliberately includes the wrapper's own folder, so that a root `boundary.py` holding both `wrap` and `recover` works.
+
+**Decided (owner): 4xx on a matched route.** The cross-origin 403 and the 406 become raised `Failure`s that recover sees. Three details:
+
+- **Negotiate before the cross-origin check.** The selected representation is set only after that check today (`app.py:803`), so a media-type-gated hook such as `recover_view("text/html", ...)` would skip the 403 even once it is raised. Compute the selection first; the 403 still wins over a 406.
+- **405 gets the same fix.** A method mismatch returns before selection (`app.py:775`), so a gated hook cannot render it today (unverified: read from the code, no test run). Negotiate against the route's representations before raising it.
+- **Gated hooks do not apply to a 406.** Nothing was selected, so `recover_view` and F2's `recover_as(when=...)` pass it on. A plain hook annotated `NotAcceptable` handles it.
+
+**Decided (owner): unmatched 404.** Root recover produces the not-found response, but as a build-time page rather than a per-request function. The deployed app has no function for an unmatched path today (the generated routes end with per-route rewrites, `build.py:951`), so "route the 404 through root recover" alone would change dev only. See F3.
 
 **Migration.**
 1. Add observable tests: recover for 406, 403, 404, and for a `Failure` and a `RuntimeError` raised in `wrap`. Test each in dev and built mode via `helpers.invoke`. Mark them xfail.
-2. Turn 403 and 406 into raised `Failure`s, then remove those xfails.
-3. Move the recover boundary outside the `wrap` chain, then remove the `wrap` xfails.
-4. Route the 404 through root recover.
+2. Move representation selection ahead of the method and cross-origin checks, turn 403 and 406 into raised `Failure`s, then remove those xfails. Add a test that an HTML recover view renders a 403 and a 405.
+3. Add the per-wrapper catch, then remove the `wrap` xfails. Cover: a deeper folder's recover does not handle an outer wrapper's error, outer wrappers still decorate the recovered response, and a streamed response that has already started.
+4. Route the unmatched 404 through root recover in dev; F3 does the deployed half.
 5. Point `EndpointASGIApp` at the same function.
+6. Update the routing reference: the `wrap` and `recover` bullets, and one sentence stating that recover picks the nearest folder first rather than the most specific error type.
 
-**Risks and tests.** This changes behavior: a `wrap` that catches errors from inside would now see fewer of them. That needs an owner decision and a changelog note. It also has to keep the layout-error fallback (`app.py:689-691`). Protected by `test_boundaries.py`, `test_cross_origin.py`, `test_layouts.py`, `test_public_contract.py`. **Size:** M. **Depends on:** none. Best done before R2.
+**Risks and tests.** This changes behavior: exceptions raised by a wrapper are now recovered instead of using the default mapping, which `test_recovery_covers_method_and_validation_errors_not_wrapper_errors` (`test_boundaries.py:165`) asserts today. That needs a changelog note. The current behavior is documented: the routing reference says exceptions raised by a wrapper skip `recover` (`apps/site/app/reference/routing/content.md:167`), so that page changes too. It also has to keep the layout-error fallback (`app.py:689-691`). Protected by `test_boundaries.py`, `test_cross_origin.py`, `test_layouts.py`, `test_public_contract.py`. **Size:** M. **Depends on:** none. Best done before R2.
 
 ### R2. Split `_endpoint_call` into named stages, with one Vary rule
 
@@ -65,7 +84,9 @@ async def to_response(exc: Exception, ctx: ErrorContext) -> Response: ...
 
 `_render_view_and_layouts` builds the `Response` by hand (`app.py:652-663`), duplicating `render_view_result` (`representations.py:523-545`). The hand-built copy skips setting `_rendered_body`/`_rendered_meta`, which `layouts.py:465-468` depends on. `layouts._render_markup` (`layouts.py:139-153`) duplicates the `__html__` handling in `extract_view_result` (`representations.py:502-518`).
 
-**Why it matters.** Readers can't see the request lifecycle at a glance. The Vary inconsistency is a latent cache bug: CDN caching depends on Vary being correct.
+**Why it matters.** Readers can't see the request lifecycle at a glance. The Vary rule is not a client-visible bug today: the first site runs on every matched response, adds to whatever is present, and its rule covers every case the narrower one does, so the final header always follows the first rule. The duplication still costs something: a wrapper sees the response before the first site runs, so it observes the narrower rule, and three copies of a rule that CDN caching depends on can drift.
+
+**Decided (owner): the Vary rule.** Add `Vary: Accept` exactly when the `Accept` header was consulted to produce the response. That is the first site's rule stated as a principle: a route with a single representation still negotiates and can answer 406, so its response depends on the header; a cached production route with one representation skips negotiation and does not. It also covers the 405, which consults `Accept` once R1 moves negotiation ahead of the method check. Every plain JSON endpoint therefore keeps sending `Vary: Accept`, as it does today.
 
 **Proposed shape.**
 
@@ -78,13 +99,13 @@ async def serve(route: CompiledRoute, request: Request) -> Response:
     result = await endpoint.call(request, ...)
     return await render(result, selected, route.layouts, request)
 
-def varies_by_accept(endpoint: Endpoint | None, endpoints: Mapping[str, Endpoint]) -> bool: ...
+def negotiate(...) -> Negotiation: ...   # records whether Accept was consulted; Vary is added from that one fact
 def to_markup(value: object, *, who: str) -> str: ...   # one __html__ coercion
 ```
 
 **Migration.**
 1. Add a Hypothesis test over representation counts, `skip_accept`, methods and error outcomes, asserting the `Vary` header in dev and built mode.
-2. Extract `varies_by_accept` and use it at all three sites.
+2. Record "Accept was consulted" where negotiation happens, add `Vary: Accept` from it before the response reaches any wrapper, and delete the three predicates.
 3. Extract `to_markup`.
 4. Make `_render_view_and_layouts` call `render_view_result`.
 5. Extract `negotiate` and `render`.
@@ -129,7 +150,7 @@ The layout-only `meta` parameter kind becomes an `extra_kinds` resolver rather t
 
 ### R4. A `_typing` module for type reflection
 
-**Problem.** `_unwrap_type` and `_substitute_typevars` live in `responses.py:254-318` and are imported by six modules. Union flattening is written three times: `params.py:684-692`, `representations.py:296-309` (recursion-guarded) and `openapi.py:202-226` (alias-expanding). Recover-annotation matching is written twice: at runtime (`app.py:248-271`) and for the schema (`openapi.py:432-486`, which re-reads the signature instead of calling `_recover_annotation`).
+**Problem.** `_unwrap_type` and `_substitute_typevars` live in `responses.py:254-318` and are imported by six modules. Union flattening is written three times: `params.py:684-692`, `representations.py:296-309` (recursion-guarded) and `openapi.py:202-226` (keeps `Annotated` metadata). Recover-annotation matching is written twice: at runtime (`app.py:248-271`) and for the schema (`openapi.py:432-486`, which re-reads the signature instead of calling `_recover_annotation`).
 
 **Why it matters.** When the runtime and the schema disagree about which recover matches, users get documentation that lies. Each copy handles aliases and recursion differently.
 
@@ -150,7 +171,12 @@ def recover_matches(error_or_type, annotation) -> bool   # shared by app and ope
 3. Swap in the shared implementations at each site.
 4. Drop the re-exports.
 
-**Risks and tests.** The three flatteners differ subtly: only one guards recursion, and only one expands generic aliases. Unifying them may change OpenAPI output. Protected by `test_openapi.py`, `test_outcomes.py` and `test_pydantic.py`. **Size:** S–M. **Depends on:** none.
+**Decided (owner): OpenAPI output.**
+
+- **Flattener unification must leave OpenAPI output byte-identical.** All three flatteners expand aliases (the two runtime copies through `_unwrap_type`, `responses.py:254-273`). The difference that matters is that the OpenAPI copy keeps `Annotated` metadata on each union member, which is how constraints reach the schema, while the runtime copies strip it. The shared `union_members` is therefore the metadata-preserving one plus the cycle guard, and runtime callers unwrap each member afterwards. Verify with a before/after comparison of the generated `openapi.json` for `apps/site` and `examples/htmx-incidents`.
+- **Recover matching follows the runtime.** Where the schema's matching (`openapi.py:466-485`) disagrees with what the runtime does (`app.py:287-303`), the schema changes, and each change is listed in the changelog as a fix.
+
+**Risks and tests.** The three flatteners differ subtly: only one guards recursion, and only one keeps `Annotated` metadata. Protected by `test_openapi.py`, `test_outcomes.py` and `test_pydantic.py`. **Size:** S–M. **Depends on:** none.
 
 ### R5. Reduce overlapping concepts (public API; needs owner decisions)
 
@@ -164,9 +190,39 @@ def recover_matches(error_or_type, annotation) -> bool   # shared by app and ope
 
 **Why it matters.** New users must learn several ways to do one thing. Internal names that differ from the public ones make the code harder to trace.
 
-**Proposed shape.** Keep one declaration style, `representation(mt)(view)`, plus the convenience shorthands. Deprecate `Representation`/`represent()`. Internally collapse `Declared` and `Bound` into one frozen type with an optional compiled view. Rename the internal fields to `guards`/`guard_groups`. Split `Boundary` internally into request and deploy views; keep the public dataclass unless the owner wants a breaking change. Move `recover_view` next to the error pipeline (R1).
+**Decided (owner).**
 
-**Migration.** Do the internal renames first, with no API change. Then deprecate the extra styles with warnings for one release. **Risks and tests.** Protected by the `typing/` contract and `test_representations.py`. **Size:** M. **Depends on:** R3 (for the representation types) and R1 (for `recover_view`'s home).
+- **`Representation` is the extension point and stays.** Its purpose is to let separate packages ship representations, for example a JSON:API `Document[T]`/`Collection[T]` envelope. App code rarely needs to construct one directly. It becomes the single declared type, and the decorators become sugar over it.
+- **`represent()` is removed outright**, with no warning cycle: the package is an alpha (`1.0.0a3`) and `represent()` appears in no guide, example or site route, only in tests.
+- **Structured bodies and structured error recovery ship as part of this effort**, as F1 and F2 below. They are not deferred.
+
+- **One public folder-settings object stays.** The owner wants a single "apply this config to this folder" object, so `Boundary` is not split in the public API.
+
+- **The name `Boundary` stays.** Every field configures the folder's whole subtree: `guards`, `recover`, `wrap` and `layouts` accumulate; `cross_origin` and `bundle` take the nearest value (`build.py:363-382`); and `segment` names the folder's own URL segment, which is part of every path beneath it. The routing reference and the class docstring should state how each field combines with its ancestors.
+
+**Proposed shape.** One public type that is also the decorator:
+
+```python
+class Representation[T]:
+    media_type: str
+    name: str
+    view: View[T] | None
+    def __call__(self, fn): ...   # attaches itself; same overloads as RepresentDecorator[T]
+
+def representation(media_type, *, name=None) -> Callable[[View[T]], Representation[T]]: ...
+represent_html = representation("text/html")
+```
+
+A package returns a `Representation[T]` and the app writes `@jsonapi.document(...)`. `DeclaredRepresentation` collapses into this public type; `BoundRepresentation` stays as the compiled form until R3 reshapes it. `SelectedRepresentation` is public (guards read it from `request.representation`) and is unchanged.
+
+Rename the internal guard fields to `guards`/`guard_groups`. No separate internal split of `Boundary` is planned: its fields already have disjoint readers (request hooks in `app.py`, `layouts.py` and `openapi.py`; `bundle` in `build.py`; `segment` in `_primitives.py`), and R2's `CompiledRoute` gathers the request hooks. Move `recover_view` next to the error pipeline (R1), where F2 generalizes it.
+
+**Migration.**
+1. Internal renames, with no API change.
+2. Make `Representation` callable and have `representation()` return it. Prove the callable-instance typing against `ty` in `tests/typing/` before anything else depends on it (unverified: not prototyped).
+3. Port the `represent(...)` tests and typing cases to the callable form, including the mismatched-view error at `typing/bad.py:271`, then delete `represent()` and `DeclaredRepresentation`.
+
+**Risks and tests.** Protected by the `typing/` contract and `test_representations.py`. **Size:** M. **Depends on:** R1 (for `recover_view`'s home). The representation steps no longer wait on R3, because the collapse is into the public type and leaves `BoundRepresentation` alone.
 
 ### R6. Fix inverted layers and leaky seams
 
@@ -183,7 +239,7 @@ def recover_matches(error_or_type, annotation) -> bool   # shared by app and ope
 - Move path-pattern helpers to `_paths.py`.
 - Add a typed attachment method, for example `Chano.attach_triggers(queues=..., schedules=..., dispatcher=...)`, with `LoadedQueue`/`LoadedSchedule`.
 - Move `EndpointASGIApp` beside the trigger code (R9).
-- Add an optional `FieldsBodyDecoder` protocol (`decode_fields(request, fields)`) checked structurally.
+- Add an optional public `FieldsBodyDecoder` protocol, checked structurally (owner agreed). Its method is `decode_fields(request, fields: Mapping[str, Any])`, mapping each field's name to its annotation, so the internal `Field` type stays private; the built-in decoder uses only the alias and annotation (`params.py:896-898`). Implementing it means "my values arrive as text", so the framework converts the result leniently, as it does for the built-in form decoder today (`params.py:613-619`). The parameters reference must state that.
 
 **Migration.** Each bullet is one independently verifiable commit. **Risks and tests.** Mostly no behavior change; the decoder change adds behavior for custom decoders. Protected by `test_body_decoders.py`, `test_params_form.py`, `test_routing.py` and `uv run ty check`. **Size:** S–M. **Depends on:** none (R9 completes the trigger part).
 
@@ -322,7 +378,7 @@ Workflow flow and step become two entries in a loop.
 
 **Proposed shape.** Split along those lines: `_discovery.py` (segments, classification, cache, `discover_app_files`), `_loader.py` (`load_module` and the `sys.modules` handling) and `_asgi.py` (synthetic requests, lifespan, `headers_from_scope`). R6 removes the `Boundary` late import. **Migration.** Mechanical moves, one module per commit. **Risks.** Import-order side effects in the loader. Protected by `test_directory_conventions.py` and `test_lazy.py`. **Size:** S. **Depends on:** none.
 
-### R11. Make function payloads reproducible and minimal
+### R11. Make function payloads reproducible and visible
 
 **Problem.**
 
@@ -330,7 +386,41 @@ Workflow flow and step become two entries in a loop.
 - **Whole-project payload.** Every function ships the whole project tree minus `IGNORE`/`ROOT_IGNORE` (`build.py:104-116`, copied at `build.py:1377-1381`), including `README.md` and `pyproject.toml`.
 - **Silently dropped data files.** `IGNORE` drops `*.db`/`*.sqlite*`, so an app that reads a bundled SQLite file breaks only in deploy.
 
-**Proposed shape.** Resolve the runtime packages through the lockfile, or pin them to versions recorded in the plan and shown by `--explain`. Make the source payload an explicit allowlist (the app dir, local packages reached by the trace, and `include`), and warn about ignored files that are referenced. **Risks.** Choosing pin versions is a product decision. Protected by `test_platform.py` and `test_function_sources.py`. **Size:** S–M. **Depends on:** R7.
+**Decided (owner): runtime pins.** Use the project's locked version of `vercel-runtime` and `vercel` when the lock has one; otherwise install exact versions pinned by the Chano release. `--explain` shows each version and which of the two sources it came from. The fallback matters in practice: the build exports the lock with `--no-dev` (`_vendor.py:86-98`), so a project that lists these packages only in a dev group, as this repository does, gets unpinned versions today.
+
+**Decided (owner): payload contents.** The allowlist this report first proposed is dropped. Files that no import reaches (templates, content, data, a SQLite file) often have to ship, file reads cannot be traced, and an allowlist would make unlisted files go missing only in deploy.
+
+- **Ship the project directory by default.** That is today's unit and it stays. No rule is keyed on file type: the `*.db`/`*.sqlite*` exclusions go, and so does `uv.lock`.
+- **A short structural exclusion list.** Dot-entries, `__pycache__` and `*.pyc`, `node_modules`, the build output, and the root `public/`, `dist/` and `tests/` directories. The existing exception stays: a root directory that a traced import reaches is copied as an application package (`build.py:983-995`).
+- **One adjustable list in `pyproject.toml`.** `[tool.chano] exclude = [...]` takes gitignore-style patterns relative to the project directory. The defaults are its first entries, so a `!pattern` restores anything, including a default exclusion.
+- **`.gitignore` is not applied.** A file that git ignores is often needed at runtime.
+- **Not in scope.** Per-function file selection: every function keeps receiving the same copy.
+
+**Decided (owner): visibility.** It must be obvious what ships.
+
+- The build summary states how many project files shipped, their total size, and how many paths each exclusion rule removed.
+- A listing shows every included and excluded path with the rule responsible, with a JSON form for automation.
+- The build warns about large project files, because each one counts against every function's size limit.
+
+**Prior art (researched for this decision; summarized from primary docs, not re-checked here).** Shipping the tree minus an ignore list is the common model: Vercel CLI uploads (`.vercelignore`), Docker (`.dockerignore`), Serverless Framework (`package.patterns`) and AWS SAM's Python builder. Next.js and Netlify trace or allowlist instead, and Next.js documents that tracing can miss files chosen at runtime. Vercel declined to apply `.gitignore` to CLI uploads ([issue](https://github.com/vercel/vercel/issues/10187)).
+
+**Proposed shape.** Resolve the runtime packages as decided above. Replace `IGNORE` and `ROOT_IGNORE` (`build.py:114-126`) with one ordered pattern list built from the defaults plus `exclude`, and have the plan record, for each project path, whether it ships and which pattern decided it. The summary, the listing and `--explain` all read that record.
+
+**Migration.**
+1. Add observable tests through `chano build`: a root-level data file and a SQLite file ship; an `exclude` pattern removes a file; a `!` pattern restores a default exclusion; the listing names the deciding rule.
+2. Introduce the pattern list with today's exclusions as its defaults, so the output is unchanged.
+3. Remove the SQLite and `uv.lock` entries and add the `exclude` setting.
+4. Add the summary line, the listing and the large-file warning.
+5. Pin the runtime packages and show their source in `--explain`.
+6. Rewrite the payload paragraph in the configuration reference (`apps/site/app/reference/configuration_and_cli/content.md:102`) and the import-failure hint that mentions database files (`build.py:1373-1378`).
+
+**Risks and tests.**
+
+- **A later stage can still remove a file.** Vercel documents that `.vercelignore` can strip files from prebuilt output at deploy time ([ignored files](https://vercel.com/docs/builds/build-features#ignored-files-and-folders)). Spike it against a real deployment; if confirmed, the build warns when a `.vercelignore` pattern matches a shipped file (unverified: not yet tested).
+- **Naming.** `include` already means distribution names in `[tool.chano]` and `RouteConfig`, so `exclude` for file patterns is not its opposite. The configuration reference must say so plainly.
+- **Dot-entries stay excluded by default,** which keeps `.env` files out of functions.
+
+Protected by `test_platform.py` and `test_function_sources.py`. **Size:** M. **Depends on:** R7.
 
 ## Tests
 
@@ -362,36 +452,159 @@ Workflow flow and step become two entries in a loop.
 
 **Size:** M. **Depends on:** none. Do it first.
 
+## Features shipped with this effort
+
+These came out of the discussion of this report's open questions. They are features, not refactors, but the owner wants them built while the refactors that enable them are fresh, so they are scheduled in the recommended order rather than deferred.
+
+**What exists today.** The outcomes guide already documents envelopes and Problem Details as `Outcome`/`Failure` subclasses, for example `ApiCreated[T](Created[Document[T]])` and `ApiNotFound(NotFound[Problem])` with `media_type = "application/problem+json"`, and OpenAPI documents both (`apps/site/app/guides/outcomes/content.md:79-112`). That works per handler: each handler must return the envelope class, and it covers only failures the handler itself declares. F1 and F2 are the declarative counterparts: F1 applies an envelope per representation without changing the handler's return type, and F2 applies an error format per folder, including validation errors and failures the framework raises. Their guides should say when to use which.
+
+### F1. Structured representations
+
+**Problem.** A view must return `str | SupportsHtml | Rendered` (`representations.py:90`), so an envelope package has to serialize its own JSON. OpenAPI documents every representation that has a view as `{"type": "string"}` (`openapi.py:306-313`, `openapi.py:659-667`), so a `Document[T]` envelope has no schema.
+
+**Requirement (owner).** A structured representation must be documented in OpenAPI as a structured response type.
+
+**Proposed shape.** A second, explicit kind of callable on `Representation` (owner agreed to an explicit parameter rather than inferring the kind from the return annotation; the name `shape` is a placeholder):
+
+```python
+Representation("text/html", view=incident_page)                  # markup, documented as a string
+Representation("application/vnd.api+json", shape=to_document)    # returns Document[T]; encoded and documented
+```
+
+- A shape takes the payload plus the same injected parameters a view can take, and returns an object.
+- The framework encodes the result with the JSON encoder it already uses for plain payloads.
+- OpenAPI takes the schema from the shape's return annotation, substituting the handler's payload type for a generic envelope.
+- Exactly one of `view` and `shape` may be set. A `str`-returning callable for a JSON media type stays unambiguous: `view` means pre-serialized text, `shape` means a JSON string.
+
+**Migration.**
+1. Add observable tests in dev and built mode: a generic envelope shape on a route returns the encoded envelope, and `/openapi.json` shows the envelope schema under the representation's media type.
+2. Add `shape` to `Representation` and the encode path.
+3. Replace the two `view_endpoint is None` branches in `openapi.py` with one question asked of the representation: "what type do you serialize for this payload type?"
+4. Add typing cases: a markup view passed as `shape` and a shape whose payload type differs from the handler's are both type errors.
+5. Document it in the representations guide, aimed at package authors.
+
+**Risks and tests.** Typevar substitution for generic envelopes relies on the R4 helpers. Layouts apply to markup only and must skip shaped responses. Protected by `test_representations.py`, `test_openapi_media_type.py` and `typing/`. **Size:** M. **Depends on:** R5 (callable `Representation`) and R4.
+
+### F2. Structured error recovery
+
+**Problem.** A package can ship a plain `Recover` that returns `application/problem+json`, but three things stop that being a usable mechanism:
+
+- **OpenAPI can't document it.** A recover rewrites a documented failure only when both its parameter and its return annotation have a fixed status (`openapi.py:445-450`). "Every failure becomes a Problem" therefore leaves `ErrorDetail` in the schema.
+- **No gating on one media type while answering with another.** `recover_view` fires only when the selected media type equals its own and responds with that same type (`layouts.py:68`, `layouts.py:81`). Problem JSON needs "selected `application/json`, respond `application/problem+json`".
+- **Some errors never reach recover.** That is R1.
+
+**Requirement (owner).** Some mechanism that hooks into error recovery must cover a case like Problem JSON. It does not have to be `Representation`.
+
+**Proposed shape.** A recover constructor that declares its body type, as the structured sibling of `recover_view`:
+
+```python
+recover_as(
+    to_problem,                                  # (Failure[Any], ...) -> Problem
+    media_type="application/problem+json",       # what the response is sent as
+    when=("application/json",),                  # which selected representations it applies to
+) -> Recover
+```
+
+`recover_view` becomes the markup case of the same constructor. OpenAPI applies the declared body type and media type to every failure the recover matches, keeping each failure's own status.
+
+**Migration.**
+1. Add observable tests in dev and built mode: a boundary using `recover_as` turns a handler `Failure`, a validation error and an unhandled exception into the declared body and media type, leaves HTML requests alone, and `/openapi.json` shows the declared schema for each documented failure status.
+2. Add `recover_as` beside the R1 error pipeline and re-express `recover_view` through it.
+3. Extend the shared recover matching from R4 to carry the schema rewrite, so the runtime and the schema keep one implementation.
+4. Document it in the outcomes guide and the routing reference.
+
+**Decided with R1.** A `when=` gate never applies to a 406, which has no selected representation. For an unmatched 404, which has no route, F3 defines what is selected.
+
+**Risks and tests.** Protected by `test_boundaries.py`, `test_openapi.py`, `test_outcomes.py` and `packages/chano-htmx/tests/test_errors.py` (which uses `recover_view`). **Size:** M. **Depends on:** R1 and R4.
+
+### F3. Build-time not-found page
+
+**Problem.** An unmatched path is answered differently in each mode. In dev, Chano raises `NotFound` and sends the default JSON, with no recover and no wrappers (`app.py:631`). When deployed, no Chano function runs: the generated `config.json` has only per-route rewrites after the filesystem check (`build.py:951`), so the platform's own 404 is served. An app cannot give its site a not-found page.
+
+**Requirement (owner).** Root recover produces the not-found response without a function invocation per stray URL. Serve HTML and JSON if that is possible statically; if only one variant is possible, HTML. Handlers that return or raise `NotFound` themselves are unaffected and keep their own format.
+
+**Proposed shape.**
+
+- **Build.** Run root recover for `NotFound` once per variant (HTML and JSON) and emit the bodies as static files. Add routes in the Build Output `error` phase that serve them with status 404.
+- **Variants without a function.** The build already picks a prerendered variant by `Accept` using static `has`/`missing` route conditions (`_negotiated_prerender_rules`, `build.py:794-807`). The same mechanism can send a request whose `Accept` asks for JSON to the JSON file and everything else, including a browser's long `Accept` value, to the HTML file. This is an approximation of negotiation, not RFC 9110 selection: there is no fallback function to handle weighted values.
+- **Dev.** Serve root recover's output for an unmatched path, so both modes return the same bodies.
+- **Wrappers.** Root wrappers still do not run for an unmatched 404, as the routing reference already states.
+- **No root recover for `NotFound`.** Nothing is emitted and the platform's 404 stays, as today.
+
+**Spike first (unverified).** The Build Output API documents an `error` routing phase that is checked "after error (500, 404, etc.)" ([configuration reference](https://vercel.com/docs/build-output-api/configuration)). Not yet tested: that a static file served from that phase keeps the 404 status, which `has` value operators are available there beyond the `inc` the build uses now, and how it behaves under `base_path`. If the spike fails for variants, ship HTML only.
+
+**To define during the work.** Which representation counts as selected for an unmatched path, since gated hooks such as `recover_view` read `request.representation`. Proposed: negotiate the request's `Accept` against the media types that root recover hooks declare, plus JSON.
+
+**Migration.**
+1. Run the spike against a real deployment and record the result here.
+2. Add observable tests in dev and built mode: an unmatched path returns root recover's HTML with status 404, a JSON `Accept` gets the JSON body, and an app with no root recover is unchanged.
+3. Emit the files and the `error`-phase routes; make dev serve the same output.
+4. Document it in the routing reference, including the `Accept` approximation and that wrappers do not run.
+
+**Risks and tests.** A not-found page that depends on request data cannot be rendered at build time; the build should fail with the same kind of message a failed prerender gives (`build.py:773-776`). Protected by `test_assets_and_isr.py`, `test_platform.py` and `apps/site/tests/test_site.py` (`test_asset_and_not_found`). **Size:** M. **Depends on:** R1. It adds to `_plan_routes`, which R7 later moves.
+
+### F4. Multipart form uploads (buffered)
+
+**Problem.** There is no `multipart/form-data` parser; the parameters reference says so (`apps/site/app/reference/parameters_and_validation/content.md:100`), and such a request gets a 415. A browser form with a file input cannot post to a Chano handler.
+
+**Requirement (owner).** Add it as part of this effort if the scope fits a single task. The scope below is cut to make that true.
+
+**In scope.**
+
+- A `MultipartBodyDecoder` for `multipart/form-data` that implements `BodyDecoder` and R6's `FieldsBodyDecoder`, so text fields get the same lenient per-field conversion as URL-encoded forms.
+- A small public upload type carrying `filename`, `content_type` and the bytes, usable as a handler parameter and as `list[...]` for repeated fields.
+- OpenAPI documents an upload field as a binary string under `multipart/form-data`.
+- The whole body is read into memory. That fits the platform, which caps a function's request body (unverified: the exact limit was not checked for this report).
+
+**Out of scope.** Streaming parts to disk or to a handler, per-part size limits, and nested multipart. A handler that needs a large upload keeps using `request.stream()`.
+
+**Decided (owner).**
+
+- **Parser: standard library.** Chano's only runtime dependency is `msgspec`, and it stays that way. The `email` parser reads the buffered body. This rests on a spike that round-trips binary parts byte for byte (unverified: not yet tested).
+- **Opt-in.** Apps register it with `Chano(body_decoders=[MultipartBodyDecoder()])`. A handler that declares an upload parameter without it fails at load time with an error naming the decoder. The reason: the request-body schema lists every registered decoder's media type for each body-taking operation (`openapi.py:608-623`), so registering it by default would add `multipart/form-data` to every existing app's schema.
+
+**Migration.**
+1. Spike the parser on binary and non-ASCII filenames; record the result here.
+2. Add observable tests in dev and built mode: a form with text fields and a file binds both, repeated files bind as a list, a malformed body is a 422, and `/openapi.json` shows the binary field.
+3. Add the upload type, the decoder and the OpenAPI rule.
+4. Add typing cases and replace the "no built-in parser" sentence in the parameters reference.
+
+**Risks and tests.** If the spike fails, the parser choice reopens and the task may no longer be a single one; stop and report rather than widen it. Protected by `test_body_decoders.py`, `test_params_form.py`, `test_openapi.py` and `typing/`. **Size:** M. **Depends on:** R6 (`FieldsBodyDecoder`).
+
 ## Follow-up features (not refactors)
 
 - `chano new` scaffold.
-- Multipart and file uploads (would use R6's decoder protocol).
 - A public `chano.testing` client for app authors, which R12's single driver could become.
 
 ## Recommended order
 
 1. **R12 test infrastructure** and **R4 `_typing`**: cheap, and they protect everything after them.
-2. **R6 layering** and **R10 `_primitives` split**: mechanical, and they unblock R9.
-3. **R1 error pipeline**: needs an owner decision on `wrap` semantics; highest user-visible value.
-4. **R2 request stages**, then **R3 `Endpoint`/layouts**.
-5. **R7 build phases/package**, then **R9 trigger kinds**, then **R8 manifest**, then **R11 payloads**.
-6. **R5 concept consolidation**: last, because it touches public API and benefits from R1 and R3.
+2. **R6 layering** and **R10 `_primitives` split**: mechanical, and they unblock R9. Then **F4 multipart uploads**, which needs only R6's decoder protocol.
+3. **R1 error pipeline**: needs an owner decision on `wrap` semantics; highest user-visible value. Then **F2 structured error recovery** and **F3 build-time not-found page**, which build directly on it. Run F3's deployment spike early, since it decides whether F3 ships both variants.
+4. **R5 representation steps** (callable `Representation`, remove `represent()`), then **F1 structured representations**. These need only R4, so they do not wait for R2 or R3.
+5. **R2 request stages**, then **R3 `Endpoint`/layouts**.
+6. **R7 build phases/package**, then **R9 trigger kinds**, then **R8 manifest**, then **R11 payloads**.
+7. **R5 remainder** (guard renames, per-field `Boundary` docs): last, because the renames benefit from R3.
 
-The request-path track (R1–R5) and the build track (R7–R11) touch different modules and can proceed in parallel after step 2.
+The request-path track (R1–R5, F1–F4) and the build track (R7–R11) touch different modules and can proceed in parallel after step 2.
 
 ## Summary
 
 | ID | Refactor | Area | Size | Depends on | Behavior change? |
 |---|---|---|---|---|---|
-| R1 | One error pipeline | request | M | — | Yes (recover covers 403/404/406/wrap) |
+| R1 | One error pipeline | request | M | — | Yes (recover covers 403/405 views/406/wrapper errors; dev 404) |
 | R2 | Named request stages, one Vary rule | request | M | R1 | Possible Vary fixes |
 | R3 | Deep `Endpoint`, layouts via one compiler | request | L | R4, R2 | No |
-| R4 | `_typing` module | request/openapi | S–M | — | Possibly OpenAPI output |
-| R5 | Consolidate representations/guards/Boundary | public API | M | R1, R3 | Deprecations |
-| R6 | Fix cycles, typed triggers, decoder protocol | core | S–M | — | Custom form decoders |
+| R4 | `_typing` module | request/openapi | S–M | — | OpenAPI only where it disagreed with runtime recover matching |
+| R5 | Consolidate representations/guards/Boundary | public API | M | R1 | Yes (`represent()` removed; `Representation` callable) |
+| R6 | Fix cycles, typed triggers, decoder protocol | core | S–M | — | New public `FieldsBodyDecoder`; custom form decoders |
 | R7 | `plan_build` phases, `build/` package, `--app` | build | L | R12 | `--app` for build |
 | R8 | Typed function manifest, one entrypoint | build/runtime | M–L | R7, R9 | Output layout |
 | R9 | Trigger-kind abstraction | queues/schedules | M | R6 | No |
 | R10 | Split `_primitives.py` | core | S | — | No |
-| R11 | Reproducible, minimal payloads | build | S–M | R7 | Pins, payload contents |
+| R11 | Reproducible, visible payloads | build | M | R7 | Runtime pins; SQLite files and `uv.lock` now ship; new `exclude` setting |
 | R12 | Test infrastructure and coverage | tests | M | — | No |
+| F1 | Structured representations (`shape`) | public API/openapi | M | R5, R4 | New feature |
+| F2 | Structured error recovery (`recover_as`) | public API/openapi | M | R1, R4 | New feature |
+| F3 | Build-time not-found page | request/build | M | R1 | New feature |
+| F4 | Multipart form uploads (buffered) | request/openapi | M | R6 | New feature |
