@@ -4,11 +4,13 @@ import asyncio
 import json
 import subprocess
 import sys
+import types
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from chano import Chano
 
@@ -118,6 +120,20 @@ def make_dist(
         record_lines.append(f"{dist_info}/top_level.txt,,")
     files[f"{dist_info}/RECORD"] = "\n".join(record_lines) + "\n"
     return files
+
+
+def simulate_missing_packages(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
+    """Make ``import name`` raise ``ImportError`` for the rest of the test, as
+    if the package were not installed (for example ``"vercel.queue"``)."""
+    for name in names:
+        monkeypatch.setitem(sys.modules, name, None)
+
+
+def stub_importable_module(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Make ``import name`` succeed with an empty module for the rest of the
+    test, standing in for a third-party dependency that a project file imports
+    and the fake dependency store provides."""
+    monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
 
 
 def invoke(

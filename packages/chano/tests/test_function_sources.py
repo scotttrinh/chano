@@ -86,7 +86,7 @@ def test_project_index_can_be_imported_by_deployed_routes(
     ["_chano_entrypoint.py", "_chano_entrypoint/__init__.py", "vc__handler__python.py"],
 )
 def test_generated_module_conflicts_fail_without_overwriting_source(
-    tmp_path, isolated_project_imports, stub_build_install, name
+    tmp_path, isolated_project_imports, offline_build, name
 ):
     project = write_project(
         tmp_path / "project",
@@ -96,14 +96,13 @@ def test_generated_module_conflicts_fail_without_overwriting_source(
             name: "VALUE = 42",
         },
     )
-    stub_build_install()
     with pytest.raises(ValueError, match="reserved"):
-        build(project, output=tmp_path / "output")
+        build(project, output=tmp_path / "output", **offline_build())
     assert (project / name).read_text() == "VALUE = 42"
 
 
 def test_function_source_excludes_local_database_and_build_artifacts(
-    tmp_path, isolated_project_imports, stub_build_install
+    tmp_path, isolated_project_imports, offline_build
 ):
     artifacts = [
         "pulse.db",
@@ -124,8 +123,7 @@ def test_function_source_excludes_local_database_and_build_artifacts(
             **dict.fromkeys(artifacts, "local state"),
         },
     )
-    stub_build_install()
-    output = build(project, output=tmp_path / "output")
+    output = build(project, output=tmp_path / "output", **offline_build())
     for name in ("index", "other"):
         function = output / "functions" / f"{name}.func"
         assert (function / "templates/receipt.txt").read_text() == "Your receipt"

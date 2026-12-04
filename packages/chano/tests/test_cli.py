@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import io
+import json
 import re
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -165,3 +168,36 @@ def test_schedule_run_prints_non_json_results(tmp_path, result, expected):
     )
     assert (project / "ran").is_file()
     assert command.stdout == expected
+
+
+def test_cli_lists_queue_consumers_and_sends_a_local_message(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, isolated_project_imports: Any
+):
+    project = write_project(
+        tmp_path,
+        {
+            "pyproject.toml": '[project]\nname = "qcli"\nversion = "0.1.0"\n',
+            "app/jobs/queue.py": (
+                "import msgspec\n"
+                "from chano import QueueConfig\n"
+                'queue = QueueConfig(topic="jobs", consumer="worker")\n'
+                "class Job(msgspec.Struct):\n"
+                "    name: str\n"
+                "def CONSUME(job: Job):\n"
+                '    return {"ran": job.name}\n'
+            ),
+        },
+    )
+    app_arg = str(project / "app")
+    cli_main(["queue", "list", "--app", app_arg])
+    listed = capsys.readouterr().out
+    assert "jobs" in listed
+    assert "consumer=worker" in listed
+    assert "function=_queues/jobs" in listed
+
+    cli_main(["queue", "send", "jobs", '{"name": "alpha"}', "--app", app_arg])
+    assert json.loads(capsys.readouterr().out) == {"ran": "alpha"}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"name": "beta"}'))
+    cli_main(["queue", "send", "jobs", "-", "--consumer", "worker", "--app", app_arg])
+    assert json.loads(capsys.readouterr().out) == {"ran": "beta"}

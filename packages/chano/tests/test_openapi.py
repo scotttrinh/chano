@@ -7,10 +7,10 @@ from chano import (
     Depends,
     HTTPBearer,
     create_app,
-    create_route_app,
     openapi,
 )
 from chano.build import build
+from chano.routing import create_route_app
 from chano.status import (
     Forbidden,
     NotFound,
@@ -38,10 +38,7 @@ class SecretReply(msgspec.Struct):
 """
 
 
-def test_include_in_schema_false(
-    tmp_path, isolated_project_imports, stub_build_install
-):
-    stub_build_install()
+def test_include_in_schema_false(tmp_path, isolated_project_imports, offline_build):
     project = tmp_path / "hiding"
     write_project(
         project,
@@ -84,7 +81,7 @@ def test_include_in_schema_false(
     assert reply.json() == {"ok": True}
     assert client("POST", "/internal/abc", json={}).status_code == 422
 
-    output = build(project, platform=None)
+    output = build(project, platform=None, **offline_build())
     built = json.loads((output / "static" / "openapi.json").read_text())
     assert (built["paths"], built["components"]) == (
         schema["paths"],
@@ -426,9 +423,8 @@ def test_same_named_dynamic_paths_share_all_operations():
 
 
 def test_differently_named_single_and_catchall_gets_keep_their_paths_and_parameters(
-    tmp_path, isolated_project_imports, stub_build_install
+    tmp_path, isolated_project_imports, offline_build
 ):
-    stub_build_install()
     write_project(
         tmp_path,
         {
@@ -444,7 +440,7 @@ def test_differently_named_single_and_catchall_gets_keep_their_paths_and_paramet
     assert schema.status_code == 200
     paths = schema.json()["paths"]
     assert set(paths) == {"/pages/{slug}", "/pages/{rest}"}
-    built = build(tmp_path, platform=None)
+    built = build(tmp_path, platform=None, **offline_build())
     assert json.loads((built / "static/openapi.json").read_bytes())["paths"] == paths
     for name in ("slug", "rest"):
         assert paths[f"/pages/{{{name}}}"]["get"]["parameters"] == [

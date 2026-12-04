@@ -24,9 +24,8 @@ from tests.helpers import (
 
 
 def test_pydantic_openapi_dev_and_build(
-    tmp_path, isolated_project_imports, stub_build_install
+    tmp_path, isolated_project_imports, offline_build
 ):
-    stub_build_install()
     project = tmp_path / "pydantic_openapi_app"
     (project / "app" / "orders").mkdir(parents=True)
     (project / "app" / "ping").mkdir(parents=True)
@@ -89,7 +88,7 @@ def GET() -> Pong:
     assert dev_res.status_code == 200
     dev_schema = dev_res.json()
 
-    built = build(project, platform=None)
+    built = build(project, platform=None, **offline_build())
     openapi_file = built / "static" / "openapi.json"
     build_schema = json.loads(openapi_file.read_text())
     assert build_schema == dev_schema

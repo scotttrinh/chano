@@ -7,7 +7,6 @@ import pytest
 from chano import _report as report_module
 from chano import create_app
 from chano.build import build
-from chano.cli import main
 from tests.helpers import (
     EXAMPLE,
     FULLSTACK,
@@ -201,7 +200,7 @@ def test_rebuild_preserves_nested_public_and_tests_modules(tmp_path):
 
 
 def test_build_size_limits_identify_the_oversized_function_and_package(
-    tmp_path, isolated_project_imports, stub_build_install, monkeypatch
+    tmp_path, isolated_project_imports, offline_build, monkeypatch
 ):
     project = write_project(
         tmp_path,
@@ -213,12 +212,12 @@ def test_build_size_limits_identify_the_oversized_function_and_package(
             ),
         },
     )
-    stub_build_install(
+    offline = offline_build(
         make_dist("images", "images", extra_files={"images/banner.jpg": "x" * 8192})
     )
     monkeypatch.setattr(report_module, "SIZE_WARN_BYTES", 4096)
     with pytest.warns(UserWarning, match="index.*warning threshold.*images"):
-        build(project)
+        build(project, **offline)
     published = project / ".vercel/output"
     prior_files = {
         p.relative_to(published): p.read_bytes()
@@ -227,7 +226,7 @@ def test_build_size_limits_identify_the_oversized_function_and_package(
     }
     monkeypatch.setattr(report_module, "SIZE_LIMIT_BYTES", 4096)
     with pytest.raises(RuntimeError, match="index.*limit.*images"):
-        build(project)
+        build(project, **offline)
     assert {
         p.relative_to(published): p.read_bytes()
         for p in published.rglob("*")
@@ -305,7 +304,7 @@ def test_build_bundle_route_config_conflict(
     ],
 )
 def test_invalid_function_settings_identify_source(
-    tmp_path, isolated_project_imports, stub_build_install, key, value, filename, source
+    tmp_path, isolated_project_imports, offline_build, key, value, filename, source
 ):
     write_project(
         tmp_path,
@@ -315,14 +314,13 @@ def test_invalid_function_settings_identify_source(
             f"app/{filename}": source.format(setting=f"{key}={value!r}"),
         },
     )
-    stub_build_install()
     with pytest.raises(ValueError, match=rf"{re.escape(filename)}.*`{key}`"):
-        build(tmp_path)
+        build(tmp_path, **offline_build())
 
 
 @pytest.mark.parametrize("target", ["api/items/item_id_", "api/items/[item_id]"])
-def test_cli_explains_route_by_directory_or_function_name(
-    tmp_path, isolated_project_imports, stub_build_install, monkeypatch, capsys, target
+def test_explain_accepts_route_directory_or_function_name(
+    tmp_path, isolated_project_imports, offline_build, capsys, target
 ):
     write_project(
         tmp_path,
@@ -331,14 +329,12 @@ def test_cli_explains_route_by_directory_or_function_name(
             "app/api/items/item_id_/route.py": "def GET(item_id: int): return item_id",
         },
     )
-    stub_build_install()
-    monkeypatch.chdir(tmp_path)
-    main(["build", "--explain", target])
+    build(tmp_path, explain=target, **offline_build())
     assert "Explain api/items/[item_id]:" in capsys.readouterr().out
 
 
 def test_wrong_route_export_is_rejected_by_dev_and_build(
-    tmp_path, isolated_project_imports, stub_build_install
+    tmp_path, isolated_project_imports, offline_build
 ):
     write_project(
         tmp_path,
@@ -347,15 +343,14 @@ def test_wrong_route_export_is_rejected_by_dev_and_build(
             "app/route.py": "route = None\ndef GET(): return 1\n",
         },
     )
-    stub_build_install()
     with pytest.raises(TypeError, match=r"route.*route\.py.*RouteConfig"):
         create_app(tmp_path / "app")
     with pytest.raises(TypeError, match=r"route.*route\.py.*RouteConfig"):
-        build(tmp_path)
+        build(tmp_path, **offline_build())
 
 
 def test_only_route_export_controls_dev_and_build(
-    tmp_path, isolated_project_imports, stub_build_install
+    tmp_path, isolated_project_imports, offline_build
 ):
     write_project(
         tmp_path,
@@ -369,10 +364,9 @@ def test_only_route_export_controls_dev_and_build(
             ),
         },
     )
-    stub_build_install()
     got = make_client(create_app(tmp_path / "app"))("GET", "/")
     assert (got.status_code, got.json()) == (200, {"ok": True})
-    out = build(tmp_path)
+    out = build(tmp_path, **offline_build())
     assert "maxDuration" not in json.loads(
         (out / "functions/index.func/.vc-config.json").read_bytes()
     )

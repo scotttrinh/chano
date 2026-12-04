@@ -26,6 +26,8 @@ The [[apps/site/tests/inventory.json|reader-facing inventory]] defines the docum
 
 [[packages/chano/src/chano/build.py#emit_build|Emission]] stages project code and dependencies once, then links them into each function. Build and import checks run against the staged tree; `.vercel/output` is replaced only after that tree is complete.
 
+A caller of [[packages/chano/src/chano/build.py#build]] may supply a directory of installed distributions in place of the uv install, and may turn off the import check. The build then needs no lockfile or network and vendors exactly what that directory holds.
+
 The [[packages/chano/src/chano/_vendor.py#DEFAULT_PYTHON|default build target]] pins the Python patch used for dependency selection and native import checks. The [[packages/chano/src/chano/build.py#_base_vc_config|function runtime identifier]] specifies only the major and minor version. Vercel manages the deployed patch.
 
 [[packages/chano/src/chano/_trace.py#resolve_distributions|Dependency tracing]] selects third-party distributions per function, not individual application source files. The `include` field on a typed declaration covers imports the tracer cannot see; a bundle merges includes from its member routes. Turning tree shaking off packages the entire dependency store.

@@ -226,6 +226,11 @@ class BuildPlan:
     """Sorted ``(path, hash)`` pairs for ``public/`` written into function bundles."""
     route_map: tuple[tuple[str, str], ...] = ()
     """Ordered ``(url_path, target)`` route-to-function mapping."""
+    dependency_store: Path | None = None
+    """Directory of installed distributions to vendor from, or None to install
+    the project's locked dependencies with uv."""
+    check_imports: bool = True
+    """Whether emission runs the build-time import check on each function."""
 
 
 def _function_settings(source: _FunctionSettings) -> dict[str, object]:
@@ -964,9 +969,13 @@ def plan_build(
     python: str = DEFAULT_PYTHON,
     platform: str | None = DEFAULT_PLATFORM,
     output: str | Path | None = None,
+    dependency_store: str | Path | None = None,
+    check_imports: bool = True,
 ) -> BuildPlan:
     """Discover ``project_dir``'s routes and plan its build, leaving the output
     directory untouched.
+
+    ``dependency_store`` and ``check_imports`` are described on ``build``.
 
     Imports every route module, so route code runs now, during planning,
     rather than during emission. Routes are assumed not to modify the
@@ -1238,6 +1247,10 @@ def plan_build(
         schedules=schedule_entries,
         asset_manifest=asset_manifest,
         route_map=route_map,
+        dependency_store=(
+            Path(dependency_store).resolve() if dependency_store is not None else None
+        ),
+        check_imports=check_imports,
     )
 
 
@@ -1392,13 +1405,17 @@ def _emit_staged(
         _dump_json(dict(plan.asset_manifest), indent=2)
     )
     store_dir = work / "store"
-    _install_dependencies(
-        plan.workspace_root,
-        store_dir,
-        plan.python,
-        plan.platform,
-        plan.package,
-    )
+    if plan.dependency_store is not None:
+        # Copied, not used in place: functions hard-link out of the store.
+        shutil.copytree(plan.dependency_store, store_dir)
+    else:
+        _install_dependencies(
+            plan.workspace_root,
+            store_dir,
+            plan.python,
+            plan.platform,
+            plan.package,
+        )
     store = index_store(store_dir)
     all_distributions = tuple(store.distributions)
     reports: list[FunctionReport] = []
@@ -1444,7 +1461,10 @@ def _emit_staged(
         )
 
     _report_functions(reports, store, route_map=plan.route_map, explanation=explanation)
-    _check_function_imports(plan.platform, plan.python, plan.workspace_root, func_dirs)
+    if plan.check_imports:
+        _check_function_imports(
+            plan.platform, plan.python, plan.workspace_root, func_dirs
+        )
 
     _write_static(plan, output / "static")
     config_json: dict[str, object] = {"version": 3, "routes": list(plan.routes)}
@@ -1460,14 +1480,32 @@ def build(
     platform: str | None = DEFAULT_PLATFORM,
     output: str | Path | None = None,
     explain: str | None = None,
+    dependency_store: str | Path | None = None,
+    check_imports: bool = True,
 ) -> Path:
     """Build ``project_dir`` into ``output`` (default ``.vercel/output``) and
     return that path.
 
     Pass ``platform=None`` to vendor dependencies for the current machine,
     which makes the output runnable locally (used by the tests).
+
+    Pass ``dependency_store`` to vendor from a directory of already-installed
+    distributions (the layout ``uv pip install --target`` produces) instead of
+    resolving and installing the project's locked dependencies. The build then
+    runs without uv, a lockfile, or network access, and vendors exactly what
+    the directory holds: nothing checks it against the project's dependencies.
+
+    Pass ``check_imports=False`` to skip the build-time import check, for
+    example when the store is not meant to be importable on this machine.
     """
     return emit_build(
-        plan_build(project_dir, python=python, platform=platform, output=output),
+        plan_build(
+            project_dir,
+            python=python,
+            platform=platform,
+            output=output,
+            dependency_store=dependency_store,
+            check_imports=check_imports,
+        ),
         explain=explain,
     )
