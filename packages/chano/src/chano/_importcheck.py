@@ -7,6 +7,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from chano._errors import BuildFailedError
 from chano._vendor import _VENDOR_SETUP_SOURCE, ENTRYPOINT_MODULE
 
 _PLATFORM_ALIASES: Mapping[str, tuple[str, str]] = {
@@ -131,6 +132,17 @@ def _parse_import_check_error(stderr: str) -> tuple[str | None, str] | None:
     return None
 
 
+class ImportCheckError(BuildFailedError):
+    """A built function failed to import its entrypoint."""
+
+    def __init__(
+        self, message: str, *, module: str | None = None, hint: str | None = None
+    ) -> None:
+        super().__init__(message, hint=hint)
+        self.module = module
+        """The module that could not be found, when the failure names one."""
+
+
 def _check_one_function(name: str, func_dir: Path, interpreter: Path) -> None:
     """Import the generated entrypoint in an isolated target subprocess."""
     result = subprocess.run(
@@ -157,14 +169,16 @@ def _check_one_function(name: str, func_dir: Path, interpreter: Path) -> None:
             if missing
             else detail or "ImportError"
         )
-        raise RuntimeError(
-            f"Build-time import check failed for function {name!r}: "
-            f"{reason}. "
-            "Add the missing distribution to `[tool.chano] include` in "
-            "pyproject.toml or `include` on the module's typed declaration."
+        raise ImportCheckError(
+            f"Build-time import check failed for function {name!r}: {reason}.",
+            module=missing,
+            hint=(
+                "Add the missing distribution to `[tool.chano] include` in "
+                "pyproject.toml or `include` on the module's typed declaration."
+            ),
         )
     detail = (result.stderr or result.stdout).strip()
-    raise RuntimeError(
+    raise ImportCheckError(
         f"Build-time import check failed for function {name!r}:\n{detail}"
     )
 

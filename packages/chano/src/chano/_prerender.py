@@ -10,10 +10,10 @@ from chano.status import NotAcceptable
 
 
 def _page(
-    media_type: str, content_type: str, content: str
+    media_type: str, content_type: str, content: bytes
 ) -> Callable[[Request], Response]:
     candidates = (DeclaredRepresentation(media_type, media_type),)
-    body = content.encode("utf-8")
+    body = content
 
     def serve(request: Request) -> Response:
         accept = ", ".join(request.header_values("accept"))
@@ -26,7 +26,7 @@ def _page(
     return serve
 
 
-def snapshot_app(pages: dict[str, tuple[str, str, str]]) -> Chano:
+def snapshot_app(pages: dict[str, tuple[str, str, bytes]]) -> Chano:
     app = Chano(docs=False)
     for path, (media_type, content_type, content) in pages.items():
         app.add_route(path, _page(media_type, content_type, content), ["GET"])

@@ -4,6 +4,7 @@ from typing import Any
 
 import msgspec
 
+from chano._errors import UserError as UserError
 from chano.status import UnprocessableContent
 
 

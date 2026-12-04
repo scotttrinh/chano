@@ -3,13 +3,15 @@ from __future__ import annotations
 import math
 from datetime import timedelta
 
+from chano._errors import ProjectError
+
 _SECOND = timedelta(seconds=1)
 _MILLISECOND = timedelta(milliseconds=1)
 _ZERO = timedelta()
 _DAY = timedelta(days=1)
 
 
-class _SettingError(ValueError):
+class _SettingError(ProjectError):
     """An invalid author setting, annotated with its source file on import."""
 
 

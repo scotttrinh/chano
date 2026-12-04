@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from chano._errors import BuildFailedError
 from chano._store import StoreIndex
 
 # Vercel's maximum uncompressed Python function size is 500 MB.
@@ -135,4 +136,4 @@ def _report_functions(
                 stacklevel=3,
             )
     if oversized:
-        raise RuntimeError("\n".join(oversized))
+        raise BuildFailedError("\n".join(oversized))

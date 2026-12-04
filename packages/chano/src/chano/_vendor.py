@@ -5,6 +5,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+from chano._errors import BuildFailedError
 from chano.config import PYPROJECT, read_pyproject
 
 UV_LOCK = "uv.lock"
@@ -61,9 +62,15 @@ def _project_name(pyproject: Path) -> str | None:
 
 
 def _run(cmd: list[str], cwd: Path) -> None:
-    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise BuildFailedError(
+            f"`{cmd[0]}` was not found on PATH",
+            hint="chano build needs uv: https://docs.astral.sh/uv/",
+        ) from exc
     if result.returncode != 0:
-        raise RuntimeError(f"`{' '.join(cmd)}` failed:\n{result.stderr}")
+        raise BuildFailedError(f"`{' '.join(cmd)}` failed:\n{result.stderr.rstrip()}")
 
 
 def _install_dependencies(

@@ -304,11 +304,30 @@ def _relative_display(path: Path, project_root: Path) -> str:
         return path.as_posix()
 
 
+_NO_STORE = StoreIndex(distributions={}, by_import={})
+
+
+def traced_project_files(spec: FunctionSpec, project_dir: Path) -> frozenset[Path]:
+    """Resolved project source files ``spec`` reaches through imports the
+    static tracer can see, starting from its trace roots."""
+    files, _ = _trace_function(spec, project_dir, _NO_STORE)
+    return frozenset(files)
+
+
 def _trace_function_chains(
     spec: FunctionSpec, project_dir: Path, store: StoreIndex
 ) -> dict[str, tuple[str, ...]]:
+    """Each distribution ``spec`` imports, mapped to the shortest file chain
+    that imports it."""
+    return _trace_function(spec, project_dir, store)[1]
+
+
+def _trace_function(
+    spec: FunctionSpec, project_dir: Path, store: StoreIndex
+) -> tuple[dict[Path, tuple[str, ...]], dict[str, tuple[str, ...]]]:
     """Statically trace ``spec.trace_roots`` and ``spec.entrypoint``, returning
-    each matched distribution mapped to the shortest file chain that imports it."""
+    the project files visited and the distributions matched, each mapped to
+    the shortest file chain that reaches it."""
     project_root = project_dir.resolve()
     visited: dict[Path, tuple[str, ...]] = {}
     queue: deque[Path] = deque()
@@ -358,7 +377,7 @@ def _trace_function_chains(
     )
     drain_queue()
 
-    return chains
+    return visited, chains
 
 
 def _format_closure_reason(

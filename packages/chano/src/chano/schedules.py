@@ -17,6 +17,12 @@ from types import ModuleType
 from typing import Any
 
 from chano._durations import _SettingError
+from chano._errors import (
+    ProjectError,
+    ProjectNotFoundError,
+    ProjectTypeError,
+    UserError,
+)
 from chano._primitives import (
     AppDiscoveryCache,
     discover_app_files,
@@ -39,7 +45,7 @@ SCHEDULE_FUNCTION_PREFIX = "_schedules"
 SCHEDULE_TRIGGER_TYPE = "schedule/v1beta"
 
 
-class ScheduleNotFoundError(LookupError):
+class ScheduleNotFoundError(UserError, LookupError):
     """No schedule job matched the requested target."""
 
 
@@ -101,7 +107,7 @@ def discover_schedules(
 def _read_schedule_config(module: ModuleType, file: Path) -> ScheduleConfig:
     config = vars(module).get("schedule")
     if not isinstance(config, ScheduleConfig):
-        raise TypeError(
+        raise ProjectTypeError(
             f"invalid `schedule` in {file}: expected ScheduleConfig, got {config!r}"
         )
     return config
@@ -117,7 +123,7 @@ def load_schedule(job: ScheduleJob) -> LoadedSchedule:
         try:
             schedule_name = _validate_schedule_name(job.name.replace("/", "-"))
         except _SettingError as exc:
-            raise ValueError(f"{job.file}: {exc}") from exc
+            raise ProjectError(f"{job.file}: {exc}") from exc
     endpoint = Endpoint(handler, set())
     return LoadedSchedule(
         spec=job,
@@ -137,14 +143,14 @@ def load_all_schedules(
     seen_names: dict[str, Path] = {}
     for job in discover_schedules(app_dir, _cache=_cache):
         if job.name in seen_paths:
-            raise ValueError(
+            raise ProjectError(
                 f"duplicate schedule {job.name!r}: {seen_paths[job.name]} and "
                 f"{job.file}"
             )
         seen_paths[job.name] = job.file
         item = load_schedule(job)
         if item.schedule_name in seen_names:
-            raise ValueError(
+            raise ProjectError(
                 f"duplicate schedule name {item.schedule_name!r}: "
                 f"{seen_names[item.schedule_name]} and {job.file}"
             )
@@ -172,7 +178,15 @@ def resolve_schedule(
         ) or normalized in (job.schedule_name, job.spec.name):
             return job
 
-    raise ScheduleNotFoundError(f"no schedule registered matching {target!r}")
+    names = sorted(job.schedule_name for job in schedules)
+    raise ScheduleNotFoundError(
+        f"no schedule registered matching {target!r}",
+        hint=(
+            f"available schedules: {', '.join(names)}"
+            if names
+            else "no schedule.py jobs were found under the app directory"
+        ),
+    )
 
 
 async def invoke_loaded_schedule(
@@ -239,7 +253,7 @@ def create_schedule_app(
     if file is not None:
         resolved_app = Path(app_dir).resolve()
         if not resolved_app.is_dir():
-            raise FileNotFoundError(f"app directory not found: {resolved_app}")
+            raise ProjectNotFoundError(f"app directory not found: {resolved_app}")
         ensure_project_root_on_path(resolved_app)
         schedule_file, _ = resolve_app_relpath(resolved_app, file)
         job_name = (

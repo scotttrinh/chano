@@ -40,7 +40,12 @@ from types import ModuleType
 from typing import Any
 
 from chano._durations import _whole_units
-from chano._importcheck import _check_function_imports
+from chano._errors import (
+    BuildFailedError,
+    ProjectError,
+    ProjectNotFoundError,
+)
+from chano._importcheck import ImportCheckError, _check_function_imports
 from chano._primitives import AppDiscoveryCache, load_module
 from chano._report import (
     FunctionExplanation,
@@ -49,7 +54,12 @@ from chano._report import (
     _report_functions,
 )
 from chano._store import StoreIndex, index_store, normalize_dist_name
-from chano._trace import FunctionSpec, explain_function, resolve_distributions
+from chano._trace import (
+    FunctionSpec,
+    explain_function,
+    resolve_distributions,
+    traced_project_files,
+)
 from chano._vendor import (
     _VENDOR_SETUP_SOURCE,
     DEFAULT_PLATFORM,
@@ -114,6 +124,11 @@ IGNORE = shutil.ignore_patterns(
     "*.db-journal",
 )
 ROOT_IGNORE = frozenset({"dist", "public", "tests"})
+"""Project-root directories left out of functions: build artifacts, static
+files and the test suite. One is kept when a function's traced imports reach
+a file inside it, because then it is an application package."""
+
+_PYTHON_VERSION = re.compile(r"\d+\.\d+(\.\d+)?")
 
 ENTRYPOINT_SOURCE = """\
 import os
@@ -127,8 +142,6 @@ app = create_resolved_app(
     after_backend="wait_until",
 )
 """
-
-BUNDLE_ENTRYPOINT_SOURCE = ENTRYPOINT_SOURCE
 
 QUEUE_ENTRYPOINT_SOURCE = """\
 import os
@@ -195,7 +208,15 @@ class StaticFile:
 
     path: str
     """Destination path relative to ``static/``, in POSIX form."""
-    content: str
+    content: str | bytes
+    """File content. Text is written as UTF-8; bytes are written unchanged."""
+
+    @property
+    def data(self) -> bytes:
+        """The exact bytes written to disk."""
+        if isinstance(self.content, bytes):
+            return self.content
+        return self.content.encode("utf-8")
 
 
 @dataclass(frozen=True)
@@ -317,7 +338,7 @@ def _check_cached_representations(
         reps = declared_representations(handler)
         if len(reps) > 1:
             names = ", ".join(rep.media_type for rep in reps)
-            raise ValueError(
+            raise ProjectError(
                 f"{kind} in {route.file} allows only one representation, "
                 f"but {method} declares {len(reps)}: {names}"
             )
@@ -329,7 +350,7 @@ def _check_cached_representations(
         if get_media != head_media:
             get_desc = get_media or "raw Response"
             head_desc = head_media or "raw Response"
-            raise ValueError(
+            raise ProjectError(
                 f"{kind} in {route.file} allows only one representation, "
                 f"but GET ({get_desc}) and HEAD ({head_desc}) declare different "
                 "representations"
@@ -500,7 +521,7 @@ def _plan_bundle_function(
         name=name,
         route=None,
         routes=routes_tuple,
-        entrypoint=BUNDLE_ENTRYPOINT_SOURCE.format(
+        entrypoint=ENTRYPOINT_SOURCE.format(
             routes=_format_resolved_routes(routes_tuple),
             base_path=base_path,
         ),
@@ -708,6 +729,18 @@ _PRERENDER_EXTENSIONS: dict[str, str] = {
     "text/csv": ".csv",
     "application/xml": ".xml",
     "text/xml": ".xml",
+    "text/css": ".css",
+    "text/javascript": ".js",
+    "application/pdf": ".pdf",
+    "application/wasm": ".wasm",
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "image/avif": ".avif",
+    "image/svg+xml": ".svg",
+    "image/x-icon": ".ico",
+    "image/vnd.microsoft.icon": ".ico",
 }
 
 
@@ -738,12 +771,12 @@ def _prerender_route(
 ) -> tuple[StaticFile, dict[str, object] | None, str]:
     status, headers, body = _invoke_asgi_get(app, route.url_path, accept=media_type)
     if status != 200:
-        raise RuntimeError(
+        raise BuildFailedError(
             f"prerender of {route.url_path} ({route.file}) returned status {status}"
         )
     ext = _prerender_extension(headers.get("content-type", ""))
     static_path = _prerender_static_path(route.url_path, base_path, ext)
-    static_file = StaticFile(static_path, body.decode("utf-8"))
+    static_file = StaticFile(static_path, body)
     needs_rewrite = f"/{static_path}" != route.url_path and (
         has_function or not (route.url_path == "/" and static_path == "index.html")
     )
@@ -839,7 +872,7 @@ def _check_output_collisions(
     def claim(path: str, source: str) -> None:
         previous = claimed.get(path)
         if previous is not None:
-            raise ValueError(
+            raise ProjectError(
                 f"build output path {path!r} is claimed by both {previous} and {source}"
             )
         claimed[path] = source
@@ -923,7 +956,7 @@ def _validate_output_dir(
 ) -> None:
     resolved_output = output_dir.resolve()
     if project_dir.resolve().is_relative_to(resolved_output):
-        raise ValueError(
+        raise ProjectError(
             f"output directory cannot contain {project_dir}: {resolved_output}"
         )
     for protected in (app_dir, project_dir / "public", public_dir):
@@ -933,7 +966,7 @@ def _validate_output_dir(
         if resolved_protected.is_relative_to(
             resolved_output
         ) or resolved_output.is_relative_to(resolved_protected):
-            raise ValueError(
+            raise ProjectError(
                 f"output directory cannot overlap {protected}: {resolved_output}"
             )
 
@@ -947,8 +980,23 @@ def _ignore_path(target: Path) -> Callable[[str, list[str]], set[str]]:
     return ignore
 
 
+def _imported_root_dirs(plan: BuildPlan) -> frozenset[str]:
+    """Names in ``ROOT_IGNORE`` that hold a file some function imports."""
+    root = plan.project_dir.resolve()
+    candidates = {name for name in ROOT_IGNORE if (root / name).is_dir()}
+    imported: set[str] = set()
+    for spec in plan.functions:
+        if imported == candidates:
+            break
+        for file in traced_project_files(spec, root):
+            if file.is_relative_to(root):
+                imported.add(file.relative_to(root).parts[0])
+        imported &= candidates
+    return frozenset(imported)
+
+
 def _project_ignore(
-    project_dir: Path, *excluded: Path
+    project_dir: Path, *excluded: Path, keep: frozenset[str] = frozenset()
 ) -> Callable[[str, list[str]], set[str]]:
     root = project_dir.resolve()
 
@@ -956,7 +1004,7 @@ def _project_ignore(
         src_resolved = Path(src).resolve()
         ignored = set(IGNORE(src, names))
         if src_resolved == root:
-            ignored.update(ROOT_IGNORE.intersection(names))
+            ignored.update((ROOT_IGNORE - keep).intersection(names))
         ignored.update(path.name for path in excluded if src_resolved == path.parent)
         return ignored
 
@@ -986,19 +1034,32 @@ def plan_build(
     project_dir = Path(project_dir).resolve()
     pyproject = project_dir / PYPROJECT
     if not pyproject.is_file():
-        raise FileNotFoundError(f"no pyproject.toml in {project_dir}")
+        raise ProjectNotFoundError(
+            f"no pyproject.toml in {project_dir}",
+            hint="run `chano build` from the project root, beside pyproject.toml",
+        )
+    if not _PYTHON_VERSION.fullmatch(python):
+        raise ProjectError(
+            f"invalid Python version {python!r}",
+            hint="pass --python as MAJOR.MINOR or MAJOR.MINOR.PATCH, such as 3.14",
+        )
     config = load_config(pyproject)
     discovered_workspace = _find_workspace_root(project_dir)
     if discovered_workspace is not None:
         workspace_root = discovered_workspace
         package = _project_name(pyproject)
         if package is None:
-            raise ValueError(f"missing [project].name in {pyproject}")
+            raise ProjectError(f"missing [project].name in {pyproject}")
     else:
         workspace_root = project_dir
         package = None
     base_path = config.base_path
     app_dir = project_dir / "app"
+    if not app_dir.is_dir():
+        raise ProjectNotFoundError(
+            f"app directory not found: {app_dir}",
+            hint="routes live under app/, starting with app/route.py",
+        )
     output_dir = (
         Path(output).resolve() if output is not None else project_dir / OUTPUT_DIR
     )
@@ -1025,7 +1086,7 @@ def plan_build(
                 if route.pattern is not None or not callable(
                     getattr(module, "GET", None)
                 ):
-                    raise ValueError(
+                    raise ProjectError(
                         f"Prerender in {route.file} requires a static route "
                         "with a GET handler"
                     )
@@ -1057,7 +1118,7 @@ def plan_build(
                 ]
                 if route_configs:
                     settings = ", ".join(f"`{name}`" for name in route_configs)
-                    raise ValueError(
+                    raise ProjectError(
                         f"bundled route {route.file} cannot set {settings} at "
                         "the route level; move the setting to `Bundle(...)` on the "
                         "enclosing boundary or use `RouteConfig(isolate=True)`"
@@ -1102,7 +1163,6 @@ def plan_build(
             routes=routes,
             queues=queues,
             schedules=schedules,
-            title=project_dir.name,
             base_path=base_path,
         )
         prerender_static_files: list[StaticFile] = []
@@ -1137,9 +1197,8 @@ def plan_build(
             *(spec.name for spec in workflow_functions),
             *(static_file.path for static_file, _, _ in prerendered_pairs),
         }
-        effective_public = public or (project_dir / "public")
-        if effective_public.is_dir():
-            for rel, _ in _iter_public_files(effective_public):
+        if public is not None:
+            for rel, _ in _iter_public_files(public):
                 reserved_paths.add(f"{prefix}{rel}")
         for name in tuple(reserved_paths):
             reserved_paths.update(_func_parent_stems(name))
@@ -1171,7 +1230,7 @@ def plan_build(
         if snapshots:
             fallback = _unused_name(f"{prefix}_prerender", reserved_paths)
             payloads = {
-                path: (media, mime, file.content)
+                path: (media, mime, file.data)
                 for path, (media, mime, file) in snapshots.items()
             }
             route_functions_list.append(
@@ -1205,14 +1264,16 @@ def plan_build(
         seen_functions: set[str] = set()
         for spec in all_functions:
             if spec.name in seen_functions:
-                raise ValueError(f"duplicate function path {spec.name!r} in build plan")
+                raise ProjectError(
+                    f"duplicate function path {spec.name!r} in build plan"
+                )
             seen_functions.add(spec.name)
 
     _check_output_collisions(
         all_functions,
         prerendered_pairs,
         base_path,
-        public or (project_dir / "public"),
+        public,
     )
 
     route_map = tuple(
@@ -1297,15 +1358,39 @@ def _link_distributions(
                     link_file(rel)
 
 
+def _project_module_hint(module: str | None, project_dir: Path) -> str | None:
+    """Explain a failed import of a module the project itself provides, which
+    no ``include`` setting can fix because it is not a distribution."""
+    if not module:
+        return None
+    top = module.split(".", 1)[0]
+    if (project_dir / f"{top}.py").is_file():
+        source = f"{top}.py"
+    elif (project_dir / top).is_dir():
+        source = f"{top}/"
+    else:
+        return None
+    return (
+        f"`{top}` is this project's own {source}, which was not copied into "
+        "the function. Functions leave out dotfiles, database files and the "
+        f"root {', '.join(sorted(ROOT_IGNORE))} directories unless a route "
+        "imports them with an ordinary `import` statement."
+    )
+
+
 def _write_function(spec: FunctionSpec, shared: Path, functions_dir: Path) -> Path:
     func_dir = functions_dir / f"{spec.name}.func"
     func_dir.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(shared, func_dir, copy_function=os.link)
-    (func_dir / ENTRYPOINT).write_text(spec.entrypoint)
-    (func_dir / ".vc-config.json").write_text(_dump_json(spec.vc_config, indent=2))
+    (func_dir / ENTRYPOINT).write_text(spec.entrypoint, encoding="utf-8")
+    (func_dir / ".vc-config.json").write_text(
+        _dump_json(spec.vc_config, indent=2), encoding="utf-8"
+    )
     if spec.prerender_config is not None:
         prerender_path = functions_dir / f"{spec.name}.prerender-config.json"
-        prerender_path.write_text(_dump_json(spec.prerender_config, indent=2))
+        prerender_path.write_text(
+            _dump_json(spec.prerender_config, indent=2), encoding="utf-8"
+        )
     return func_dir
 
 
@@ -1318,11 +1403,10 @@ def _run_asset_builds(config: ChanoConfig, project_dir: Path) -> None:
 def _write_static(plan: BuildPlan, static_dir: Path) -> None:
     """Copy ``public/`` to ``static/<base_path>/``, then write the generated
     files (whose paths already carry the prefix) over it."""
-    public_dir = plan.public_dir or (plan.project_dir / "public")
     public_dest = static_dir / _static_prefix(plan.config.base_path)
-    if public_dir.is_dir():
+    if plan.public_dir is not None:
         shutil.copytree(
-            public_dir,
+            plan.public_dir,
             public_dest,
             ignore=_ignore_path(plan.output_dir.resolve()),
         )
@@ -1331,7 +1415,7 @@ def _write_static(plan: BuildPlan, static_dir: Path) -> None:
     for file in plan.static_files:
         dest = static_dir / file.path
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(file.content)
+        dest.write_bytes(file.data)
 
 
 def _resolve_explain_target(plan: BuildPlan, explain: str) -> str:
@@ -1350,7 +1434,7 @@ def _resolve_explain_target(plan: BuildPlan, explain: str) -> str:
             ):
                 return spec.name
     available = ", ".join(names) if names else "(none)"
-    raise ValueError(
+    raise ProjectError(
         f"unknown function {explain!r} for --explain; available functions: {available}"
     )
 
@@ -1364,7 +1448,7 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
     _validate_output_dir(output, plan.project_dir, plan.app_dir, plan.public_dir)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() and not output.is_dir():
-        raise NotADirectoryError(output)
+        raise ProjectError(f"output path exists and is not a directory: {output}")
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".chano-build-") as tmp:
         work = Path(tmp)
         staged = work / "output"
@@ -1391,18 +1475,20 @@ def _emit_staged(
     shutil.copytree(
         plan.project_dir,
         shared,
-        ignore=_project_ignore(plan.project_dir, plan.output_dir, work),
+        ignore=_project_ignore(
+            plan.project_dir, plan.output_dir, work, keep=_imported_root_dirs(plan)
+        ),
         ignore_dangling_symlinks=True,
     )
     for module in (ENTRYPOINT_MODULE, HANDLER_MODULE):
         for name in (f"{module}.py", module):
             if (shared / name).exists():
-                raise ValueError(
+                raise ProjectError(
                     f"project path {name!r} is reserved for a generated handler"
                 )
-    (shared / f"{HANDLER_MODULE}.py").write_text(TRAMPOLINE_SOURCE)
+    (shared / f"{HANDLER_MODULE}.py").write_text(TRAMPOLINE_SOURCE, encoding="utf-8")
     (shared / ASSET_MANIFEST_FILE).write_text(
-        _dump_json(dict(plan.asset_manifest), indent=2)
+        _dump_json(dict(plan.asset_manifest), indent=2), encoding="utf-8"
     )
     store_dir = work / "store"
     if plan.dependency_store is not None:
@@ -1427,11 +1513,14 @@ def _emit_staged(
         ]
         if missing_required:
             names = ", ".join(repr(dist) for dist in missing_required)
-            raise RuntimeError(
+            raise BuildFailedError(
                 f"Function {spec.name!r} requires {names} in the build "
-                "dependency store. Add the missing package(s) to your project "
-                "dependencies (for example `vercel-queue`, `vercel-workflow`, "
-                "or `vercel>=0.10.0`)."
+                "dependency store.",
+                hint=(
+                    "Add the missing package(s) to your project dependencies "
+                    "(for example `vercel-queue`, `vercel-workflow`, or "
+                    "`vercel>=0.10.0`)."
+                ),
             )
         func_dir = _write_function(spec, shared, output / "functions")
         vendor_dest = func_dir / VENDOR_DIR
@@ -1462,15 +1551,23 @@ def _emit_staged(
 
     _report_functions(reports, store, route_map=plan.route_map, explanation=explanation)
     if plan.check_imports:
-        _check_function_imports(
-            plan.platform, plan.python, plan.workspace_root, func_dirs
-        )
+        try:
+            _check_function_imports(
+                plan.platform, plan.python, plan.workspace_root, func_dirs
+            )
+        except ImportCheckError as exc:
+            hint = _project_module_hint(exc.module, plan.project_dir)
+            if hint is None:
+                raise
+            raise ImportCheckError(str(exc), module=exc.module, hint=hint) from exc
 
     _write_static(plan, output / "static")
     config_json: dict[str, object] = {"version": 3, "routes": list(plan.routes)}
     if plan.schedules:
         config_json["schedules"] = dict(plan.schedules)
-    (output / "config.json").write_text(_dump_json(config_json, indent=2))
+    (output / "config.json").write_text(
+        _dump_json(config_json, indent=2), encoding="utf-8"
+    )
 
 
 def build(

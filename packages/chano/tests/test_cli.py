@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -131,10 +133,14 @@ def test_cli_routes_lists_prefixed_routes_in_match_order(tmp_path: Path):
     ]
 
 
-def test_dev_reports_how_to_install_missing_server(monkeypatch):
+def test_dev_reports_how_to_install_missing_server(monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "uvicorn", None)
-    with pytest.raises(SystemExit, match=r"install chano\[dev\]"):
+    with pytest.raises(SystemExit) as exit_info:
         cli_main(["dev"])
+    assert exit_info.value.code == 1
+    assert capsys.readouterr().err == (
+        "chano: error: chano dev requires uvicorn\nhint: install chano[dev]\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -201,3 +207,173 @@ def test_cli_lists_queue_consumers_and_sends_a_local_message(
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"name": "beta"}'))
     cli_main(["queue", "send", "jobs", "-", "--consumer", "worker", "--app", app_arg])
     assert json.loads(capsys.readouterr().out) == {"ran": "beta"}
+
+
+def run_chano(project: Path, *args: str, **env: str) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["chano", *args],
+        cwd=project,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+    )
+
+
+PROJECT = '[project]\nname = "service"\nversion = "0"\n'
+ROUTE = "def GET(): return {'ok': True}"
+SCHEDULE = (
+    "from chano import ScheduleConfig\n"
+    'schedule = ScheduleConfig(cron="0 * * * *")\n'
+    "def RUN(): return None\n"
+)
+QUEUE = (
+    "from chano import QueueConfig\n"
+    'queue = QueueConfig(topic="orders")\n'
+    "def CONSUME(): return None\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("files", "command", "error", "hint"),
+    [
+        pytest.param(
+            {"app/route.py": ROUTE},
+            ["build"],
+            "no pyproject.toml in ",
+            "run `chano build` from the project root",
+            id="build-without-pyproject",
+        ),
+        pytest.param(
+            {"pyproject.toml": PROJECT},
+            ["build"],
+            "app directory not found: ",
+            "routes live under app/",
+            id="build-without-app",
+        ),
+        pytest.param(
+            {"pyproject.toml": PROJECT},
+            ["routes"],
+            "app directory not found: app",
+            "pass --app PATH",
+            id="routes-without-app",
+        ),
+        pytest.param(
+            {"app/nightly/schedule.py": SCHEDULE},
+            ["schedule", "run", "weekly"],
+            "no schedule registered matching 'weekly'",
+            "available schedules: nightly",
+            id="unknown-schedule",
+        ),
+        pytest.param(
+            {"app/orders/queue.py": QUEUE},
+            ["queue", "send", "refunds"],
+            "no queue consumer registered for topic 'refunds'",
+            "registered topics: orders",
+            id="unknown-queue-topic",
+        ),
+        pytest.param(
+            {"pyproject.toml": PROJECT, "app/route.py": ROUTE},
+            ["build", "--python", "banana"],
+            "invalid Python version 'banana'",
+            "pass --python as MAJOR.MINOR",
+            id="bad-python",
+        ),
+        pytest.param(
+            {
+                "pyproject.toml": PROJECT + "[tool.chano]\nbogus = 1\n",
+                "app/route.py": ROUTE,
+            },
+            ["build"],
+            "invalid [tool.chano] in ",
+            None,
+            id="invalid-config",
+        ),
+        pytest.param(
+            {"pyproject.toml": "[project\n", "app/route.py": ROUTE},
+            ["routes"],
+            "invalid TOML in ",
+            None,
+            id="malformed-pyproject",
+        ),
+        pytest.param(
+            {
+                "pyproject.toml": PROJECT,
+                "app/items/id_/route.py": (
+                    "from chano import Prerender, RouteConfig\n"
+                    "route = RouteConfig(cache=Prerender())\n"
+                    "def GET(id: str): return id\n"
+                ),
+            },
+            ["build"],
+            "requires a static route with a GET handler",
+            None,
+            id="build-validation",
+        ),
+        pytest.param(
+            {
+                "pyproject.toml": PROJECT,
+                "app/route.py": (
+                    "from chano import RouteConfig\n"
+                    "route = RouteConfig(memory=-1)\n" + ROUTE
+                ),
+            },
+            ["build"],
+            "app/route.py: invalid `memory`",
+            None,
+            id="invalid-route-setting",
+        ),
+    ],
+)
+def test_user_errors_print_one_line_and_a_hint_without_a_traceback(
+    tmp_path, files, command, error, hint
+):
+    project = write_project(tmp_path, files)
+    result = run_chano(project, *command)
+    assert result.returncode == 1
+    lines = result.stderr.splitlines()
+    assert lines[0].startswith("chano: error: ") and error in lines[0], result.stderr
+    if hint is None:
+        assert len(lines) == 1, result.stderr
+    else:
+        assert lines[1].startswith("hint: ") and hint in lines[1], result.stderr
+        assert len(lines) == 2, result.stderr
+    assert not (project / ".vercel").exists()
+
+    debugged = run_chano(project, *command, CHANO_DEBUG="1")
+    assert debugged.returncode == 1
+    assert "Traceback (most recent call last)" in debugged.stderr
+    assert error in debugged.stderr
+
+
+def test_unexpected_errors_keep_their_traceback(tmp_path):
+    project = write_project(
+        tmp_path,
+        {
+            "app/job/schedule.py": SCHEDULE.replace(
+                "return None", "raise RuntimeError('job exploded')"
+            )
+        },
+    )
+    result = run_chano(project, "schedule", "run", "job")
+    assert result.returncode == 1
+    assert "Traceback (most recent call last)" in result.stderr
+    assert "RuntimeError: job exploded" in result.stderr
+    assert "chano: error:" not in result.stderr
+
+
+def test_version_and_help_describe_the_command_and_its_flags(tmp_path):
+    version = run_chano(tmp_path, "--version")
+    assert version.stdout == f"chano {metadata.version('chano')}\n"
+
+    def help_for(*command: str) -> str:
+        return " ".join(run_chano(tmp_path, *command, "--help").stdout.split())
+
+    top = help_for()
+    assert "Develop a Chano project locally and build it for Vercel" in top
+    assert "CHANO_DEBUG=1" in top
+    dev = help_for("dev")
+    assert "--host HOST address to bind (default: 127.0.0.1)" in dev
+    assert "--port PORT port to bind; 0 picks a free port (default: 8000)" in dev
+    build = help_for("build")
+    assert "--python VERSION target Python as MAJOR.MINOR[.PATCH]" in build
+    assert "--platform PLATFORM uv --python-platform" in build

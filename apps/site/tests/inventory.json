@@ -421,6 +421,7 @@
         "h3#base-path-rules",
         "h2#tool-vercel-workflows-in-pyproject-toml",
         "h2#cli-commands",
+        "h3#errors",
         "h3#chano-dev",
         "h3#chano-build",
         "h3#chano-routes",
@@ -428,11 +429,17 @@
         "h3#chano-schedule",
         "h2#programmatic-factories"
       ],
-      "links": [],
-      "prose_sha256": "7ab82719d59b81fdc88029dee25058bf6adc595046c9d689a0901e14cb427dd4",
+      "links": [
+        [
+          "error",
+          "#errors"
+        ]
+      ],
+      "prose_sha256": "9697913a7648b2c3705b9b2460b4a3ef8a3ba4003bfcd8932128b105edf84bf0",
       "code_sha256": [
         "2c73feee671c7c01c2f92c4243d62ebdafa6d0042c5b3a0e8c6db1b1b43ade6b",
         "e4d836aee3c6d888df0e71a07fb9068455cc7092f451fae2506c195ef15c218c",
+        "eed7de797c4e1d2f15f1862e1f75207c30955dcf0c790735a072adc6421e3ca4",
         "1cf5351ddd8acc2e00c0fce74b8314d189a10c9e20c6ba7b8e10a21754df5bd3",
         "567ce0123197e15f2ac148aa32699b2a8312c03ddd0b77e70e4d010921555d09",
         "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",

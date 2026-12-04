@@ -27,6 +27,12 @@ from typing import Any, cast
 import msgspec
 
 from chano._durations import _whole_units
+from chano._errors import (
+    ProjectError,
+    ProjectNotFoundError,
+    ProjectTypeError,
+    UserError,
+)
 from chano._primitives import (
     AppDiscoveryCache,
     discover_app_files,
@@ -57,7 +63,7 @@ QUEUE_TRIGGER_TYPE = "queue/v2beta"
 _queue_log = logging.getLogger("chano.queues")
 
 
-class QueueNotFoundError(LookupError):
+class QueueNotFoundError(UserError, LookupError):
     """No queue consumer matched the requested topic/consumer."""
 
 
@@ -123,7 +129,7 @@ def sanitize_queue_name(name: str) -> str:
     """Normalize a plain consumer group string identically to
     ``vercel.queue.sanitize_name`` and ``@vercel/build-utils``."""
     if not name:
-        raise ValueError("consumer name must be a non-empty string")
+        raise ProjectError("consumer name must be a non-empty string")
     result: list[str] = []
     for char in name:
         if char == "_":
@@ -143,7 +149,7 @@ def sanitize_queue_name(name: str) -> str:
 def _read_queue_config(module: ModuleType, file: Path) -> QueueConfig:
     config = vars(module).get("queue")
     if not isinstance(config, QueueConfig):
-        raise TypeError(
+        raise ProjectTypeError(
             f"invalid `queue` in {file}: expected QueueConfig, got {config!r}"
         )
     return config
@@ -200,12 +206,12 @@ def load_all_queues(
         consumer = item.consumer
         for existing in by_consumer.get(consumer, ()):
             if existing.config.topic == item.config.topic:
-                raise ValueError(
+                raise ProjectError(
                     f"duplicate queue consumer for topic {item.config.topic!r} "
                     f"and consumer {consumer!r}: {existing.spec.file} and {queue.file}"
                 )
             if _topics_overlap(existing.config.topic, item.config.topic):
-                raise ValueError(
+                raise ProjectError(
                     f"overlapping queue topics {existing.config.topic!r} and "
                     f"{item.config.topic!r} for consumer {consumer!r}: "
                     f"{existing.spec.file} and {queue.file}"
@@ -241,7 +247,15 @@ def resolve_queues(
         detail = f"topic {topic!r}" + (
             f" and consumer {consumer!r}" if consumer is not None else ""
         )
-        raise QueueNotFoundError(f"no queue consumer registered for {detail}")
+        topics = sorted({q.config.topic for q in queues})
+        raise QueueNotFoundError(
+            f"no queue consumer registered for {detail}",
+            hint=(
+                f"registered topics: {', '.join(topics)}"
+                if topics
+                else "no queue.py consumers were found under the app directory"
+            ),
+        )
     return matches
 
 
@@ -622,7 +636,7 @@ def create_queue_app(
     if file is not None:
         resolved_app = Path(app_dir).resolve()
         if not resolved_app.is_dir():
-            raise FileNotFoundError(f"app directory not found: {resolved_app}")
+            raise ProjectNotFoundError(f"app directory not found: {resolved_app}")
         ensure_project_root_on_path(resolved_app)
         queue_file, _ = resolve_app_relpath(resolved_app, file)
         return _build_queue_asgi_app(

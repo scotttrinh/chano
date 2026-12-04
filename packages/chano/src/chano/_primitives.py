@@ -16,6 +16,7 @@ from types import ModuleType
 from typing import Any, Literal
 
 from chano._durations import _SettingError
+from chano._errors import ProjectError, ProjectNotFoundError, ProjectTypeError
 from chano.params import is_generator_callable
 from chano.requests import Message, Receive, Request, Scope, Send
 
@@ -40,7 +41,7 @@ class SegmentSpec:
 def parse_boundary_segment(segment: object) -> SegmentSpec:
     """Validate and parse ``Boundary(segment=...)``."""
     if not isinstance(segment, str):
-        raise TypeError(
+        raise ProjectTypeError(
             f"invalid `segment` in Boundary: expected str or None, got {segment!r}"
         )
     if "{" in segment or "}" in segment:
@@ -50,7 +51,7 @@ def parse_boundary_segment(segment: object) -> SegmentSpec:
             or "{" in segment[1:-1]
             or "}" in segment[1:-1]
         ):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid `segment` {segment!r}: partial-segment templates are "
                 "not supported; use '{param}', '{param:path}', or a literal segment"
             )
@@ -58,7 +59,7 @@ def parse_boundary_segment(segment: object) -> SegmentSpec:
         if inner.endswith(":path"):
             param = inner[:-5]
             if not _is_valid_module_part(param):
-                raise ValueError(
+                raise ProjectError(
                     f"invalid `segment` {segment!r}: parameter name {param!r} "
                     "must be a valid non-keyword Python identifier"
                 )
@@ -72,13 +73,13 @@ def parse_boundary_segment(segment: object) -> SegmentSpec:
                 param_name=norm_param,
             )
         if ":" in inner:
-            raise ValueError(
+            raise ProjectError(
                 f"invalid `segment` {segment!r}: unsupported converter; "
                 "only '{param}' and '{param:path}' are supported"
             )
         param = inner
         if not _is_valid_module_part(param):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid `segment` {segment!r}: parameter name {param!r} "
                 "must be a valid non-keyword Python identifier"
             )
@@ -93,7 +94,7 @@ def parse_boundary_segment(segment: object) -> SegmentSpec:
         )
 
     if segment in (".", "..") or not _LITERAL_SEGMENT_RE.fullmatch(segment):
-        raise ValueError(
+        raise ProjectError(
             f"invalid `segment` {segment!r}: literal segments must match "
             "[A-Za-z0-9._~-]+ and must not be '.' or '..'"
         )
@@ -109,7 +110,7 @@ def parse_boundary_segment(segment: object) -> SegmentSpec:
 def validate_app_dir_name(app_dir: Path) -> None:
     """Require ``app_dir.name`` to be a valid non-keyword Python identifier."""
     if not _is_valid_module_part(app_dir.name):
-        raise ValueError(
+        raise ProjectError(
             f"invalid app directory name {app_dir.name!r} ({app_dir}): "
             "app directory name must be a valid non-keyword Python identifier"
         )
@@ -239,7 +240,7 @@ def check_module_dir_collisions(
         for name, is_dir, is_file in _list_dir_entries(parent, cache):
             if is_dir:
                 if name != part and unicodedata.normalize("NFKC", name) == norm_part:
-                    raise ValueError(
+                    raise ProjectError(
                         f"NFKC-colliding sibling directories: both {current} and "
                         f"{parent / name} normalize to Python module name "
                         f"{norm_part!r} on discovered path {file}"
@@ -247,7 +248,7 @@ def check_module_dir_collisions(
             elif is_file and name.endswith(".py"):
                 stem = name[:-3]
                 if unicodedata.normalize("NFKC", stem) == norm_part:
-                    raise ValueError(
+                    raise ProjectError(
                         f"module/directory collision: both {parent / name} and "
                         f"{current} exist on discovered path {file}"
                     )
@@ -257,7 +258,7 @@ def check_module_dir_collisions(
         if is_dir and unicodedata.normalize("NFKC", name) == file_norm_stem:
             sibling_dir = file.parent / name
             if (sibling_dir / "__init__.py").is_file():
-                raise ValueError(
+                raise ProjectError(
                     f"module/directory collision: both {file} and {sibling_dir} "
                     f"exist on discovered path {file}"
                 )
@@ -267,7 +268,7 @@ def check_module_dir_collisions(
             and name != file.name
             and unicodedata.normalize("NFKC", name[:-3]) == file_norm_stem
         ):
-            raise ValueError(
+            raise ProjectError(
                 f"NFKC-colliding sibling modules: both {file} and "
                 f"{file.parent / name} normalize to Python module name "
                 f"{file_norm_stem!r}"
@@ -280,42 +281,42 @@ def classify_directory_name(
     """Classify one directory under ``app/`` per the valid Python module rules."""
     where = f" in {context}" if context is not None else ""
     if not dir_name.isidentifier():
-        raise ValueError(
+        raise ProjectError(
             f"invalid directory name {dir_name!r}{where}: every directory under "
             "app/ must be a valid Python identifier. Use '_name' for route "
             "groups, 'name_' for dynamic segments, 'name__' for catch-all "
             "segments, or Boundary(segment=...) for literals like hyphens and dots."
         )
     if keyword.iskeyword(dir_name):
-        raise ValueError(
+        raise ProjectError(
             f"invalid directory name {dir_name!r}{where}: Python keywords cannot "
             "be directory names; rename the folder and declare "
             f"Boundary(segment={dir_name!r}) or Boundary(segment='{{{dir_name}_id}}')"
         )
     if dir_name == "_" or dir_name.startswith("__"):
-        raise ValueError(
+        raise ProjectError(
             f"invalid directory name {dir_name!r}{where}: '_' and '__'-prefixed "
             "directories are not allowed"
         )
     if dir_name.startswith("_") and dir_name.endswith("_"):
-        raise ValueError(
+        raise ProjectError(
             f"invalid directory name {dir_name!r}{where}: directory cannot "
             "combine leading and trailing underscore markers"
         )
     if dir_name.endswith("___"):
-        raise ValueError(
+        raise ProjectError(
             f"invalid directory name {dir_name!r}{where}: three or more trailing "
             "underscores are not allowed"
         )
     if dir_name.startswith("_"):
         inner = dir_name[1:]
         if keyword.iskeyword(inner):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid directory name {dir_name!r}{where}: route group name "
                 f"{inner!r} is a Python keyword; rename the folder"
             )
         if not inner.isidentifier() or inner.startswith("_") or inner.endswith("_"):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid directory name {dir_name!r}{where}: route group name "
                 f"{inner!r} must be a valid Python identifier without leading "
                 "or trailing underscores"
@@ -325,14 +326,14 @@ def classify_directory_name(
         inner = dir_name[:-2]
         norm_inner = unicodedata.normalize("NFKC", inner)
         if keyword.iskeyword(inner) or keyword.iskeyword(norm_inner):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid directory name {dir_name!r}{where}: catch-all parameter "
                 f"{inner!r} is a Python keyword; rename the folder and declare "
                 f"Boundary(segment='{{{norm_inner}_id:path}}') or "
                 f"Boundary(segment={norm_inner!r})"
             )
         if not inner.isidentifier() or inner.startswith("_") or inner.endswith("_"):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid directory name {dir_name!r}{where}: catch-all name "
                 f"{inner!r} must be a valid Python identifier without leading "
                 "or trailing underscores"
@@ -349,14 +350,14 @@ def classify_directory_name(
         inner = dir_name[:-1]
         norm_inner = unicodedata.normalize("NFKC", inner)
         if keyword.iskeyword(inner) or keyword.iskeyword(norm_inner):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid directory name {dir_name!r}{where}: parameter name "
                 f"{inner!r} is a Python keyword; rename the folder and declare "
                 f"Boundary(segment={norm_inner!r}) or "
                 f"Boundary(segment='{{{norm_inner}_id}}')"
             )
         if not inner.isidentifier() or inner.startswith("_") or inner.endswith("_"):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid directory name {dir_name!r}{where}: parameter name "
                 f"{inner!r} must be a valid Python identifier without leading "
                 "or trailing underscores"
@@ -402,7 +403,7 @@ def read_boundary_segment(
 
     boundary = getattr(module, "boundary", None)
     if not isinstance(boundary, Boundary):
-        raise TypeError(
+        raise ProjectTypeError(
             f"invalid `boundary` in {module.__file__}: expected a Boundary, "
             f"got {boundary!r}"
         )
@@ -428,13 +429,13 @@ def resolve_directory_segment(
         return declared
     boundary_file = directory / _BOUNDARY_FILE
     if classified.kind == "group":
-        raise ValueError(
+        raise ProjectError(
             f"invalid `segment` in {boundary_file}: route group directory "
             f"{directory.name!r} has no URL segment, but boundary declared "
             f"{boundary_segment!r}"
         )
     if classified.url_segment != declared.url_segment:
-        raise ValueError(
+        raise ProjectError(
             f"conflicting `segment` in {boundary_file}: directory "
             f"{directory.name!r} implies segment {classified.url_segment!r}, "
             f"but boundary declared {boundary_segment!r}"
@@ -447,7 +448,7 @@ def validate_root_boundary_segment(
 ) -> None:
     """Reject ``Boundary(segment=...)`` on the root ``app/`` directory."""
     if boundary_segment is not None:
-        raise ValueError(
+        raise ProjectError(
             f"invalid `segment` {boundary_segment!r} in {app_dir / _BOUNDARY_FILE}: "
             f"root app directory {app_dir.name!r} cannot declare a segment "
             "(use `base_path` in [tool.chano])"
@@ -511,12 +512,12 @@ def resolve_app_relpath(app_dir: Path, rel: str) -> tuple[Path, PurePosixPath]:
     """Resolve a POSIX path relative to ``app_dir``, rejecting absolute or
     escaping paths."""
     if not rel:
-        raise ValueError(
+        raise ProjectError(
             f"resolved path {rel!r} must be a relative POSIX path under {app_dir}"
         )
     pure = PurePosixPath(rel)
     if pure.is_absolute() or ".." in pure.parts or not pure.parts:
-        raise ValueError(
+        raise ProjectError(
             f"resolved path {rel!r} must be a relative POSIX path under {app_dir}"
         )
     return app_dir.joinpath(*pure.parts), pure
@@ -639,7 +640,7 @@ def _ensure_subpackage_chain(
         existing = sys.modules.get(sub_name)
         if existing is not None:
             if not _package_matches_dir(existing, current_dir):
-                raise ValueError(
+                raise ProjectError(
                     f"module/directory collision for package {sub_name!r}: "
                     f"already loaded from {_module_location(existing)!r}, "
                     f"cannot also load from {current_dir}"
@@ -648,7 +649,7 @@ def _ensure_subpackage_chain(
             importlib.invalidate_caches()
             parent_mod = importlib.import_module(parent_name)
             if not _package_matches_dir(parent_mod, parent_dir):
-                raise ValueError(
+                raise ProjectError(
                     f"module/directory collision for package {parent_name!r}: "
                     f"loaded from {_module_location(parent_mod)!r}, "
                     f"expected {parent_dir}"
@@ -678,14 +679,14 @@ def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
     _ensure_app_package(pkg_name, resolved_app)
 
     if resolved.suffix != ".py":
-        raise ValueError(
+        raise ProjectError(
             f"cannot import non-Python file {resolved} from {resolved_app}"
         )
     rel = resolved.relative_to(resolved_app)
     rel_parts = (*rel.parent.parts, rel.stem)
     for part in rel_parts:
         if not _is_valid_module_part(part):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid module path component {part!r} in {resolved}: "
                 "must be a valid non-keyword Python identifier"
             )
@@ -698,7 +699,7 @@ def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
     existing = sys.modules.get(full_name)
     if existing is not None:
         if not _module_matches_file(existing, resolved):
-            raise ValueError(
+            raise ProjectError(
                 f"module collision for {full_name!r}: already loaded from "
                 f"{_module_location(existing)!r}, cannot also load {resolved}"
             )
@@ -715,7 +716,7 @@ def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
             raise
         if not _module_matches_file(module, resolved):
             sys.modules.pop(full_name, None)
-            raise ValueError(
+            raise ProjectError(
                 f"module collision for {full_name!r}: imported "
                 f"{_module_location(module)!r}, expected {resolved}"
             )
@@ -723,7 +724,7 @@ def load_module(path: Path, *, app_dir: Path | None = None) -> ModuleType:
     parent_name = ".".join((pkg_name, *norm_parent_parts))
     parent_mod = importlib.import_module(parent_name)
     if not _package_matches_dir(parent_mod, resolved.parent):
-        raise ValueError(
+        raise ProjectError(
             f"module/directory collision for package {parent_name!r}: "
             f"loaded from {_module_location(parent_mod)!r}, "
             f"expected {resolved.parent}"
@@ -753,7 +754,7 @@ def discover_app_files(
 ) -> list[tuple[str, Path]]:
     app_path = Path(app_dir).resolve()
     if not app_path.is_dir():
-        raise FileNotFoundError(f"app directory not found: {app_path}")
+        raise ProjectNotFoundError(f"app directory not found: {app_path}")
     validate_app_dir_name(app_path)
     ensure_project_root_on_path(app_path)
 
@@ -794,7 +795,7 @@ def discover_app_files(
                 continue
             if spec.kind in ("dynamic", "catchall"):
                 kind_label = "catch-all" if spec.kind == "catchall" else "dynamic"
-                raise ValueError(
+                raise ProjectError(
                     f"invalid {label} path {file}: {filename} cannot live inside "
                     f"{kind_label} segment {part!r}"
                 )
@@ -813,11 +814,11 @@ def validate_handler(
 ) -> Callable[..., Any]:
     handler = getattr(module, attr, None)
     if not callable(handler):
-        raise TypeError(
+        raise ProjectTypeError(
             f"invalid `{attr}` in {file}: expected a callable handler, got {handler!r}"
         )
     if is_generator_callable(handler):
-        raise TypeError(
+        raise ProjectTypeError(
             f"invalid `{attr}` in {file}: generator functions are not "
             f"supported as {kind_plural}"
         )

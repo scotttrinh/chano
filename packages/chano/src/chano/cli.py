@@ -11,6 +11,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from datetime import timedelta
+from importlib import metadata
 from pathlib import Path
 from socket import socket
 from typing import TYPE_CHECKING
@@ -20,6 +21,7 @@ import msgspec
 if TYPE_CHECKING:
     from watchfiles import Change
 
+from chano._errors import ProjectNotFoundError, UserError
 from chano._primitives import handle_noop_lifespan
 from chano._pydantic import enc_hook as _pydantic_enc_hook
 from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, build
@@ -71,20 +73,51 @@ def _print_result(result: object) -> None:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="chano")
+    parser = argparse.ArgumentParser(
+        prog="chano",
+        description=(
+            "Develop a Chano project locally and build it for Vercel. "
+            "Run from the project root, beside pyproject.toml and app/."
+        ),
+        epilog="Set CHANO_DEBUG=1 to show a traceback with every error.",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"chano {metadata.version('chano')}"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    dev = commands.add_parser("dev", help="run the app locally with reload")
-    dev.add_argument("--host", default="127.0.0.1")
-    dev.add_argument("--port", type=int, default=8000)
+    dev = commands.add_parser(
+        "dev",
+        help="run the app locally with reload",
+        description="Serve ./app and ./public locally, reloading on change.",
+    )
+    dev.add_argument(
+        "--host", default="127.0.0.1", help="address to bind (default: %(default)s)"
+    )
+    dev.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="port to bind; 0 picks a free port (default: %(default)s)",
+    )
 
-    build_cmd = commands.add_parser("build", help="emit .vercel/output")
-    build_cmd.add_argument("--python", default=DEFAULT_PYTHON)
+    build_cmd = commands.add_parser(
+        "build",
+        help="emit .vercel/output",
+        description="Build the project in the current directory for Vercel.",
+    )
+    build_cmd.add_argument(
+        "--python",
+        default=DEFAULT_PYTHON,
+        metavar="VERSION",
+        help="target Python as MAJOR.MINOR[.PATCH]; selects the function "
+        "runtime and dependency wheels (default: %(default)s)",
+    )
     build_cmd.add_argument(
         "--platform",
         default=DEFAULT_PLATFORM,
         help="uv --python-platform for vendored dependencies; "
-        "'native' targets this machine",
+        "'native' targets this machine (default: %(default)s)",
     )
     build_cmd.add_argument(
         "--output",
@@ -106,7 +139,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--app-dir",
         dest="app",
         default="app",
-        help="path to app directory",
+        help="path to app directory (default: %(default)s)",
     )
 
     queue_cmd = commands.add_parser(
@@ -117,7 +150,9 @@ def _build_parser() -> argparse.ArgumentParser:
     queue_sub = queue_cmd.add_subparsers(dest="queue_command", required=True)
 
     queue_list = queue_sub.add_parser("list", help="list discovered queue consumers")
-    queue_list.add_argument("--app", default="app", help="path to app directory")
+    queue_list.add_argument(
+        "--app", default="app", help="path to app directory (default: %(default)s)"
+    )
 
     queue_send = queue_sub.add_parser(
         "send", help="deliver a JSON payload to a local queue consumer"
@@ -132,9 +167,11 @@ def _build_parser() -> argparse.ArgumentParser:
     queue_send.add_argument(
         "--consumer",
         default=None,
-        help="target a specific consumer group",
+        help="target a specific consumer group (default: every match)",
     )
-    queue_send.add_argument("--app", default="app", help="path to app directory")
+    queue_send.add_argument(
+        "--app", default="app", help="path to app directory (default: %(default)s)"
+    )
 
     schedule_cmd = commands.add_parser(
         "schedule",
@@ -144,13 +181,17 @@ def _build_parser() -> argparse.ArgumentParser:
     schedule_sub = schedule_cmd.add_subparsers(dest="schedule_command", required=True)
 
     schedule_list = schedule_sub.add_parser("list", help="list discovered schedules")
-    schedule_list.add_argument("--app", default="app", help="path to app directory")
+    schedule_list.add_argument(
+        "--app", default="app", help="path to app directory (default: %(default)s)"
+    )
 
     schedule_run = schedule_sub.add_parser("run", help="run a local schedule job")
     schedule_run.add_argument(
         "target", help="schedule name, logical path, or function path (e.g. cleanup)"
     )
-    schedule_run.add_argument("--app", default="app", help="path to app directory")
+    schedule_run.add_argument(
+        "--app", default="app", help="path to app directory (default: %(default)s)"
+    )
 
     return parser
 
@@ -240,14 +281,18 @@ def _cmd_dev(args: argparse.Namespace) -> None:
     except ModuleNotFoundError as exc:
         if exc.name != "uvicorn":
             raise
-        raise SystemExit("chano dev requires uvicorn; install chano[dev]") from None
+        raise UserError(
+            "chano dev requires uvicorn", hint="install chano[dev]"
+        ) from None
 
     try:
         from watchfiles import watch
     except ModuleNotFoundError as exc:
         if exc.name != "watchfiles":
             raise
-        raise SystemExit("chano dev requires watchfiles; install chano[dev]") from None
+        raise UserError(
+            "chano dev requires watchfiles", hint="install chano[dev]"
+        ) from None
 
     project_dir = Path.cwd()
     pyproject = project_dir / PYPROJECT
@@ -316,7 +361,16 @@ def _cmd_build(args: argparse.Namespace) -> None:
     print("Deploy with: vercel deploy --prebuilt")
 
 
+def _require_app_dir(app: str) -> None:
+    if not Path(app).is_dir():
+        raise ProjectNotFoundError(
+            f"app directory not found: {app}",
+            hint="run chano from the project root, or pass --app PATH",
+        )
+
+
 def _cmd_routes(args: argparse.Namespace) -> None:
+    _require_app_dir(args.app)
     routes = discover_routes(args.app, base_path=project_base_path(args.app))
     if not routes:
         print("(no routes)")
@@ -327,6 +381,7 @@ def _cmd_routes(args: argparse.Namespace) -> None:
 
 
 def _cmd_queue(args: argparse.Namespace) -> None:
+    _require_app_dir(args.app)
     if args.queue_command == "list":
         queues = load_all_queues(args.app)
         if not queues:
@@ -351,6 +406,7 @@ def _cmd_queue(args: argparse.Namespace) -> None:
 
 
 def _cmd_schedule(args: argparse.Namespace) -> None:
+    _require_app_dir(args.app)
     if args.schedule_command == "list":
         jobs = load_all_schedules(args.app)
         if not jobs:
@@ -373,7 +429,17 @@ def main(argv: list[str] | None = None) -> None:
         "queue": _cmd_queue,
         "schedule": _cmd_schedule,
     }
-    handlers[args.command](args)
+    try:
+        handlers[args.command](args)
+    except UserError as exc:
+        # Anything else is a bug in Chano or in project code, and keeps its
+        # traceback.
+        if os.environ.get("CHANO_DEBUG"):
+            raise
+        print(f"chano: error: {exc}", file=sys.stderr)
+        if exc.hint:
+            print(f"hint: {exc.hint}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

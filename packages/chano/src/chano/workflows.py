@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from chano._durations import _ZERO, _integral_duration, _whole_units
+from chano._errors import BuildFailedError, ProjectError
 from chano._primitives import (
     handle_noop_lifespan,
     headers_from_scope,
@@ -67,7 +68,7 @@ WorkflowKind = Literal["flow", "step"]
 def validate_workflow_namespace(namespace: str | None) -> None:
     """Validate an optional workflow queue namespace (matching ``vercel-workflow``)."""
     if namespace is not None and not _NAMESPACE_RE.fullmatch(namespace):
-        raise ValueError(
+        raise ProjectError(
             f'Invalid queue namespace "{namespace}": must be lowercase alphanumeric, '
             "starting with a letter"
         )
@@ -298,7 +299,7 @@ def _load_one_workflow_registry(
         registry = load_workflow_entrypoint(wf)
     except ModuleNotFoundError as exc:
         if _is_optional_vercel_missing(exc):
-            raise RuntimeError(
+            raise BuildFailedError(
                 f"Cannot build workflow entrypoint {wf.entrypoint!r}: "
                 "'vercel-workflow' is not installed in the build environment. "
                 "Install 'vercel-workflow' (or 'vercel>=0.10.0') to build "
@@ -306,7 +307,7 @@ def _load_one_workflow_registry(
             ) from exc
         raise
     if _registry_http_handler(registry) is None:
-        raise RuntimeError(
+        raise BuildFailedError(
             f"Workflow entrypoint {wf.entrypoint!r} does not serve queue "
             "deliveries (its `http_handler` is unavailable). Ensure it "
             "exports a vercel.workflow.Workflows registry with "
@@ -314,7 +315,7 @@ def _load_one_workflow_registry(
         )
     ns = getattr(registry, "namespace", None)
     if ns is not None and not isinstance(ns, str):
-        raise ValueError(f"invalid namespace on workflow {wf.entrypoint!r}: {ns!r}")
+        raise ProjectError(f"invalid namespace on workflow {wf.entrypoint!r}: {ns!r}")
     validate_workflow_namespace(ns)
     return wf, registry, ns
 
@@ -333,7 +334,7 @@ def _load_workflow_registries(
             queue_mod = importlib.import_module("vercel.queue")
         except ModuleNotFoundError as exc:
             if _is_optional_vercel_missing(exc):
-                raise RuntimeError(
+                raise BuildFailedError(
                     "Cannot build [[tool.vercel.workflows]]: 'vercel-workflow' "
                     "and 'vercel-queue' must be installed in the build environment."
                 ) from exc
@@ -341,7 +342,7 @@ def _load_workflow_registries(
 
         get_subs = getattr(queue_mod, "get_subscriptions", None)
         if not callable(get_subs):
-            raise RuntimeError(
+            raise BuildFailedError(
                 "Cannot build [[tool.vercel.workflows]]: installed 'vercel.queue' "
                 "does not expose get_subscriptions()."
             )
@@ -397,7 +398,7 @@ def _collect_workflow_triggers(
         )
 
         if not matched_flow and not matched_step:
-            raise RuntimeError(
+            raise BuildFailedError(
                 f"Workflow entrypoint {wf.entrypoint!r} did not register any "
                 f"vercel.queue subscription for {flow_topic!r}. Ensure it exports "
                 "a vercel.workflow.Workflows registry with as_vercel_job=True."

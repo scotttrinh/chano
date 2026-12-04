@@ -15,6 +15,8 @@ from pathlib import Path
 
 import msgspec
 
+from chano._errors import ProjectError
+
 PYPROJECT = "pyproject.toml"
 
 BASE_PATH_SEGMENT = re.compile(r"[A-Za-z0-9\-._~!+,;=@]+")
@@ -40,7 +42,7 @@ def normalize_base_path(base_path: str) -> str:
             or segment.endswith(".func")
             or not BASE_PATH_SEGMENT.fullmatch(segment)
         ):
-            raise ValueError(f"invalid base_path {base_path!r}")
+            raise ProjectError(f"invalid base_path {base_path!r}")
     return f"/{stripped}"
 
 
@@ -62,7 +64,7 @@ class WorkflowConfig(msgspec.Struct, frozen=True):
             or not _is_dotted_identifier(module_path)
             or not _is_dotted_identifier(obj_path)
         ):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid workflow entrypoint {self.entrypoint!r}: "
                 "expected 'module:object' with valid Python identifiers"
             )
@@ -84,7 +86,7 @@ class AssetConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
     def __post_init__(self) -> None:
         if not self.build or not self.build.strip():
-            raise ValueError("asset `build` command must be a non-empty string")
+            raise ProjectError("asset `build` command must be a non-empty string")
 
 
 class _ChanoTable(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -118,7 +120,10 @@ class ChanoConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 def read_pyproject(pyproject: str | Path) -> dict[str, object]:
     """Parse ``pyproject`` as TOML without importing user code."""
     with Path(pyproject).open("rb") as file:
-        return tomllib.load(file)
+        try:
+            return tomllib.load(file)
+        except tomllib.TOMLDecodeError as exc:
+            raise ProjectError(f"invalid TOML in {pyproject}: {exc}") from exc
 
 
 def _load_workflows(
@@ -126,12 +131,12 @@ def _load_workflows(
 ) -> tuple[WorkflowConfig, ...]:
     vercel = tool.get("vercel", {})
     if not isinstance(vercel, Mapping):
-        raise ValueError(
+        raise ProjectError(
             f"invalid [tool.vercel] in {pyproject}: `tool.vercel` must be a table"
         )
     raw = vercel.get("workflows", ())
     if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
-        raise ValueError(
+        raise ProjectError(
             f"invalid [[tool.vercel.workflows]] in {pyproject}: "
             "expected an array of tables"
         )
@@ -139,18 +144,18 @@ def _load_workflows(
     seen: set[str] = set()
     for index, item in enumerate(raw):
         if not isinstance(item, Mapping):
-            raise ValueError(
+            raise ProjectError(
                 f"invalid [[tool.vercel.workflows]][{index}] in {pyproject}: "
                 "expected a table"
             )
         try:
             wf = msgspec.convert(item, WorkflowConfig)
         except (msgspec.ValidationError, ValueError) as exc:
-            raise ValueError(
+            raise ProjectError(
                 f"invalid [[tool.vercel.workflows]][{index}] in {pyproject}: {exc}"
             ) from exc
         if wf.entrypoint in seen:
-            raise ValueError(
+            raise ProjectError(
                 f"duplicate [[tool.vercel.workflows]] entrypoint {wf.entrypoint!r} "
                 f"in {pyproject}"
             )
@@ -169,14 +174,14 @@ def load_config(pyproject: str | Path) -> ChanoConfig:
     tool = read_pyproject(pyproject).get("tool", {})
     error = f"invalid [tool.chano] in {pyproject}"
     if not isinstance(tool, Mapping):
-        raise ValueError(f"{error}: `tool` must be a table")
+        raise ProjectError(f"{error}: `tool` must be a table")
     table = tool.get("chano", {})
     if not isinstance(table, Mapping):
-        raise ValueError(f"{error}: `tool.chano` must be a table")
+        raise ProjectError(f"{error}: `tool.chano` must be a table")
     try:
         parsed = msgspec.convert(table, _ChanoTable)
     except (msgspec.ValidationError, ValueError) as exc:
-        raise ValueError(f"invalid [tool.chano] in {pyproject}: {exc}") from exc
+        raise ProjectError(f"invalid [tool.chano] in {pyproject}: {exc}") from exc
     workflows = _load_workflows(tool, pyproject)
     return ChanoConfig(
         base_path=parsed.base_path,
