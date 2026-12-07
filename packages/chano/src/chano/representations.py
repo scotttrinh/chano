@@ -106,8 +106,31 @@ type _SuccessOrFailure[T] = (
 )
 
 
-class RepresentDecorator[T](Protocol):
-    """Decorator attaching a representation to a sync or async route handler."""
+@dataclass(frozen=True, slots=True)
+class SelectedRepresentation:
+    """The representation selected for a request before the handler runs."""
+
+    media_type: str
+    name: str
+
+
+class Representation[T]:
+    """A declared route representation that attaches itself as a decorator."""
+
+    media_type: str
+    name: str
+    view: View[T] | None
+
+    def __init__(
+        self,
+        media_type: str,
+        view: View[T],
+        *,
+        name: str | None = None,
+    ) -> None:
+        self.media_type = _normalize_media_type(media_type)
+        self.view = view
+        self.name = name if name is not None else _default_name(self.media_type)
 
     @overload
     def __call__[**P](
@@ -121,30 +144,8 @@ class RepresentDecorator[T](Protocol):
         fn: Callable[P, _SuccessOrFailure[T]],
     ) -> Callable[P, _SuccessOrFailure[T]]: ...
 
-    def __call__(self, fn: Any) -> Any: ...
-
-
-class RepresentationFactory(Protocol):
-    """Factory returned by ``representation(media_type)``."""
-
-    def __call__[T](self, view: View[T], /) -> RepresentDecorator[T]: ...
-
-
-@dataclass(frozen=True, slots=True)
-class SelectedRepresentation:
-    """The representation selected for a request before the handler runs."""
-
-    media_type: str
-    name: str
-
-
-@dataclass(frozen=True, slots=True)
-class DeclaredRepresentation:
-    """A representation entry attached to a route handler."""
-
-    media_type: str
-    name: str
-    view: Callable[..., Any] | None = None
+    def __call__(self, fn: Any) -> Any:
+        return _attach(fn, (self,))
 
     @property
     def selected(self) -> SelectedRepresentation:
@@ -155,7 +156,7 @@ class DeclaredRepresentation:
 class BoundRepresentation:
     """A declared representation with its compiled view ``Endpoint`` (if any)."""
 
-    declared: DeclaredRepresentation
+    declared: Representation[Any]
     view_endpoint: Endpoint | None = None
 
     @property
@@ -188,33 +189,34 @@ def _default_name(media_type: str) -> str:
 
 
 def _check_unique(
-    items: Sequence[DeclaredRepresentation],
+    items: Sequence[Representation[Any]],
     *,
-    owner: Any = None,
-) -> tuple[DeclaredRepresentation, ...]:
+    owner: Callable[..., Any],
+) -> tuple[Representation[Any], ...]:
     seen: set[str] = set()
     for item in items:
         if item.media_type in seen:
-            target = (
-                f" on {getattr(owner, '__qualname__', repr(owner))}"
-                if owner is not None
-                else ""
-            )
+            target = getattr(owner, "__qualname__", repr(owner))
             raise ValueError(
-                f"duplicate representation for media type {item.media_type!r}{target}"
+                f"duplicate representation for media type {item.media_type!r} "
+                f"on {target}"
             )
         seen.add(item.media_type)
     return tuple(items)
 
 
-def _attach(fn: Any, items: Sequence[DeclaredRepresentation]) -> Any:
-    existing: tuple[DeclaredRepresentation, ...] = tuple(
-        getattr(fn, _REPRESENTATIONS, ())
-    )
+def _attach(fn: Any, items: Sequence[Representation[Any]]) -> Any:
+    existing: tuple[Representation[Any], ...] = tuple(getattr(fn, _REPRESENTATIONS, ()))
     # Prepend so top-to-bottom decorator stack order is preference order.
     combined = _check_unique((*items, *existing), owner=fn)
     setattr(fn, _REPRESENTATIONS, combined)
     return fn
+
+
+class RepresentationFactory(Protocol):
+    """Factory returned by ``representation(media_type)``."""
+
+    def __call__[T](self, view: View[T], /) -> Representation[T]: ...
 
 
 def representation(
@@ -222,57 +224,28 @@ def representation(
     *,
     name: str | None = None,
 ) -> RepresentationFactory:
-    """Create a typed representation decorator factory for ``media_type``."""
+    """Create a typed representation factory for ``media_type``."""
     normalized = _normalize_media_type(media_type)
-    rep_name = name if name is not None else _default_name(normalized)
 
-    def factory[T](view: View[T], /) -> RepresentDecorator[T]:
-        entry = DeclaredRepresentation(normalized, rep_name, view)
-
-        def decorator(fn: Any) -> Any:
-            return _attach(fn, (entry,))
-
-        return decorator
+    def factory[T](view: View[T], /) -> Representation[T]:
+        return Representation(normalized, view, name=name)
 
     return factory
 
 
-class Representation[T]:
-    """Object form of a representation pairing a ``media_type`` with a ``view``."""
+class _ViewlessRepresentation(Representation[Any]):
+    """Internal candidate for built-in JSON or a pre-rendered snapshot."""
 
-    def __init__(
-        self,
-        media_type: str,
-        view: View[T],
-        *,
-        name: str | None = None,
-    ) -> None:
-        self.media_type = _normalize_media_type(media_type)
-        self.view = view
-        self.name = name if name is not None else _default_name(self.media_type)
-
-
-def represent[T](*representations: Representation[T]) -> RepresentDecorator[T]:
-    """Attach one or more ``Representation`` objects to a route handler."""
-    if not representations:
-        raise ValueError("represent() requires at least one Representation")
-    entries = _check_unique(
-        tuple(
-            DeclaredRepresentation(rep.media_type, rep.name, rep.view)
-            for rep in representations
-        )
-    )
-
-    def decorator(fn: Any) -> Any:
-        return _attach(fn, entries)
-
-    return decorator
+    def __init__(self, media_type: str, name: str) -> None:
+        self.media_type = media_type
+        self.name = name
+        self.view = None
 
 
 represent_html = representation("text/html")
 represent_markdown = representation("text/markdown")
 
-_JSON_REPRESENTATION = DeclaredRepresentation("application/json", "json", None)
+_JSON_REPRESENTATION = _ViewlessRepresentation("application/json", "json")
 
 
 @overload
@@ -321,7 +294,7 @@ def may_return_raw(fn: Callable[..., Any]) -> bool:
 
 def declared_representations(
     fn: Callable[..., Any],
-) -> tuple[DeclaredRepresentation, ...]:
+) -> tuple[Representation[Any], ...]:
     """Return the route's representations in preference order (top decorator first).
 
     Undecorated handlers default to ``application/json`` unless annotated to
@@ -406,7 +379,7 @@ def _accept_ranges(accept: str) -> Iterator[_MediaRange]:
         yield _MediaRange(main, sub, params, quality)
 
 
-def select_representation[R: (DeclaredRepresentation, BoundRepresentation)](
+def select_representation[R: (Representation[Any], BoundRepresentation)](
     accept: str | None,
     candidates: Sequence[R],
 ) -> R | None:

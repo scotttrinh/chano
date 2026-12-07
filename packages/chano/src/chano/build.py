@@ -83,7 +83,7 @@ from chano.config import (
 from chano.module_config import Prerender, Revalidate, RouteConfig, _FunctionSettings
 from chano.openapi import swagger_html
 from chano.queues import LoadedQueue, load_all_queues
-from chano.representations import DeclaredRepresentation, declared_representations
+from chano.representations import Representation, declared_representations
 from chano.requests import Message, Receive, Request, Scope, Send
 from chano.responses import (
     ASSET_MANIFEST_FILE,
@@ -325,15 +325,15 @@ def _check_cached_representations(
     route: Route,
     *,
     kind: str,
-) -> DeclaredRepresentation | None:
+) -> Representation[Any] | None:
     """Ensure a cached route declares at most one representation on GET/HEAD.
 
     When both ``GET`` and ``HEAD`` are defined, they must agree on the same
-    representation. Returns the single ``DeclaredRepresentation`` for ``GET``,
+    representation. Returns the single ``Representation`` for ``GET``,
     or ``None`` when ``GET`` returns raw ``Response`` subclasses (opting out
     of selection).
     """
-    method_reps: dict[str, tuple[DeclaredRepresentation, ...]] = {}
+    method_reps: dict[str, tuple[Representation[Any], ...]] = {}
     for method in ("GET", "HEAD"):
         handler = getattr(module, method, None)
         if not callable(handler):

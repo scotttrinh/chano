@@ -6,6 +6,8 @@ A representation chooses how to encode the handler’s result; a layout chooses 
 
 [[packages/chano/src/chano/representations.py#declared_representations|Undecorated handlers]] offer JSON unless their success annotation is raw-response-only. Explicit declarations replace that default: a route offering HTML and JSON must declare both.
 
+A [[packages/chano/src/chano/representations.py#Representation|representation]] pairs a media type with a view and is itself a handler decorator. [[packages/chano/src/chano/representations.py#representation|Factories]] let apps reuse a media type across views. Stack decorators to offer multiple formats, with the most preferred at the top.
+
 [[packages/chano/src/chano/representations.py#select_representation|Negotiation]] uses the most specific matching `Accept` range for each candidate, then quality and declaration order. Media parameters must match; a requested `charset` is compatible when the candidate has no charset of its own, but cannot override a conflicting one.
 
 If nothing matches, Chano sends 406 before guards, body decoding, or handler side effects. Only a return annotation that explicitly includes a raw `Response` type allows the handler to run on a mismatch. A raw result then bypasses rendering; a value still requires an acceptable representation. Missing annotations, `Any`, and `object` do not opt out.

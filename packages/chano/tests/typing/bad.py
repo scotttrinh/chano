@@ -26,7 +26,6 @@ from chano import (
     SSEResponse,
     Upload,
     View,
-    represent,
     represent_html,
     represent_json,
     represent_markdown,
@@ -230,7 +229,10 @@ async def neg_mixed_ok() -> OK[IncidentList] | OK[OtherModel]:
     return OK(IncidentList(items=[]))
 
 
-# Q2: View-less @represent_json negative cases
+# Q2: View-less representations
+Representation("application/json")  # type-error
+
+
 @represent_json  # type-error
 async def neg_json_non_outcome_async() -> str:
     return "hi"
@@ -270,7 +272,7 @@ async def neg_third_party_factory_stacked(q: str = "") -> OK[IncidentList] | Not
 
 
 @represent_html(incidents_page)
-@represent(csv_rep(other_csv))  # type-error
+@csv_rep(other_csv)  # type-error
 async def neg_third_party_object_stacked(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 

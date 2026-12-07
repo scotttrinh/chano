@@ -3,7 +3,7 @@
 from collections.abc import Callable
 
 from chano.app import Chano
-from chano.representations import DeclaredRepresentation, select_representation
+from chano.representations import _ViewlessRepresentation, select_representation
 from chano.requests import Request
 from chano.responses import Response
 from chano.status import NotAcceptable
@@ -12,7 +12,7 @@ from chano.status import NotAcceptable
 def _page(
     media_type: str, content_type: str, content: bytes
 ) -> Callable[[Request], Response]:
-    candidates = (DeclaredRepresentation(media_type, media_type),)
+    candidates = (_ViewlessRepresentation(media_type, media_type),)
     body = content
 
     def serve(request: Request) -> Response:

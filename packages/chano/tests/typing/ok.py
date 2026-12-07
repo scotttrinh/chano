@@ -38,7 +38,6 @@ from chano import (
     Upload,
     View,
     lazy,
-    represent,
     represent_html,
     represent_json,
     represent_markdown,
@@ -358,13 +357,14 @@ async def third_party_factory(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
 
-@represent(Representation("text/csv", incidents_csv))
+@Representation("text/csv", incidents_csv)
 @represent_html(incidents_page)
 async def third_party_object(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
 
-@represent(csv_rep(incidents_csv), Representation("text/markdown", incidents_md))
+@csv_rep(incidents_csv)
+@Representation("text/markdown", incidents_md)
 async def third_party_multi_object(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 

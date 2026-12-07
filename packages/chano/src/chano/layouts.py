@@ -333,7 +333,7 @@ async def apply_layouts(
     - Any ``SLOT``: apply only layouts strictly inside the innermost ``SLOT``
       layout (innermost first), then append that ``SLOT`` layout's ``on_slot``
       output if present.
-    - Otherwise: apply none.
+    - Any ``PARTIAL`` without a ``SLOT``: apply none.
 
     When ``force_full=True`` (cached routes), ``match`` is not called and every
     matching layout renders as ``LayoutMatch.FULL`` with no layout ``Vary``
@@ -365,16 +365,16 @@ async def apply_layouts(
         if any(bl.layout.has_custom_match for bl in matching):
             vary_headers = tuple(h for bl in matching for h in bl.layout.vary if h)
 
-        if all(d is LayoutMatch.FULL for d in decisions):
-            to_apply = matching
-        elif LayoutMatch.SLOT in decisions:
+        if LayoutMatch.SLOT in decisions:
             slot_index = max(
                 i for i, d in enumerate(decisions) if d is LayoutMatch.SLOT
             )
             slot_layout = matching[slot_index]
             to_apply = matching[slot_index + 1 :]
-        else:
+        elif LayoutMatch.PARTIAL in decisions:
             to_apply = ()
+        else:
+            to_apply = matching
 
     body = content
     for bl in reversed(to_apply):

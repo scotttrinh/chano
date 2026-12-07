@@ -27,7 +27,6 @@ from chano import (
     SSEResponse,
     StreamingResponse,
     create_app,
-    represent,
     represent_html,
     represent_json,
     represent_markdown,
@@ -171,10 +170,8 @@ def test_duplicate_media_type_raises_at_load(
 
     with pytest.raises(ValueError, match="text/html"):
 
-        @represent(
-            Representation("text/html", item_html),
-            Representation("TEXT/HTML", item_html),
-        )
+        @Representation("text/html", item_html)
+        @Representation("TEXT/HTML", item_html)
         async def dup_obj() -> OK[Item]:
             return OK(Item(id=1, name="x"))
 
@@ -185,11 +182,14 @@ def test_custom_media_type_renders_with_factory_and_object_declarations():
         assert rep is not None
         return f"{rep.name}:{item.id},{item.name}"
 
-    @represent_csv(csv)
+    csv_rep = represent_csv(csv)
+    assert csv_rep.selected == SelectedRepresentation(media_type="text/csv", name="csv")
+
+    @csv_rep
     def download() -> OK[Item]:
         return OK(Item(id=7, name="bolt"))
 
-    @represent(Representation("text/csv", csv))
+    @Representation("text/csv", csv)
     def export() -> OK[Item]:
         return OK(Item(id=8, name="nut"))
 
