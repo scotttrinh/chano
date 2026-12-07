@@ -255,6 +255,84 @@ def custom_layout_project(tmp_path: Path) -> Path:
 
 
 @pytest.mark.slow
+def test_build_lists_included_and_excluded_files_in_text_and_json(
+    custom_layout_project,
+):
+    project = custom_layout_project
+    packages = project.parents[1] / "packages"
+    packages.mkdir()
+    (packages / "chano").symlink_to(EXAMPLE.parents[1] / "packages/chano")
+    with (project / "pyproject.toml").open("a") as config:
+        config.write(
+            "\n[tool.chano]\nexclude = ['debug.txt', '!.env.example']\n"
+            "[[tool.chano.assets]]\nbuild = 'echo asset hook'\n"
+        )
+    (project / "debug.txt").write_text("debug")
+    (project / ".env").write_text("PRIVATE=1")
+    (project / ".env.example").write_text("PUBLIC=1")
+    original = {
+        path.relative_to(project).as_posix(): path.stat().st_size
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+    reasons = {"debug.txt": "debug.txt", ".env": ".*", "public/hello.txt": "/public/"}
+    expected = {
+        name: {
+            "path": name,
+            "included": name not in reasons,
+            "rule": reasons.get(
+                name, "!.env.example" if name == ".env.example" else "default include"
+            ),
+            "size": size,
+        }
+        for name, size in original.items()
+    }
+
+    flags = (
+        "build",
+        "--app",
+        "src/web/site",
+        "--platform",
+        "native",
+        "--python",
+        HOST_PYTHON,
+        "--explain",
+        "catalog",
+        "--output",
+        str(packages.parent / "output"),
+    )
+    text = run_chano(project, *flags, "--files", PYTHONDONTWRITEBYTECODE="1")
+    assert text.returncode == 0, text.stderr
+    assert f"Project payload: {len(expected) - len(reasons)} files," in text.stdout
+    assert "   .*: 1" in text.stdout
+    assert "   debug.txt: 1" in text.stdout
+    assert "vercel-runtime==0.26.0 (chano release pin)" in text.stdout
+    assert "vercel==0.13.3 (chano release pin)" in text.stdout
+    for name, record in expected.items():
+        decision = "included" if record["included"] else "excluded"
+        assert any(
+            line.startswith(f"  {decision}  {name}  ")
+            and line.endswith(f"({record['rule']})")
+            for line in text.stdout.splitlines()
+        )
+
+    for json_flags in [("--json",), ("--files", "--json")]:
+        report = run_chano(project, *flags, *json_flags, PYTHONDONTWRITEBYTECODE="1")
+        assert report.returncode == 0, report.stderr
+        assert "asset hook" in report.stderr
+        result = json.loads(report.stdout)
+        result_files = {entry["path"]: entry for entry in result["files"]}
+        assert result_files == expected
+        assert result["summary"] == {
+            "included_count": len(expected) - len(reasons),
+            "included_bytes": sum(
+                original[name] for name in expected if name not in reasons
+            ),
+            "excluded_by_rule": {".*": 1, "/public/": 1, "debug.txt": 1},
+        }
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("interface", ["cli", "python"])
 def test_build_uses_custom_app_and_public_directories(
     tmp_path: Path,

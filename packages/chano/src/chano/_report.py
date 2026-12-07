@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import warnings
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,10 +13,13 @@ from chano._store import StoreIndex
 from chano._trace import resolve_shaken_reasons
 
 if TYPE_CHECKING:
+    from chano._vendor import RuntimePin
+    from chano.build.payload import PayloadFile
     from chano.build.spec import FunctionSpec
     from chano.config import ChanoConfig
 
 # Vercel's maximum uncompressed Python function size is 500 MB.
+PROJECT_FILE_WARN_BYTES = 10 * 1024 * 1024
 SIZE_WARN_BYTES = 250 * 1024 * 1024
 SIZE_LIMIT_BYTES = 500 * 1024 * 1024
 
@@ -124,6 +128,7 @@ def _report_functions(
     *,
     route_map: Sequence[tuple[str, str]] = (),
     explanation: FunctionExplanation | None = None,
+    runtime_pins: Sequence[RuntimePin] = (),
 ) -> None:
     """Print per-function sizes, route-to-function map, optional explanation,
     warn above ``SIZE_WARN_BYTES``, and fail above ``SIZE_LIMIT_BYTES``."""
@@ -143,6 +148,10 @@ def _report_functions(
 
     if explanation is not None:
         _print_explanation(explanation, store)
+        if runtime_pins:
+            print("\nVercel runtime pins:")
+            for pin in runtime_pins:
+                print(f"  {pin.name}=={pin.version} ({pin.source})")
 
     oversized: list[str] = []
     for report in reports:
@@ -162,3 +171,50 @@ def _report_functions(
             )
     if oversized:
         raise BuildFailedError("\n".join(oversized))
+
+
+@dataclass(frozen=True)
+class PayloadSummary:
+    included_count: int
+    included_bytes: int
+    excluded_by_rule: Mapping[str, int]
+
+
+def summarize_payload(files: Sequence[PayloadFile]) -> PayloadSummary:
+    included = [file for file in files if file.included]
+    excluded = Counter(file.rule for file in files if not file.included)
+    return PayloadSummary(
+        len(included),
+        sum(file.size for file in included),
+        dict(sorted(excluded.items())),
+    )
+
+
+def _report_payload(
+    files: Sequence[PayloadFile], *, list_files: bool, has_functions: bool
+) -> None:
+    summary = summarize_payload(files)
+    print(
+        f"\nProject payload: {summary.included_count} files, "
+        f"{_format_size(summary.included_bytes)} per function"
+    )
+    print("  Excluded by rule:")
+    for rule, count in summary.excluded_by_rule.items():
+        print(f"    {rule}: {count}")
+    if not summary.excluded_by_rule:
+        print("    (none)")
+    if list_files:
+        print("\nProject files:")
+        for file in files:
+            decision = "included" if file.included else "excluded"
+            print(
+                f"  {decision}  {file.path}  {_format_size(file.size)}  ({file.rule})"
+            )
+    if has_functions:
+        for file in files:
+            if file.included and file.size > PROJECT_FILE_WARN_BYTES:
+                warnings.warn(
+                    f"Project file {file.path!r} is {_format_size(file.size)} and "
+                    "counts against every function's 500 MB limit.",
+                    stacklevel=3,
+                )

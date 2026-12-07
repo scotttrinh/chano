@@ -6,7 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chano._discovery import AppDiscoveryCache
-from chano._vendor import DEFAULT_PLATFORM, DEFAULT_PYTHON
+from chano._vendor import (
+    DEFAULT_PLATFORM,
+    DEFAULT_PYTHON,
+    RuntimePin,
+    resolve_runtime_pins,
+)
 from chano.app import Chano
 from chano.build.artifacts import StaticFile
 from chano.build.emit import emit_build
@@ -18,6 +23,7 @@ from chano.build.names import (
     check_output_collisions,
     reserve_names,
 )
+from chano.build.payload import PayloadFile, plan_payload
 from chano.build.prerender import PrerenderResult, plan_snapshot, run_prerenders
 from chano.build.routes import RoutePlan, classify, plan_routes
 from chano.build.spec import FunctionSpec
@@ -37,6 +43,7 @@ __all__ = [
     "FunctionSpec",
     "ProjectLayout",
     "StaticFile",
+    "PayloadFile",
     "build",
     "emit_build",
     "plan_build",
@@ -65,6 +72,10 @@ class BuildPlan:
     """Generated files written into ``static/`` over ``public/``."""
     routes: tuple[dict[str, object], ...]
     """The ``routes`` array of ``config.json``."""
+    payload: tuple[PayloadFile, ...]
+    """The file decisions shared by all functions, ordered by project-relative path."""
+    runtime_pins: tuple[RuntimePin, ...]
+    """Exact Vercel runtime pins to install, empty when using a supplied store."""
     schedules: tuple[tuple[str, dict[str, str]], ...] = ()
     """Sorted ``(name, config)`` pairs for ``config.json["schedules"]``."""
     asset_manifest: tuple[tuple[str, str], ...] = ()
@@ -96,12 +107,13 @@ def plan_build(
     output: str | Path | None = None,
     dependency_store: str | Path | None = None,
     check_imports: bool = True,
+    asset_stdout: int | None = None,
 ) -> BuildPlan:
     """Discover routes and plan the build without touching its output directory.
 
     Directory overrides, the dependency store, and the import check are
     described on ``build``. Route imports and asset hooks run during planning;
-    ``emit_build`` copies project files as they are when it runs.
+    ``payload`` lists the file decisions that ``emit_build`` will use.
     """
     layout, config = resolve_layout(
         project_dir,
@@ -110,7 +122,9 @@ def plan_build(
         public_dir=public_dir,
         output=output,
     )
-    assets = plan_assets(layout, config, require_public=public_dir is not None)
+    assets = plan_assets(
+        layout, config, require_public=public_dir is not None, stdout=asset_stdout
+    )
     discovery = AppDiscoveryCache(layout.app_dir)
     base_path = config.base_path
     with _asset_manifest_scope(dict(assets.manifest)):
@@ -182,6 +196,7 @@ def _assemble_plan(
         for page in prerender.rendered
         if not page.target.has_function
     }
+    functions = (*functions, *triggers.functions)
     return BuildPlan(
         project_dir=layout.project_dir,
         workspace_root=layout.workspace_root,
@@ -192,7 +207,20 @@ def _assemble_plan(
         config=config,
         python=target.python,
         platform=target.platform,
-        functions=(*functions, *triggers.functions),
+        functions=functions,
+        payload=plan_payload(
+            layout.project_dir,
+            layout.app_dir,
+            assets.public_dir,
+            layout.output_dir,
+            functions,
+            config.exclude,
+        ),
+        runtime_pins=(
+            resolve_runtime_pins(layout.workspace_root)
+            if target.dependency_store is None
+            else ()
+        ),
         static_files=plan_static(
             app, config.base_path, (*prerender.static_files, *not_found)
         ),

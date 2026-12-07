@@ -16,13 +16,18 @@ Project-level settings live under `[tool.chano]` in `pyproject.toml` and are par
 base_path = "/api"
 tree_shake = true
 include = ["some-dynamic-pkg"]
+exclude = ["scratch/", "!.env.example"]
 ```
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `base_path` | `str` | `""` | URL prefix for all routes, `/docs`, `/openapi.json`, and `public/` files |
 | `tree_shake` | `bool` | `True` | Bundle only traced distributions per function (`False` bundles all dependencies) |
-| `include` | `list[str]` | `[]` | Distribution names (and their closures) bundled into every function |
+| `include` | `list[str]` | `[]` | Python distribution names (and their dependencies) bundled into every function |
+| `exclude` | `list[str]` | `[]` | Ordered gitignore-style patterns for project files in function payloads |
+| `multipart` | `bool` | `False` | Enable buffered `multipart/form-data` decoding; requires the `chano[multipart]` extra |
+
+`include` and `exclude` are not opposites: `include` names Python distributions, while `exclude` matches files relative to the project root.
 
 Unknown keys or wrong types (strict validation) raise `ValueError`; the CLI reports them as an [error](#errors).
 
@@ -87,7 +92,7 @@ The `chano[dev]` extra includes Uvicorn and `watchfiles`. Creating or editing a 
 Compiles the project into a deterministic Vercel Build Output API v3 directory:
 
 ```sh
-uv run chano build [--app app] [--public public] [--python 3.14.10] [--platform x86_64-manylinux_2_28] [--output .vercel/output] [--explain FUNCTION]
+uv run chano build [--app app] [--public public] [--python 3.14.10] [--platform x86_64-manylinux_2_28] [--output .vercel/output] [--explain FUNCTION] [--files] [--json]
 ```
 
 | Flag | Default | Description |
@@ -97,13 +102,21 @@ uv run chano build [--app app] [--public public] [--python 3.14.10] [--platform 
 | `--python` | `3.14.10` | Target Python version for vendored wheels, as `MAJOR.MINOR` or `MAJOR.MINOR.PATCH`. Vercel selects the runtime by major and minor (`python3.14` by default). |
 | `--platform` | `x86_64-manylinux_2_28` | Target platform for `uv pip install`; pass `native` for the local host |
 | `--output` | `.vercel/output` | Destination Build Output directory |
-| `--explain` | `None` | Explain included and excluded distributions by function name or by route directory relative to the application directory |
+| `--explain` | `None` | Explain dependency decisions by function name or route directory relative to the application directory, and show exact Vercel runtime pins and their sources |
+| `--files` | Off | List included and excluded project files, with their size and deciding rule |
+| `--json` | Off | Emit the build output path, project payload summary, and file listing as JSON on stdout; sends human-readable diagnostics to stderr. `--files` is optional. |
 
 The build uses `app/` for routes and `public/` for static assets by default. Relative paths are resolved from the project root, and the application directory must be inside the project. The default `public/` may be absent, but an explicitly selected public directory must exist after any configured asset build commands run.
 
 `chano build` exports locked dependencies with `uv export --locked --no-dev` (supporting `uv` workspaces automatically), hard-links shared payloads and tree-shaken `_vendor/` trees into each `.func` directory, pre-renders static `openapi.json` and `docs.html`, and reports uncompressed function sizes against Vercel's limits.
 
-Every function receives a copy of the project directory without dotfiles, bytecode, `node_modules`, `uv.lock`, and SQLite database files. The root `dist/`, `public/`, and `tests/` directories are also left out, unless a route reaches a module inside one through an `import` statement the build can trace; that directory is then copied as an application package. A module loaded only by a computed name, such as `importlib.import_module(name)`, is not traced, so keep such packages under another directory name.
+Chano installs exact versions of `vercel-runtime` and `vercel` from the project or workspace `uv.lock`, even when the packages are locked only as dev dependencies. For each package missing from the lock, Chano uses an exact pin set by the Chano release. `--explain` identifies the version and its source.
+
+Every function receives a copy of the project directory, including data files, SQLite databases, and `uv.lock`. The defaults skip dotfiles and dot-directories, Python bytecode and cache directories, `node_modules`, the root `dist/`, `public/`, and `tests/` directories, and any custom public asset directory inside the project. A traced import into one of those asset or root directories, or placing the app directory inside it, keeps it as application code. For dynamic imports the build cannot trace, use a negated `exclude` pattern to keep the needed files.
+
+Chano applies `[tool.chano] exclude` after the defaults, with the last matching pattern winning. For example, `scratch/` excludes any directory with that name, `/scratch/` limits the match to the root, and `!tests/fixtures/**` restores files under those fixtures. Chano does not read `.gitignore`. Build output and temporary staging are never copied, and empty directories are not emitted.
+
+The summary reports project file count and size per function and the number of files excluded by each rule. Chano warns about included files larger than 10 MiB because each counts against every function's 500 MB uncompressed limit.
 
 A prerendered route's response is written byte for byte, so `Prerender` works for binary responses such as `image/png` as well as text.
 

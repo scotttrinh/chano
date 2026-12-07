@@ -156,10 +156,16 @@ class AssetPlan:
 
 
 def plan_assets(
-    layout: ProjectLayout, config: ChanoConfig, *, require_public: bool
+    layout: ProjectLayout,
+    config: ChanoConfig,
+    *,
+    require_public: bool,
+    stdout: int | None = None,
 ) -> AssetPlan:
     for asset in config.assets:
-        subprocess.run(asset.build, shell=True, cwd=layout.project_dir, check=True)
+        subprocess.run(
+            asset.build, shell=True, cwd=layout.project_dir, check=True, stdout=stdout
+        )
     public_dir = layout.public_dir
     if not public_dir.is_dir():
         if require_public:

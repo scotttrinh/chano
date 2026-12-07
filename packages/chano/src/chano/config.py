@@ -96,6 +96,7 @@ class _ChanoTable(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     multipart: bool = False
     tree_shake: bool = True
     include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
     assets: tuple[AssetConfig, ...] = ()
 
 
@@ -108,6 +109,8 @@ class ChanoConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """Bundle only the distributions each function imports."""
     include: tuple[str, ...] = ()
     """Distribution names bundled into every function."""
+    exclude: tuple[str, ...] = ()
+    """Ordered gitignore-style patterns for project files in functions."""
     assets: tuple[AssetConfig, ...] = ()
     """Entries declared under ``[[tool.chano.assets]]``."""
     workflows: tuple[WorkflowConfig, ...] = ()
@@ -185,12 +188,15 @@ def load_config(pyproject: str | Path) -> ChanoConfig:
         parsed = msgspec.convert(table, _ChanoTable)
     except (msgspec.ValidationError, ValueError) as exc:
         raise ProjectError(f"invalid [tool.chano] in {pyproject}: {exc}") from exc
+    if any(not pattern.strip() for pattern in parsed.exclude):
+        raise ProjectError(f"{error}: `exclude` patterns must be non-empty strings")
     workflows = _load_workflows(tool, pyproject)
     return ChanoConfig(
         base_path=parsed.base_path,
         multipart=parsed.multipart,
         tree_shake=parsed.tree_shake,
         include=parsed.include,
+        exclude=parsed.exclude,
         assets=parsed.assets,
         workflows=workflows,
     )

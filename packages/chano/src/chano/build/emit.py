@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,13 +16,11 @@ from chano._report import (
     FunctionReport,
     _dir_size,
     _report_functions,
+    _report_payload,
     explain_function,
 )
 from chano._store import StoreIndex, index_store
-from chano._trace import (
-    resolve_distributions,
-    traced_project_files,
-)
+from chano._trace import resolve_distributions
 from chano._vendor import (
     ENTRYPOINT,
     ENTRYPOINT_MODULE,
@@ -34,69 +31,13 @@ from chano.build.artifacts import dump_json
 from chano.build.entrypoints import ENTRYPOINT_SOURCE, HANDLER_MODULE, TRAMPOLINE_SOURCE
 from chano.build.layout import validate_output_dir
 from chano.build.names import check_function_file_collisions
+from chano.build.payload import stage_payload
 from chano.build.spec import FunctionSpec
 from chano.build.static import write_static
 from chano.responses import ASSET_MANIFEST_FILE
 
 if TYPE_CHECKING:
     from chano.build import BuildPlan
-
-
-IGNORE = shutil.ignore_patterns(
-    ".*",
-    "__pycache__",
-    "*.pyc",
-    "node_modules",
-    "uv.lock",
-    "*.sqlite*",
-    "*.db",
-    "*.db-wal",
-    "*.db-shm",
-    "*.db-journal",
-)
-ROOT_IGNORE = frozenset({"dist", "tests"})
-
-
-def _project_exclusions(plan: BuildPlan) -> set[Path]:
-    """Skip build artifacts, assets and tests unless application code uses them."""
-    root = plan.project_dir
-    public = plan.public_dir if plan.public_dir is not None else root / "public"
-    candidates = {root / name for name in ROOT_IGNORE}
-    if public.is_relative_to(root):
-        candidates.add(public)
-    excluded = {path for path in candidates if not plan.app_dir.is_relative_to(path)}
-    for spec in plan.functions:
-        if not any(path.is_dir() for path in excluded):
-            break
-        imported = traced_project_files(spec, root)
-        excluded = {
-            path
-            for path in excluded
-            if not any(file.is_relative_to(path) for file in imported)
-        }
-    return excluded
-
-
-def _project_ignore(
-    plan: BuildPlan, work: Path
-) -> Callable[[str, list[str]], set[str]]:
-    excluded = _project_exclusions(plan)
-    output_paths = (plan.output_dir.resolve(), work.resolve())
-    app_path = plan.app_dir
-
-    def ignore(src: str, names: list[str]) -> set[str]:
-        directory = Path(src)
-        ignored = {
-            name
-            for name in IGNORE(src, names)
-            if not app_path.is_relative_to(directory / name)
-        }
-        ignored.update(path.name for path in excluded if directory == path.parent)
-        resolved = directory.resolve()
-        ignored.update(path.name for path in output_paths if resolved == path.parent)
-        return ignored
-
-    return ignore
 
 
 def _link_distributions(
@@ -109,7 +50,6 @@ def _link_distributions(
     ``distributions`` from ``store_dir`` into ``vendor_dest``."""
     if not store_dir.is_dir():
         return
-    vendor_dest.mkdir(parents=True, exist_ok=True)
     linked: set[str] = set()
 
     def link_file(rel: str) -> None:
@@ -156,9 +96,10 @@ def _project_module_hint(module: str | None, project_dir: Path) -> str | None:
         return None
     return (
         f"`{top}` is this project's own {source}, which was not copied into "
-        "the function. Functions leave out dotfiles, database files and the "
-        "public assets and the root dist and tests directories unless a route "
-        "imports them with an ordinary `import` statement."
+        "the function. Functions skip dot-entries, caches and node_modules, "
+        "along with public assets and root dist and tests directories unless reached "
+        "by a traced import. Check the [tool.chano] exclude patterns and run "
+        "`chano build --files` to see why a file was skipped."
     )
 
 
@@ -206,7 +147,9 @@ def _resolve_explain_target(plan: BuildPlan, explain: str) -> str:
     )
 
 
-def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
+def emit_build(
+    plan: BuildPlan, *, explain: str | None = None, files: bool = False
+) -> Path:
     """Write ``plan`` to its output directory and return that path."""
     explain_target = (
         _resolve_explain_target(plan, explain) if explain is not None else None
@@ -222,6 +165,9 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
         staged = work / "output"
         staged.mkdir()
         _emit_staged(plan, staged, work, explain_target)
+        _report_payload(
+            plan.payload, list_files=files, has_functions=bool(plan.functions)
+        )
         previous = work / "previous"
         try:
             if output.exists():
@@ -240,12 +186,7 @@ def _emit_staged(
     func_dirs: list[tuple[str, Path]] = []
     explanation: FunctionExplanation | None = None
     shared = work / "shared"
-    shutil.copytree(
-        plan.project_dir,
-        shared,
-        ignore=_project_ignore(plan, work),
-        ignore_dangling_symlinks=True,
-    )
+    stage_payload(plan.project_dir, shared, plan.payload)
     for module in (ENTRYPOINT_MODULE, HANDLER_MODULE):
         for name in (f"{module}.py", module):
             if (shared / name).exists():
@@ -254,6 +195,7 @@ def _emit_staged(
                 )
     (shared / f"{HANDLER_MODULE}.py").write_text(TRAMPOLINE_SOURCE, encoding="utf-8")
     manifest_dir = shared / plan.app_dir.relative_to(plan.project_dir).parent
+    manifest_dir.mkdir(parents=True, exist_ok=True)
     (manifest_dir / ASSET_MANIFEST_FILE).write_text(
         dump_json(dict(plan.asset_manifest), indent=2), encoding="utf-8"
     )
@@ -267,8 +209,13 @@ def _emit_staged(
             store_dir,
             plan.python,
             plan.platform,
+            plan.runtime_pins,
             plan.package,
         )
+    for root, _dirs, _files in os.walk(store_dir, topdown=False):
+        directory = Path(root)
+        if directory != store_dir and not any(directory.iterdir()):
+            directory.rmdir()
     store = index_store(store_dir)
     all_distributions = tuple(store.distributions)
     reports: list[FunctionReport] = []
@@ -298,7 +245,7 @@ def _emit_staged(
             _link_distributions(store_dir, vendor_dest, distributions, store)
         else:
             distributions = all_distributions
-            if store_dir.is_dir():
+            if store_dir.is_dir() and any(store_dir.iterdir()):
                 shutil.copytree(
                     store_dir,
                     vendor_dest,
@@ -316,7 +263,13 @@ def _emit_staged(
             )
         )
 
-    _report_functions(reports, store, route_map=plan.route_map, explanation=explanation)
+    _report_functions(
+        reports,
+        store,
+        route_map=plan.route_map,
+        explanation=explanation,
+        runtime_pins=plan.runtime_pins,
+    )
     if plan.check_imports:
         try:
             _check_function_imports(
