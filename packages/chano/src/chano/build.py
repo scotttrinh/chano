@@ -48,6 +48,7 @@ from chano._errors import (
 )
 from chano._importcheck import ImportCheckError, _check_function_imports
 from chano._loader import load_module
+from chano._recovery import _NOT_FOUND_JSON_FIRST
 from chano._report import (
     FunctionExplanation,
     FunctionReport,
@@ -72,7 +73,7 @@ from chano._vendor import (
     _install_dependencies,
     _project_name,
 )
-from chano.app import Bundle, Chano
+from chano.app import ASGIApp, Bundle, Chano
 from chano.config import (
     PYPROJECT,
     ChanoConfig,
@@ -83,6 +84,7 @@ from chano.module_config import Prerender, Revalidate, RouteConfig, _FunctionSet
 from chano.openapi import swagger_html
 from chano.queues import LoadedQueue, load_all_queues
 from chano.representations import DeclaredRepresentation, declared_representations
+from chano.requests import Message, Receive, Request, Scope, Send
 from chano.responses import (
     ASSET_MANIFEST_FILE,
     _asset_manifest_scope,
@@ -669,7 +671,7 @@ def _static_prefix(base_path: str) -> str:
 
 
 def _invoke_asgi_get(
-    app: Chano, path: str, *, accept: str | None = None
+    app: ASGIApp, path: str, *, accept: str | None = None
 ) -> tuple[int, dict[str, str], bytes]:
     """Invoke an ASGI app with a synthetic ``GET`` request at build time."""
 
@@ -694,7 +696,13 @@ def _invoke_asgi_get(
         headers: dict[str, str] = {}
         body_parts: list[bytes] = []
 
-        async def receive() -> dict[str, Any]:
+        received_request = False
+
+        async def receive() -> Message:
+            nonlocal received_request
+            if received_request:
+                await asyncio.Future()  # the synthetic client stays connected
+            received_request = True
             return {"type": "http.request", "body": b"", "more_body": False}
 
         async def send(message: MutableMapping[str, Any]) -> None:
@@ -818,6 +826,67 @@ def _negotiated_prerender_rules(
     )
 
 
+def _probe_not_found(app: Chano, accept: str) -> tuple[str, bytes, bool]:
+    from_recover = False
+
+    async def render(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal from_recover
+        request = Request(scope, receive)
+        request.base_path = app.base_path
+        response, from_recover = await app._render_not_found(request)
+        await response(request._response_receive, send)
+
+    label = f"root not-found rendering (Accept: {accept})"
+    try:
+        status, headers, body = _invoke_asgi_get(
+            render, f"{app.base_path}/404", accept=accept
+        )
+    except Exception as exc:
+        raise BuildFailedError(f"{label} failed: {exc}") from exc
+    if status != 404:
+        raise BuildFailedError(f"{label} returned status {status}; expected 404")
+    media_type = headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    return media_type, body, from_recover
+
+
+# @lat: [[build#Not-found pages]]
+def _plan_not_found(app: Chano, base_path: str) -> tuple[StaticFile, ...]:
+    html_media, html_body, html_recovered = _probe_not_found(app, "text/html")
+    json_media, json_body, json_recovered = _probe_not_found(app, "application/json")
+    if not (html_recovered or json_recovered):
+        return ()
+    prefix = _static_prefix(base_path)
+    files: list[StaticFile] = []
+    if json_media == "application/json" or json_media.endswith("+json"):
+        files.append(StaticFile(f"{prefix}404.json", json_body))
+    if html_recovered and html_media == "text/html":
+        files.append(StaticFile(f"{prefix}404.html", html_body))
+    return tuple(files)
+
+
+def _not_found_routes(
+    files: Sequence[StaticFile], base_path: str
+) -> tuple[dict[str, object], ...]:
+    if not files:
+        return ()
+    scope = f"^{re.escape(base_path)}(?:/.*)?$" if base_path else "/.*"
+    rules: list[dict[str, object]] = [{"handle": "error"}]
+    for file in files:
+        rule: dict[str, object] = {"src": scope, "status": 404, "dest": f"/{file.path}"}
+        if len(files) == 2:
+            rule["headers"] = {"Vary": "Accept"}
+            if file.path.endswith(".json"):
+                rule["has"] = [
+                    {
+                        "type": "header",
+                        "key": "accept",
+                        "value": {"re": _NOT_FOUND_JSON_FIRST},
+                    }
+                ]
+        rules.append(rule)
+    return tuple(rules)
+
+
 def _iter_public_files(public_dir: Path) -> Iterator[tuple[str, Path]]:
     """Yield ``(rel_posix, path)`` for non-directory entries under ``public_dir``,
     following symlinks while guarding against directory cycles."""
@@ -876,6 +945,8 @@ def _check_output_collisions(
     prerendered: Sequence[tuple[StaticFile, Route, bool]],
     base_path: str,
     public_dir: Path | None = None,
+    *,
+    not_found_files: Sequence[StaticFile] = (),
 ) -> None:
     """Fail if two build outputs claim the same public output path."""
     claimed: dict[str, str] = {}
@@ -891,6 +962,10 @@ def _check_output_collisions(
     prefix = _static_prefix(base_path)
     claim(f"/{prefix}openapi.json", "generated OpenAPI schema")
     claim(f"/{prefix}docs.html", "generated API docs")
+    if not_found_files:
+        claim(f"/{prefix}404", "generated not-found page")
+        for file in not_found_files:
+            claim(f"/{file.path}", "generated not-found page")
 
     if public_dir is not None and public_dir.is_dir():
         for rel, entry_path in _iter_public_files(public_dir):
@@ -918,15 +993,15 @@ def _check_output_collisions(
 def _plan_static(
     app: Chano,
     base_path: str,
-    prerender_files: Sequence[StaticFile] = (),
+    rendered_files: Sequence[StaticFile] = (),
 ) -> tuple[StaticFile, ...]:
-    """Render the API docs and any prerendered routes at build time."""
+    """Plan API docs and files rendered at build time."""
     prefix = _static_prefix(base_path)
     openapi_url = f"{base_path}/openapi.json"
     return (
         StaticFile(f"{prefix}openapi.json", _dump_json(app.openapi())),
         StaticFile(f"{prefix}docs.html", swagger_html(app.title, openapi_url)),
-        *prerender_files,
+        *rendered_files,
     )
 
 
@@ -936,6 +1011,7 @@ def _plan_routes(
     *,
     prerender_rewrites: Sequence[dict[str, object]] = (),
     bundled_functions: Mapping[Route, str] | None = None,
+    not_found_files: Sequence[StaticFile] = (),
 ) -> tuple[dict[str, object], ...]:
     # Prerender rewrites run before the filesystem check with GET/HEAD
     # method restrictions so a retained function (e.g. for POST on the same
@@ -959,7 +1035,12 @@ def _plan_routes(
             rewrites.append({"src": src, "dest": f"/{bundle_fn}"})
         elif route.pattern:
             rewrites.append({"src": route.pattern, "dest": f"/{route.function}"})
-    return (*prerender_rewrites, {"handle": "filesystem"}, *rewrites)
+    return (
+        *prerender_rewrites,
+        {"handle": "filesystem"},
+        *rewrites,
+        *_not_found_routes(not_found_files, base_path),
+    )
 
 
 def _validate_output_dir(
@@ -1177,6 +1258,7 @@ def plan_build(
             schedules=schedules,
             base_path=base_path,
         )
+        not_found_files = _plan_not_found(app, base_path)
         prerender_static_files: list[StaticFile] = []
         prerendered_pairs: list[tuple[StaticFile, Route, bool]] = []
         prerender_rewrites: list[dict[str, object]] = []
@@ -1287,6 +1369,7 @@ def plan_build(
         prerendered_pairs,
         base_path,
         public,
+        not_found_files=not_found_files,
     )
 
     route_map = tuple(
@@ -1311,12 +1394,15 @@ def plan_build(
         python=python,
         platform=platform,
         functions=all_functions,
-        static_files=_plan_static(app, base_path, prerender_static_files),
+        static_files=_plan_static(
+            app, base_path, (*prerender_static_files, *not_found_files)
+        ),
         routes=_plan_routes(
             routes,
             base_path,
             prerender_rewrites=prerender_rewrites,
             bundled_functions=bundled_functions,
+            not_found_files=not_found_files,
         ),
         schedules=schedule_entries,
         asset_manifest=asset_manifest,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import sys
 import traceback
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -14,10 +15,16 @@ from typing import TYPE_CHECKING, Any
 from chano._typing import recover_matches, recover_name, recover_param
 from chano.exceptions import RequestValidationError
 from chano.params import BodyDecoder, Endpoint, _is_async
-from chano.representations import View, _normalize_media_type, render_view_result
+from chano.representations import (
+    SelectedRepresentation,
+    View,
+    _normalize_media_type,
+    merge_vary,
+    render_view_result,
+)
 from chano.requests import Request
 from chano.responses import Failure, JSONResponse, PlainTextResponse, Response
-from chano.status import NotAcceptable
+from chano.status import NotAcceptable, NotFound
 
 if TYPE_CHECKING:
     from chano._boundary import Boundary
@@ -25,6 +32,8 @@ if TYPE_CHECKING:
 
 
 type Recover = Callable[[Request, Any], Response | Awaitable[Response]]
+
+_NOT_FOUND_JSON_FIRST = r"^application/json(?:\s*;\s*q=1(?:\.0+)?)?(?:\s*,|$)"
 
 
 @dataclass(frozen=True)
@@ -218,15 +227,20 @@ class ErrorContext:
 
 
 async def to_response(exc: Exception, ctx: ErrorContext) -> Response:
+    response, _ = await _recover_response(exc, ctx)
+    return response
+
+
+async def _recover_response(exc: Exception, ctx: ErrorContext) -> tuple[Response, bool]:
     from chano.layouts import apply_layouts_to_response
 
     response, from_recover = await _run_recover(
         ctx.recover, ctx.request, exc, ctx.body_decoders
     )
     if not from_recover or not ctx.layouts:
-        return response
+        return response, from_recover
     try:
-        return await apply_layouts_to_response(
+        response = await apply_layouts_to_response(
             response,
             ctx.layouts,
             request=ctx.request,
@@ -235,7 +249,35 @@ async def to_response(exc: Exception, ctx: ErrorContext) -> Response:
             force_full=ctx.force_full,
         )
     except Exception as layout_error:
-        fallback, _ = await _run_recover(
+        return await _run_recover(
             ctx.recover, ctx.request, layout_error, ctx.body_decoders
         )
-        return fallback
+    return response, True
+
+
+# @lat: [[routing#Unmatched paths]]
+async def render_not_found(ctx: ErrorContext) -> tuple[Response, bool]:
+    exc = NotFound("Not Found")
+    hooks = tuple(
+        hook
+        for hook, annotation in ctx.recover
+        if isinstance(hook, _StructuredRecover) and recover_matches(exc, annotation)
+    )
+    html = "text/html"
+    json = "application/json"
+    has_html = any(
+        hook.applies(exc, html)
+        and (hook.media_type == html or html in (hook.when or ()))
+        for hook in hooks
+    )
+    json_first = re.match(_NOT_FOUND_JSON_FIRST, ctx.request.headers.get("accept", ""))
+    media_type = html if has_html and not json_first else json
+    ctx.request.representation = SelectedRepresentation(
+        media_type=media_type, name=media_type.split("/", 1)[1]
+    )
+    response, from_recover = await _recover_response(exc, ctx)
+    if has_html and any(
+        hook.applies(exc, html) != hook.applies(exc, json) for hook in hooks
+    ):
+        merge_vary(response, "Accept")
+    return response, from_recover

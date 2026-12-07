@@ -424,7 +424,10 @@ def test_dev_fallback_uses_root_boundary_without_root_route(pipeline_project):
     app = create_app(pipeline_project / "app", public_dir=pipeline_project / "public")
     request = make_client(app)
     missing = request("GET", "/missing", headers={"accept": "text/html"})
-    assert (missing.status_code, missing.text) == (404, "<main>root missing</main>")
+    assert (missing.status_code, missing.text) == (
+        404,
+        "<main><p>404: Not Found</p></main>",
+    )
     assert "x-root" not in missing.headers
     for path in ("/hello.txt", "/openapi.json"):
         wrong_method = request("POST", path)
@@ -782,8 +785,14 @@ def test_structured_error_recovery(problem_project, mode):
     if mode == "dev":
         missing = request("/unmatched")
         assert missing.status_code == 404
-        assert missing.headers["content-type"] == "application/json"
-        assert missing.json() == {"detail": "Not Found"}
+        assert missing.headers["content-type"] == "application/problem+json"
+        assert missing.headers["vary"] == "Accept"
+        assert missing.json() == {
+            "error": "NotFound",
+            "ticket": 1,
+            "selected": "application/json",
+            "client": "default",
+        }
 
     problem_schema = {"schema": {"$ref": "#/components/schemas/Problem"}}
     expected = {

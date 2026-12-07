@@ -24,4 +24,10 @@ The configured [[packages/chano/src/chano/config.py#normalize_base_path|base pat
 
 The [[packages/chano/src/chano/app.py#Chano#_endpoint_call|endpoint pipeline]] negotiates before cross-origin checks, so a recovered 403 can use the selected representation and still takes precedence over a 406. A method mismatch uses the union of the route's representations, with GET's first. A 406 has no selected representation. Errors resolved here return to all wrappers as responses.
 
-A [[packages/chano/src/chano/app.py#_wrap|wrapper's raised exception]] uses only its own folder's recovery and layouts plus its ancestors'. Outer wrappers can still decorate the result. A returned failure is not recovered again, and exceptions after streaming starts are outside recovery. In development, the root boundary handles misses and errors from built-in docs or public files without running wrappers. Boundary ancestry also supplies [[representations|layouts]] and [[build|bundle membership]], but neither changes the route URL.
+A [[packages/chano/src/chano/app.py#_wrap|wrapper's raised exception]] uses only its own folder's recovery and layouts plus its ancestors'. Outer wrappers can still decorate the result. A returned failure is not recovered again, and exceptions after streaming starts are outside recovery. In development, errors from built-in docs or public files use the root boundary without running wrappers. Boundary ancestry also supplies [[representations|layouts]] and [[build|bundle membership]], but neither changes the route URL.
+
+## Unmatched paths
+
+[[packages/chano/src/chano/_recovery.py#render_not_found|Local recovery]] passes a synthetic `NotFound` to the root boundary and renders full layouts. No route matched, so wrappers do not run. Handler-produced 404s remain on the ordinary route pipeline.
+
+An unmatched request can select `text/html` when a matching recovery hook declares it; otherwise it selects `application/json`. With HTML available, JSON wins only if `application/json` is the first `Accept` entry with no weight or a weight of one. This first-preference check is shared with [[build#Not-found pages|the static deployment rules]], not full HTTP negotiation. A gated HTML recovery can pair with the default JSON 404 or a custom JSON recovery, varying both responses by `Accept`.

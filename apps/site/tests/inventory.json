@@ -340,13 +340,14 @@
         "h3#cross-origin-protection",
         "h3#guards",
         "h3#recover",
+        "h3#unmatched-paths",
         "h3#wrap",
         "h2#private-vercel-primitive-files",
         "h3#queue-py-vercel-queues",
         "h3#schedule-py-vercel-schedules"
       ],
       "links": [],
-      "prose_sha256": "aa3fb3d08c7c7dc24b19e4737db4f1e1dfe26261a8bee6f62044889861a25b34",
+      "prose_sha256": "72c86acae500335b72047d09ee6daf79ee48cbae70a7a6f74de8d68cade42b97",
       "code_sha256": [
         "e8a8a9210f12019212e48c67435a94fc3d66584fe9c15fd3a0ce16f12e4954ef",
         "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",

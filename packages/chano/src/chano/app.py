@@ -41,7 +41,13 @@ from chano._boundary import (
     Wrap as Wrap,
 )
 from chano._paths import _compile_path, _iter_path_params
-from chano._recovery import ErrorContext, _recover_rules, _RecoverRule, to_response
+from chano._recovery import (
+    ErrorContext,
+    _recover_rules,
+    _RecoverRule,
+    render_not_found,
+    to_response,
+)
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.layouts import (
     BoundLayout,
@@ -76,7 +82,7 @@ from chano.responses import (
     _is_bodyless_status,
 )
 from chano.security import CrossOrigin
-from chano.status import MethodNotAllowed, NotAcceptable, NotFound
+from chano.status import MethodNotAllowed, NotAcceptable
 
 if TYPE_CHECKING:
     from chano.queues import LoadedQueue
@@ -541,6 +547,12 @@ class Chano:
                     include_body=request.method != "HEAD",
                 )
 
+    async def _render_not_found(self, request: Request) -> tuple[Response, bool]:
+        errors = self._root_errors or _ErrorScope()
+        return await render_not_found(
+            errors.context(request, self.body_decoders, force_full=True)
+        )
+
     async def _handle(self, request: Request) -> Response:
         """Match in Build Output order: literal routes, then docs and
         ``public_dir``, then dynamic routes."""
@@ -552,7 +564,8 @@ class Chano:
         dynamic = [route for route in self.routes if route[1].groups]
         if response := await self._dispatch(request, dynamic):
             return response
-        raise NotFound("Not Found")
+        response, _ = await self._render_not_found(request)
+        return response
 
     async def _dispatch(
         self,

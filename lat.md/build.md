@@ -4,13 +4,21 @@
 
 ## Decide what serves each URL
 
-[[packages/chano/src/chano/build.py#plan_build|Build planning]] reads [[packages/chano/src/chano/config.py#load_config|project settings from `pyproject.toml`]], runs asset builds, discovers and imports route modules, and assembles the app for OpenAPI and prerendering.
+[[packages/chano/src/chano/build.py#plan_build|Build planning]] reads [[packages/chano/src/chano/config.py#load_config|project settings from `pyproject.toml`]], runs asset builds, discovers and imports route modules, and assembles the app for OpenAPI, prerendering, and not-found pages.
 
 Route imports therefore run at build time, not just at function startup. [[packages/chano/src/chano/cli.py#_cmd_dev|The dev server]] instead starts configured asset watchers and stops them when it exits.
 
 By default each HTTP route has its own function. [[packages/chano/src/chano/build.py#_resolve_route_bundle|An ancestor bundle]] can group routes; a nearer boundary can replace or disable it. Bundled routes share function settings. [[packages/chano/src/chano/module_config.py#RouteConfig|`RouteConfig(isolate=True)`]] keeps a route independent, as in [[examples/htmx-incidents/app/_console/incidents/incident_id_/stream/route.py#GET|Pulse’s longer-running event stream]]. Each generated entrypoint loads [[packages/chano/src/chano/routing.py#create_resolved_app|build-resolved routes and boundaries]], without walking sibling directories.
 
 [[packages/chano/src/chano/build.py#_prerender_route|Prerendering]] runs a static-path GET through the app and writes its 200 response body as a file, byte for byte, whether text or binary. GET and HEAD reuse those bytes. Negotiated pages share a [[packages/chano/src/chano/_prerender.py#snapshot_app|snapshot function]] that enforces `Accept` without running the application handler again; other methods on the same URL retain their application function. In contrast, [[packages/chano/src/chano/module_config.py#Revalidate|revalidation]] keeps a dedicated function with an expiration for Vercel’s cache. The modes are mutually exclusive and follow the [[representations#One cached URL, one representation|same representation constraint]].
+
+## Not-found pages
+
+[[packages/chano/src/chano/build.py#_plan_not_found|Build planning]] probes root recovery for HTML and JSON and captures complete response bodies. Without a root recovery response, deployment keeps the platform’s 404.
+
+An HTML recovery can supply a static page alongside a custom or default JSON body. A sole variant serves all misses. The [[packages/chano/src/chano/build.py#_not_found_routes|error phase]] serves these files after normal routing, scoped to the base path and without invoking a function. It cannot replace a function’s own 404. When both files exist, it uses the same first-preference rule as [[routing#Unmatched paths|local routing]] and sends `Vary: Accept`.
+
+A probe must return status 404 and render without incoming request data. Generated files reserve their output paths to prevent overlaps with public assets and routes.
 
 ## The documentation site
 
