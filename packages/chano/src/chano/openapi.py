@@ -27,6 +27,7 @@ import msgspec
 from chano._paths import _iter_path_params
 from chano._pydantic import json_schema as pydantic_json_schema
 from chano._pydantic import pydantic_adapter, pydantic_module
+from chano._recovery import _StructuredRecover
 from chano._typing import (
     recover_matches,
     split_annotated,
@@ -49,6 +50,7 @@ from chano.responses import (
     Failure,
     Outcome,
     Response,
+    _is_bodyless_status,
     resolve_outcome_content,
 )
 
@@ -458,36 +460,117 @@ def _has_fixed_status(cls: type[Outcome[Any]] | None) -> bool:
     return isinstance(status, int) and not isinstance(status, bool)
 
 
-def _recover_rules(recover: Sequence[_RecoverRule]) -> list[tuple[Any, Any | None]]:
-    rules: list[tuple[Any, Any | None]] = []
+@dataclass(frozen=True)
+class _DocumentedRecover:
+    error: Any
+    returns: Any
+    structured: _StructuredRecover | None
+
+
+def _recover_rules(recover: Sequence[_RecoverRule]) -> list[_DocumentedRecover]:
+    rules: list[_DocumentedRecover] = []
     for fn, param in recover:
-        returns = unwrap(inspect.signature(fn, eval_str=True).return_annotation)
-        replacement = returns if _has_fixed_status(_outcome_class(returns)) else None
-        rules.append((param, replacement))
+        structured = fn if isinstance(fn, _StructuredRecover) else None
+        source = structured.fn if structured is not None else fn
+        returns = inspect.signature(source, eval_str=True).return_annotation
+        rules.append(_DocumentedRecover(param, returns, structured))
     return rules
 
 
-def _apply_recover_rules(
-    annotation: Any, rules: Sequence[tuple[Any, Any | None]]
-) -> Any:
-    cls = _outcome_class(annotation)
-    if cls is None or not issubclass(cls, Failure):
-        return annotation
-    for param, replacement in rules:
-        if not recover_matches(annotation, param):
-            continue
-        if replacement is not None:
-            fixed = tuple(
-                member
-                for member in map(unwrap, union_members(param))
-                if _has_fixed_status(_outcome_class(member))
+def _add_structured_error(
+    responses: dict[int, dict[str, Any]],
+    error: Any,
+    cls: type[Outcome[Any]],
+    recover: _StructuredRecover,
+    returns: Any,
+    components: dict[str, Any],
+) -> None:
+    status = cls.status
+    if recover.validation_status is not None and issubclass(
+        cls, RequestValidationError
+    ):
+        status = recover.validation_status
+    if recover.markup:
+        entry = responses.setdefault(status, {"description": _outcome_description(cls)})
+        if not _is_bodyless_status(status):
+            _add_schema(entry, recover.media_type, {"type": "string"})
+        return
+    if returns is inspect.Signature.empty:
+        returns = Any
+    elif returns is None:
+        returns = type(None)
+    for member in union_members(returns, group_annotated=_group_annotated_responses):
+        if _is_response_type(member):
+            if _has_fixed_status(_outcome_class(unwrap(member))):
+                _add_outcome(responses, member, components)
+            else:
+                _add_outcome(responses, error, components)
+        else:
+            entry = responses.setdefault(
+                status, {"description": _outcome_description(cls)}
             )
-            if fixed and recover_matches(
-                annotation, functools.reduce(operator.or_, fixed)
-            ):
-                return replacement
-        break
-    return annotation
+            if not _is_bodyless_status(status):
+                _add_schema(
+                    entry,
+                    recover.media_type,
+                    _schema(member, components, mode="serialization"),
+                )
+
+
+def _add_route_outcome(
+    responses: dict[int, dict[str, Any]],
+    annotation: Any,
+    rules: Sequence[_DocumentedRecover],
+    components: dict[str, Any],
+    representations: Sequence[BoundRepresentation],
+    *,
+    render_success: bool = False,
+) -> None:
+    cls = _outcome_class(annotation)
+    if cls is None or not _has_fixed_status(cls):
+        return
+    if not issubclass(cls, Failure):
+        _add_outcome(
+            responses, annotation, components, representations if render_success else ()
+        )
+        return
+    for selected in tuple(rep.media_type for rep in representations) or (
+        "application/json",
+    ):
+        for rule in rules:
+            if not recover_matches(annotation, rule.error):
+                continue
+            if rule.structured is not None:
+                if not rule.structured.applies(annotation, selected):
+                    continue
+                _add_structured_error(
+                    responses,
+                    annotation,
+                    cls,
+                    rule.structured,
+                    rule.returns,
+                    components,
+                )
+            else:
+                replacement = unwrap(rule.returns)
+                fixed = [
+                    member
+                    for member in map(unwrap, union_members(rule.error))
+                    if _has_fixed_status(_outcome_class(member))
+                ]
+                if (
+                    _has_fixed_status(_outcome_class(replacement))
+                    and fixed
+                    and recover_matches(
+                        annotation, functools.reduce(operator.or_, fixed)
+                    )
+                ):
+                    _add_outcome(responses, replacement, components)
+                else:
+                    _add_outcome(responses, annotation, components)
+            break
+        else:
+            _add_outcome(responses, annotation, components)
 
 
 def _operation_metadata(
@@ -642,7 +725,7 @@ def _add_handler_returns(
     responses: dict[int, dict[str, Any]],
     returns: Any,
     default_200_desc: str,
-    rules: Sequence[tuple[Any, Any | None]],
+    rules: Sequence[_DocumentedRecover],
     components: dict[str, Any],
     representations: Sequence[BoundRepresentation] = (),
 ) -> None:
@@ -652,14 +735,14 @@ def _add_handler_returns(
     plain: list[Any] = []
     has_other_response = False
     for member in union_members(returns, group_annotated=_group_annotated_responses):
-        if (member_cls := _outcome_class(member)) is not None:
-            _add_outcome(
+        if _outcome_class(member) is not None:
+            _add_route_outcome(
                 responses,
-                _apply_recover_rules(member, rules),
+                member,
+                rules,
                 components,
-                representations=()
-                if issubclass(member_cls, Failure)
-                else representations,
+                representations,
+                render_success=True,
             )
         elif _is_response_type(member):
             has_other_response = True
@@ -723,14 +806,19 @@ def _operation_responses(
         if dep_returns in (inspect.Signature.empty, None):
             continue
         for member in union_members(dep_returns):
-            if _outcome_class(member) is not None:
-                _add_outcome(responses, _apply_recover_rules(member, rules), components)
+            _add_route_outcome(
+                responses, member, rules, components, endpoint.representations
+            )
 
     if info is not None and info.response_description is not None and 200 in responses:
         responses[200]["description"] = info.response_description
     if fields:
-        _add_outcome(
-            responses, _apply_recover_rules(RequestValidationError, rules), components
+        _add_route_outcome(
+            responses,
+            RequestValidationError,
+            rules,
+            components,
+            endpoint.representations,
         )
     return {str(k): v for k, v in sorted(responses.items())}
 

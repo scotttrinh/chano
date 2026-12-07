@@ -212,14 +212,16 @@
         "h2#why-outcomes",
         "h2#named-statuses-in-chano-status",
         "h2#envelopes-and-custom-error-formats",
+        "h2#share-an-error-format-with-recover-as",
         "h2#checked-depends-and-short-circuiting"
       ],
       "links": [],
-      "prose_sha256": "9533c3a4ddfdecf606bce188b498b1dde4e47c7710f64b2e9b470ac46de89cfc",
+      "prose_sha256": "82840770397e5348f88b6a6cfe123e7c83462d5ff70dc065e3de47a86c532b72",
       "code_sha256": [
         "29186ef44acd57c54a2c6483a4f9cee586c7685b242efd2d97c7737f12c8fb8d",
         "fec240560b63289abeea242b8cf67bf13f3a1f14617a74013d7e2f0ad9030ab7",
         "1e95a1960efa24531fa7e58282b96b3ce935dbc917aa8c368f67381b5d7a0caa",
+        "adf9f5b21999c7aec1b0fe8440ecfdf40d636be824e94d5031d4d09ef7cad4d7",
         "5883c1a92c6ddf7b430b61411c26431d0c68f1786922c3ad2bfdf2a1c09b47ee"
       ]
     },
@@ -344,7 +346,7 @@
         "h3#schedule-py-vercel-schedules"
       ],
       "links": [],
-      "prose_sha256": "b19ec5561995b621f880aaed79c5d6e0f9db685bfb74a08e2da0f3ae804b844a",
+      "prose_sha256": "aa3fb3d08c7c7dc24b19e4737db4f1e1dfe26261a8bee6f62044889861a25b34",
       "code_sha256": [
         "e8a8a9210f12019212e48c67435a94fc3d66584fe9c15fd3a0ce16f12e4954ef",
         "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from chano._paths import parse_boundary_segment
+from chano._recovery import Recover as Recover
 from chano.layouts import Layout
 from chano.module_config import _FunctionSettings
 from chano.requests import Request
@@ -15,7 +15,6 @@ from chano.security import CrossOrigin
 
 type CallNext = Callable[[Request], Awaitable[Response]]
 type Guard = Callable[..., object]
-type Recover = Callable[[Request, Any], Response | Awaitable[Response]]
 type Wrap = Callable[[Request, CallNext], Awaitable[Response]]
 
 

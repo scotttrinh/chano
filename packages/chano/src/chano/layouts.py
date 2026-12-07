@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 
+from chano._recovery import _StructuredRecover
+from chano._recovery import recover_view as recover_view
 from chano._typing import union_members, unwrap
 from chano.exceptions import RequestValidationError
 from chano.params import (
@@ -26,13 +28,11 @@ from chano.params import (
 from chano.representations import (
     Rendered,
     SupportsHtml,
-    View,
     _format_type,
     _normalize_media_type,
     _strip_annotated,
     declared_representations,
     merge_vary,
-    render_view_result,
 )
 from chano.requests import Request
 from chano.responses import (
@@ -44,46 +44,6 @@ from chano.responses import (
 
 if TYPE_CHECKING:
     from chano._boundary import Boundary
-
-_ERROR_VIEW_ATTR = "__chano_error_view__"
-_ERROR_MEDIA_TYPE_ATTR = "__chano_error_media_type__"
-
-
-def recover_view(
-    media_type: str, view: View[Failure[Any]], *, validation_status: int = 422
-) -> Callable[[Request, Failure[Any]], Awaitable[Response]]:
-    """Build a boundary recovery hook for one negotiated representation.
-
-    The view receives the failure and shares the handler's request dependencies.
-    Its rendered response retains the failure's status, headers and cookies;
-    validation failures use ``validation_status``. Other media types fall
-    through to the next recovery hook.
-    """
-    media_type = _normalize_media_type(media_type)
-    endpoint = Endpoint(view, set(), leading_params=1)
-
-    async def recover(request: Request, exc: Failure[Any]) -> Response:
-        selected = request.representation
-        if selected is None or selected.media_type != media_type:
-            raise exc
-        result = await endpoint.call_with(exc, request=request)
-        headers = dict(exc.headers)
-        headers.pop("content-type", None)
-        headers.pop("content-length", None)
-        return render_view_result(
-            result,
-            status_code=validation_status
-            if isinstance(exc, RequestValidationError)
-            else exc.status_code,
-            headers=headers,
-            appended_headers=list(exc._appended_headers),
-            media_type=media_type,
-            view_name=_fn_name(view),
-        )
-
-    setattr(recover, _ERROR_VIEW_ATTR, view)
-    setattr(recover, _ERROR_MEDIA_TYPE_ATTR, media_type)
-    return recover
 
 
 class LayoutMatch(enum.Enum):
@@ -665,13 +625,16 @@ def check_boundary_error_views(
     route_desc = f"{route_path} ({route_file})"
     for b in boundaries:
         for recover_fn in b.recover:
-            error_view = getattr(recover_fn, _ERROR_VIEW_ATTR, None)
-            if not callable(error_view):
+            if not isinstance(recover_fn, _StructuredRecover) or not recover_fn.markup:
                 continue
-            raw_mt = getattr(recover_fn, _ERROR_MEDIA_TYPE_ATTR, "text/html")
-            media_type = _normalize_media_type(raw_mt)
-            matching = [layout for layout in layouts if layout.media_type == media_type]
+            matching = [
+                layout
+                for layout in layouts
+                if layout.media_type == recover_fn.media_type
+            ]
             if matching:
-                problems.extend(_check_view_layouts(route_desc, error_view, matching))
+                problems.extend(
+                    _check_view_layouts(route_desc, recover_fn.fn, matching)
+                )
     if problems:
         raise TypeError("\n".join(problems))

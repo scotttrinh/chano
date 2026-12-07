@@ -1,7 +1,8 @@
+from chano._recovery import recover_as, recover_view
 from chano.app import Boundary, Bundle, CallNext, Chano, Guard, Recover, Wrap, after
 from chano.config import AssetConfig, ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
-from chano.layouts import Layout, LayoutMatch, recover_view
+from chano.layouts import Layout, LayoutMatch
 from chano.module_config import (
     Prerender,
     QueueConfig,
@@ -113,6 +114,7 @@ __all__ = [
     "lazy",
     "load_config",
     "openapi",
+    "recover_as",
     "recover_view",
     "represent",
     "represent_html",

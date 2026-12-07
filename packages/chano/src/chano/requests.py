@@ -67,6 +67,7 @@ class Request:
         self.path_params: dict[str, str] = {}
         self.base_path: str = (scope.get("root_path") or "").rstrip("/")
         self.representation: SelectedRepresentation | None = None
+        self._plain_json_route = False
         # Generated eagerly so concurrent first reads of ``id`` agree.
         self._generated_id = uuid.uuid4().hex
 

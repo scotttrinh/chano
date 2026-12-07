@@ -727,9 +727,12 @@ async def _depend(
     """``dependency``'s result, running it only on its first use in this
     request: inherited checks and ``Depends`` share ``cache``."""
     key = _key(dependency.func)
-    if key not in cache:
-        cache[key] = await dependency._call(request, cache, errors, body_decoders)
-    return cache[key]
+    if key in cache:
+        return cache[key]
+    value = await dependency._call(request, cache, errors, body_decoders)
+    if not errors:
+        cache[key] = value
+    return value
 
 
 _ERROR_PATH = re.compile(r" - at `\$(.*)`$")

@@ -573,6 +573,9 @@ class Chano:
                 boundaries = self.boundaries.get(path, ())
                 method = "GET" if request.method == "HEAD" else request.method
                 endpoint = endpoints.get(request.method) or endpoints.get(method)
+                request._plain_json_route = (
+                    endpoint is not None and not endpoint.representations
+                )
                 call = self._endpoint_call(
                     endpoints,
                     self._route_errors[path],

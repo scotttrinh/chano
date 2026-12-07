@@ -26,6 +26,7 @@ from chano import (
     RequestValidationError,
     create_app,
     openapi,
+    recover_as,
 )
 from chano.status import (
     OK,
@@ -666,6 +667,9 @@ def test_boundary_openapi_recover_respects_catch_all_precedence():
     def not_found_to_created(request: Request, error: NotFound) -> Created[Item]:
         return Created(Item(id=0, name="fallback"))
 
+    def to_problem(error: Failure[Any]) -> Problem:
+        return Problem(title="recovered", status=error.status_code)
+
     def ok_to_forbidden(request: Request, error: OK[str]) -> Forbidden:
         return Forbidden("never")
 
@@ -678,11 +682,19 @@ def test_boundary_openapi_recover_respects_catch_all_precedence():
         ok_or_missing,
         ["GET"],
         boundaries=[
-            Boundary(recover=[catch_all, not_found_to_created, ok_to_forbidden])
+            Boundary(
+                recover=[
+                    catch_all,
+                    recover_as(to_problem, media_type="application/problem+json"),
+                    not_found_to_created,
+                    ok_to_forbidden,
+                ]
+            )
         ],
     )
     prec_res = app.openapi()["paths"]["/prec"]["get"]["responses"]
     assert list(prec_res) == ["200", "404"]
+    assert set(prec_res["404"]["content"]) == {"application/json"}
     assert prec_res["200"]["content"]["application/json"]["schema"] == {
         "type": "string"
     }

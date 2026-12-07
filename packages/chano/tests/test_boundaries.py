@@ -8,7 +8,15 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from chano import Boundary, Chano, HTMLResponse, create_app
+from chano import (
+    Boundary,
+    Chano,
+    HTMLResponse,
+    PlainTextResponse,
+    RequestValidationError,
+    create_app,
+    recover_as,
+)
 from chano.build import build
 from chano.routing import create_route_app
 from chano.status import NotFound
@@ -578,19 +586,255 @@ boundary = Boundary(wrap=[wrap])
     ],
     ids=["unresolvable", "not-a-type"],
 )
+@pytest.mark.parametrize("structured", [False, True], ids=["plain", "structured"])
 def test_bad_recover_annotation_fails_when_the_app_loads(
-    tmp_path, isolated_project_imports, annotation, message
+    tmp_path, isolated_project_imports, annotation, message, structured
 ):
+    params = "" if structured else "request, "
+    hook = "recover_as(recover)" if structured else "recover"
     write_project(
         tmp_path,
         {
             "app/boundary.py": f"""\
-from chano import Boundary, PlainTextResponse
-def recover(request, exc: "{annotation}"): return PlainTextResponse("recovered")
-boundary = Boundary(recover=[recover])
+from chano import Boundary, PlainTextResponse, recover_as
+def recover({params}exc: "{annotation}"): return PlainTextResponse("recovered")
+boundary = Boundary(recover=[{hook}])
 """,
             "app/route.py": ROUTE,
         },
     )
     with pytest.raises(TypeError, match=message):
         create_app(tmp_path / "app")
+
+
+@pytest.fixture
+def problem_project(tmp_path, isolated_project_imports):
+    return project(
+        tmp_path,
+        {
+            "pyproject.toml": f"""
+                [project]
+                name = "problem-fixture"
+                version = "0"
+                requires-python = ">=3.13"
+                dependencies = ["chano"]
+
+                [tool.uv.sources]
+                chano = {{path = {json.dumps(str(REPO_ROOT / "packages/chano"))}}}
+            """,
+            "app/boundary.py": """
+                from typing import Annotated
+                from msgspec import Struct
+                from chano import (
+                    Boundary, Depends, Layout, Query, Request, recover_as, recover_view,
+                )
+                from chano.status import Forbidden
+
+                class Problem(Struct):
+                    error: str
+                    ticket: int
+                    selected: str | None
+                    client: str
+
+                def ticket(request: Request) -> int:
+                    request.scope["ticket"] = request.scope.get("ticket", 0) + 1
+                    return request.scope["ticket"]
+
+                def guard(case: str = "failure") -> Forbidden | None:
+                    if case == "guard":
+                        return Forbidden("guard")
+                    return None
+
+                def wrong_representation(exc: Exception) -> str:
+                    return "not negotiated"
+
+                async def to_problem(
+                    exc: Exception,
+                    request: Request,
+                    number: int = Depends(ticket),
+                    client: Annotated[str, Query(alias="client-id")] = "default",
+                ) -> Problem:
+                    selected = request.representation
+                    return Problem(
+                        type(exc).__name__, number,
+                        selected.media_type if selected else None, client,
+                    )
+
+                def error_page(exc):
+                    return f"<p>{exc.status_code}</p>"
+
+                def shell(body):
+                    return f"<main>{body}</main>"
+
+                boundary = Boundary(
+                    guards=[guard], layouts=[Layout(shell)], recover=[
+                        recover_as(wrong_representation, when="text/markdown"),
+                        recover_as(
+                            to_problem,
+                            media_type="application/problem+json",
+                            when=("Application/JSON; charset=utf-8",),
+                        ),
+                        recover_view("text/html", error_page),
+                    ],
+                )
+            """,
+            "app/items/route.py": """
+                from chano import Depends, NotAcceptable, represent_html, represent_json
+                from chano.status import Conflict, NotFound
+                from app.boundary import ticket
+
+                def html(data: dict) -> str:
+                    return "<p>ok</p>"
+
+                def lookup(case: str = "failure") -> Conflict | int:
+                    return Conflict("dependency") if case == "dependency" else 123
+
+                @represent_html(html)
+                @represent_json
+                def GET(
+                    limit: int,
+                    case: str = "failure",
+                    number: int = Depends(ticket),
+                    data: int = Depends(lookup),
+                ) -> dict | NotFound | NotAcceptable:
+                    if case == "crash":
+                        raise RuntimeError("boom")
+                    if case == "reject":
+                        return NotAcceptable("explicit rejection")
+                    missing = NotFound("missing", headers={
+                        "content-type": "text/plain", "x-reason": "missing",
+                    })
+                    missing.set_cookie("first", "1")
+                    missing.set_cookie("second", "2")
+                    return missing
+            """,
+            "app/plain/route.py": """
+                from chano import PlainTextResponse
+                from chano.status import NotFound
+
+                def GET() -> PlainTextResponse | NotFound:
+                    return NotFound("gone")
+            """,
+        },
+    )
+
+
+@pytest.mark.parametrize("mode", ["dev", pytest.param("built", marks=pytest.mark.slow)])
+def test_structured_error_recovery(problem_project, mode):
+    if mode == "dev":
+        client = make_client(create_app(problem_project / "app"))
+        schema = client("GET", "/openapi.json").json()
+
+        def request(path, accept="application/json"):
+            return client("GET", path, headers={"accept": accept})
+    else:
+        subprocess.run(["uv", "lock"], cwd=problem_project, check=True)
+        output = build(problem_project, python=HOST_PYTHON, platform=None)
+        schema = json.loads((output / "static/openapi.json").read_bytes())
+
+        def request(path, accept="application/json"):
+            route = path.split("?", 1)[0].lstrip("/")
+            result = invoke(output, route, path, headers={"accept": accept})
+            return httpx.Response(
+                result["statusCode"],
+                headers=[
+                    (k, v) for k, values in result["headers"].items() for v in values
+                ],
+                content=result["body"],
+                request=httpx.Request("GET", f"http://test{path}"),
+            )
+
+    for query, status, error in [
+        ("limit=10&client-id=web", 404, "NotFound"),
+        ("limit=invalid", 422, "RequestValidationError"),
+        ("limit=10&case=crash", 500, "RuntimeError"),
+        ("limit=10&case=guard", 403, "Forbidden"),
+        ("limit=10&case=dependency", 409, "Conflict"),
+    ]:
+        response = request(f"/items?{query}")
+        assert response.status_code == status
+        assert response.headers["content-type"] == "application/problem+json"
+        assert int(response.headers["content-length"]) == len(response.content)
+        assert response.json() == {
+            "error": error,
+            "ticket": 1,
+            "selected": "application/json",
+            "client": "web" if status == 404 else "default",
+        }
+        if status == 404:
+            assert response.headers["x-reason"] == "missing"
+            assert dict(response.cookies) == {"first": "1", "second": "2"}
+
+    plain = request("/plain")
+    assert plain.status_code == 404
+    assert plain.headers["content-type"] == "application/problem+json"
+    assert plain.json()["selected"] is None
+
+    html = request("/items?limit=10", "text/html")
+    assert (html.status_code, html.text) == (404, "<main><p>404</p></main>")
+    for rejection in (
+        request("/items?limit=10", "image/png"),
+        request("/items?limit=10&case=reject"),
+    ):
+        assert rejection.status_code == 406
+        assert rejection.headers["content-type"] == "application/json"
+        assert "detail" in rejection.json()
+    if mode == "dev":
+        missing = request("/unmatched")
+        assert missing.status_code == 404
+        assert missing.headers["content-type"] == "application/json"
+        assert missing.json() == {"detail": "Not Found"}
+
+    problem_schema = {"schema": {"$ref": "#/components/schemas/Problem"}}
+    expected = {
+        "application/problem+json": problem_schema,
+        "text/html": {"schema": {"type": "string"}},
+    }
+    responses = schema["paths"]["/items"]["get"]["responses"]
+    for status in ("403", "404", "409", "422"):
+        assert responses[status]["content"] == expected
+    assert set(responses["406"]["content"]) == {"application/json"}
+    assert schema["paths"]["/plain"]["get"]["responses"]["404"]["content"] == {
+        "application/problem+json": problem_schema,
+    }
+    assert schema["components"]["schemas"]["Problem"]["properties"]["ticket"] == {
+        "type": "integer",
+    }
+
+
+def test_structured_error_recovery_status_override_and_response_passthrough():
+    def respond(exc: NotFound | RequestValidationError) -> str | PlainTextResponse:
+        if isinstance(exc, NotFound):
+            return PlainTextResponse("gone", 410, headers={"x-source": "direct"})
+        return "invalid"
+
+    def get(n: int) -> NotFound:
+        return NotFound(str(n))
+
+    app = Chano()
+    app.add_route(
+        "/",
+        get,
+        ["GET"],
+        boundaries=[
+            Boundary(
+                recover=[
+                    recover_as(respond, validation_status=400),
+                ]
+            )
+        ],
+    )
+    client = make_client(app)
+    invalid = client("GET", "/")
+    assert (invalid.status_code, invalid.json()) == (400, "invalid")
+    direct = client("GET", "/?n=1")
+    assert (direct.status_code, direct.text) == (410, "gone")
+    assert direct.headers["x-source"] == "direct"
+    unmatched = client("GET", "/unmatched", headers={"accept": "text/html"})
+    assert (unmatched.status_code, unmatched.text) == (410, "gone")
+    invalid_doc = client("GET", "/openapi.json").json()["paths"]["/"]["get"][
+        "responses"
+    ]
+    assert invalid_doc["400"]["content"] == {
+        "application/json": {"schema": {"type": "string"}}
+    }

@@ -156,10 +156,19 @@ The nearest boundary with `cross_origin` set replaces the app policy for that su
 - Sequence of sync or async callables `(request: Request, error: ...) -> Response`.
 - Selected by parameter 2's annotation: `C` matches `isinstance(error, C)`; `C[B]` where `C` is an `Outcome` and `B` is a class also requires `isinstance(error.content, B)`.
 - Tries the **nearest folder first**, then list order within that folder, not the most specific exception type. Handles endpoint `Failure` outcomes (returned or raised), validation and other endpoint exceptions, and matched-route `403`, `405`, and `406` errors.
-- A `405` negotiates `Accept` against all representations on that route, with `GET`'s first. A cross-origin `403` takes precedence over a `406`, but can use an already selected representation. A `406` has no selected representation, so `recover_view` does not handle it; use a plain `recover` hook instead.
+- A `405` negotiates `Accept` against all representations on that route, with `GET`'s first. A cross-origin `403` takes precedence over a `406`, but can use an already selected representation. A `406` has no selected representation, so `recover_view` and gated `recover_as` hooks skip it.
 - In dev, unmatched `404`s and errors from built-in docs or public files use the root boundary's recovery and layouts, without running wrappers.
 - A returned `Response` stops recovery, though matching layouts can still render it. Raising passes the exception to remaining candidates, then to Chano's default error mapping (`Failure` sent as-is, or `500` plain text).
 - When the return annotation is a fixed-status `Outcome`, OpenAPI replaces a documented failure if the fixed-status `Outcome` types in parameter 2's annotation cover that failure (for example `RequestValidationError -> ApiUnprocessable`). Parameter 2 can be a union of error types; an earlier matching hook still takes precedence.
+
+#### `recover_as`
+
+`recover_as(fn, *, media_type="application/json", when=None, validation_status=None)` creates a `Recover` hook. `fn(error, ...)` can be sync or async. Its first parameter annotation selects the errors it handles; the remaining parameters use normal request injection, including `Request`, `Depends(...)`, and `Query(...)`. Dependencies share the handler's request cache.
+
+- `when` takes a media type or a sequence of media types. It matches the selected route representation, not the response's `media_type`. A matched plain JSON handler counts as `application/json` without setting `request.representation`. A gate never matches a `406`; it also skips an unmatched `404`, where nothing was selected. Omit `when` to handle errors regardless of representation.
+- Non-`Response` results are JSON-encoded with the declared response `media_type`. A `Failure` keeps its status, headers, and cookies, with a fresh `Content-Type` and `Content-Length`; a normal exception uses `500`. Set `validation_status` to override the status for `RequestValidationError` only. A returned `Response` is used directly.
+- OpenAPI uses the annotated return body and response media type for each documented failure the hook handles, honoring hook order and representation gates. Earlier matching hooks take precedence.
+- `recover_view(media_type, view, *, validation_status=422)` is the markup counterpart. It gates on that media type and renders the error view with the matching layouts.
 
 ### `wrap`
 

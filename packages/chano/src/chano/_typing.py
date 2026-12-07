@@ -142,7 +142,7 @@ def recover_name(fn: Callable[..., Any]) -> str:
     return f"{module}.{getattr(fn, '__qualname__', repr(fn))}"
 
 
-def recover_param(fn: Callable[..., Any]) -> Any:
+def recover_param(fn: Callable[..., Any], *, error_index: int = 1) -> Any:
     """Read and validate the error annotation on a recover hook."""
     try:
         params = list(inspect.signature(fn, eval_str=True).parameters.values())
@@ -150,9 +150,13 @@ def recover_param(fn: Callable[..., Any]) -> Any:
         raise TypeError(
             f"recover {recover_name(fn)}: cannot resolve its signature: {exc}"
         ) from exc
-    if len(params) < 2 or params[1].annotation is inspect.Parameter.empty:
+    if (
+        len(params) <= error_index
+        or params[error_index].annotation is inspect.Parameter.empty
+    ):
         return Exception
-    annotation = params[1].annotation
+    param = params[error_index]
+    annotation = param.annotation
     for member in union_members(annotation):
         member = unwrap(member)
         origin = get_origin(member)
@@ -161,7 +165,7 @@ def recover_param(fn: Callable[..., Any]) -> Any:
         ):
             continue
         raise TypeError(
-            f"recover {recover_name(fn)}: parameter {params[1].name!r} must be "
+            f"recover {recover_name(fn)}: parameter {param.name!r} must be "
             "annotated with the error type it handles (an exception class, a "
             f"union of them, or Any), got {annotation!r}"
         )
