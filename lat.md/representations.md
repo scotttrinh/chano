@@ -34,6 +34,6 @@ A slot target keeps only the wrappers inside the innermost matching slot, then a
 
 ## One cached URL, one representation
 
-[[packages/chano/src/chano/build.py#_check_cached_representations|Prerender and revalidation]] allow at most one GET/HEAD representation and require the two methods to agree. Cached GET/HEAD renders force full layouts rather than storing a request-specific fragment.
+[[packages/chano/src/chano/build/routes.py#_check_cached_representations|Prerender and revalidation]] allow at most one GET/HEAD representation and require the two methods to agree. Cached GET/HEAD renders force full layouts rather than storing a request-specific fragment.
 
 [[packages/chano/src/chano/routing.py#_add_route|Deployed cached endpoints]] skip `Accept` selection for their single representation; local requests still negotiate. Pulse’s [[examples/htmx-incidents/app/route.py#GET|landing page]] is rendered as a static document. The [[build#The documentation site|documentation site]] applies that model to every guide and reference page: each view supplies the page title, description, and active section to the shared document layout.

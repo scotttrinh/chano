@@ -51,7 +51,7 @@ entrypoint = "workflows.orders:wf"
 
 ## CLI commands
 
-Run `chano` from the project root, beside `pyproject.toml` and `app/`. `chano --version` prints the installed version, and `chano --help` or `chano COMMAND --help` describes every flag.
+Run `chano` from the project root, beside `pyproject.toml`. `chano --version` prints the installed version, and `chano --help` or `chano COMMAND --help` describes every flag.
 
 ### Errors
 
@@ -87,15 +87,19 @@ The `chano[dev]` extra includes Uvicorn and `watchfiles`. Creating or editing a 
 Compiles the project into a deterministic Vercel Build Output API v3 directory:
 
 ```sh
-uv run chano build [--python 3.14.10] [--platform x86_64-manylinux_2_28] [--output .vercel/output] [--explain FUNCTION]
+uv run chano build [--app app] [--public public] [--python 3.14.10] [--platform x86_64-manylinux_2_28] [--output .vercel/output] [--explain FUNCTION]
 ```
 
 | Flag | Default | Description |
 | --- | --- | --- |
+| `--app`, `--app-dir` | `app` | Application directory |
+| `--public`, `--public-dir` | `public` | Static asset directory |
 | `--python` | `3.14.10` | Target Python version for vendored wheels, as `MAJOR.MINOR` or `MAJOR.MINOR.PATCH`. Vercel selects the runtime by major and minor (`python3.14` by default). |
 | `--platform` | `x86_64-manylinux_2_28` | Target platform for `uv pip install`; pass `native` for the local host |
 | `--output` | `.vercel/output` | Destination Build Output directory |
-| `--explain` | `None` | Explain included and excluded distributions by function name or by route directory relative to `app/` |
+| `--explain` | `None` | Explain included and excluded distributions by function name or by route directory relative to the application directory |
+
+The build uses `app/` for routes and `public/` for static assets by default. Relative paths are resolved from the project root, and the application directory must be inside the project. The default `public/` may be absent, but an explicitly selected public directory must exist after any configured asset build commands run.
 
 `chano build` exports locked dependencies with `uv export --locked --no-dev` (supporting `uv` workspaces automatically), hard-links shared payloads and tree-shaken `_vendor/` trees into each `.func` directory, pre-renders static `openapi.json` and `docs.html`, and reports uncompressed function sizes against Vercel's limits.
 

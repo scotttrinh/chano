@@ -273,6 +273,10 @@
       ],
       "links": [
         [
+          "build directory flags",
+          "/reference/configuration-and-cli#chano-build"
+        ],
+        [
           "registered workflow triggers",
           "/guides/application-structure"
         ],
@@ -285,7 +289,7 @@
           "https://vercel.com/docs/cli"
         ]
       ],
-      "prose_sha256": "7055a590f3eac95a57c6ce0b1c5fdb7fab8bd01acf5452fbcc9b3b7004f78f8f",
+      "prose_sha256": "bec36a753a7edac1534d708d9d6dfa031fe522d02eb279e44f5089387a9bd95e",
       "code_sha256": [
         "69d1f89cdda433d8a90a2124f4d554f767de843176c3a56ebb1849845ac3614f",
         "57c50e4376b3a894eeeaeca4bc6635f5c40ca37ba8f1800f3ff0f54d63763632",
@@ -442,13 +446,13 @@
           "#errors"
         ]
       ],
-      "prose_sha256": "1887fb02271454fc5744ef0df06a06e391705df06214c94abb1db5caca51b7ac",
+      "prose_sha256": "0da69bb536573c77440e6721f2732f516e873e723e9463c28cbe139f0e36e1c3",
       "code_sha256": [
         "2c73feee671c7c01c2f92c4243d62ebdafa6d0042c5b3a0e8c6db1b1b43ade6b",
         "e4d836aee3c6d888df0e71a07fb9068455cc7092f451fae2506c195ef15c218c",
         "eed7de797c4e1d2f15f1862e1f75207c30955dcf0c790735a072adc6421e3ca4",
         "1cf5351ddd8acc2e00c0fce74b8314d189a10c9e20c6ba7b8e10a21754df5bd3",
-        "567ce0123197e15f2ac148aa32699b2a8312c03ddd0b77e70e4d010921555d09",
+        "c93fe5d86222cc1258f2b963455e4aa0b24c568cafd26e963a7f75a2ca634ba2",
         "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",
         "67b5e91d0d047e1c2a39fe269208a03dc5e9db3df60b8c7f1edbf9b05f756458",
         "704ad09d96604266d1c2444d1c3e7450de5ca19a965646752906fa85feaa98b0"

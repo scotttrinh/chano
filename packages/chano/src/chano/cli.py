@@ -77,7 +77,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="chano",
         description=(
             "Develop a Chano project locally and build it for Vercel. "
-            "Run from the project root, beside pyproject.toml and app/."
+            "Run from the project root, beside pyproject.toml."
         ),
         epilog="Set CHANO_DEBUG=1 to show a traceback with every error.",
     )
@@ -107,6 +107,18 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Build the project in the current directory for Vercel.",
     )
     build_cmd.add_argument(
+        "--app",
+        "--app-dir",
+        dest="app",
+        help="app directory (default: app)",
+    )
+    build_cmd.add_argument(
+        "--public",
+        "--public-dir",
+        dest="public",
+        help="public asset directory (default: public, if present)",
+    )
+    build_cmd.add_argument(
         "--python",
         default=DEFAULT_PYTHON,
         metavar="VERSION",
@@ -128,7 +140,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--explain",
         default=None,
         metavar="FUNCTION",
-        help="explain dependencies by function name or route directory under app/",
+        help="explain dependencies by function name or app-relative route directory",
     )
 
     routes_cmd = commands.add_parser(
@@ -352,6 +364,8 @@ def _cmd_build(args: argparse.Namespace) -> None:
     platform = None if args.platform == "native" else args.platform
     output = build(
         ".",
+        app_dir=args.app,
+        public_dir=args.public,
         python=args.python,
         platform=platform,
         output=args.output,

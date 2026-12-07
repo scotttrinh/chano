@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -16,6 +17,59 @@ from tests.helpers import (
     make_dist,
 )
 from tests.helpers import project as make_project
+
+
+def test_golden_output_tree(tmp_path, isolated_project_imports, offline_build):
+    project = make_project(
+        tmp_path,
+        {
+            "pyproject.toml": '[tool.chano]\nbase_path = "/api"\n',
+            "app/boundary.py": """
+                from chano import Boundary, recover_view
+
+                def missing(exc):
+                    return "<p>Not Found</p>"
+
+                boundary = Boundary(recover=[recover_view("text/html", missing)])
+            """,
+            "app/route.py": "def GET(): return 'home'\n",
+            "app/items/item_id_/route.py": "def GET(item_id: int): return item_id\n",
+            "app/admin/boundary.py": """
+                from chano import Boundary, Bundle
+
+                boundary = Boundary(bundle=Bundle(memory=1024))
+            """,
+            "app/admin/route.py": "def GET(): return 'admin'\n",
+            "app/admin/profile/route.py": "def GET(): return 'profile'\n",
+            "app/about/route.py": """
+                from chano import Prerender, RouteConfig, represent_html, static_url
+
+                route = RouteConfig(cache=Prerender())
+
+                @represent_html(lambda css: f'<link rel="stylesheet" href="{css}">')
+                def GET():
+                    return static_url("style.css", base_path="/api")
+            """,
+            "public/style.css": "body {}\n",
+        },
+    )
+    output = build(project, python="3.14", **offline_build())
+    paths = sorted(path.relative_to(output).as_posix() for path in output.rglob("*"))
+    golden = {
+        "paths": paths,
+        "content": {
+            path: (output / path).read_text(encoding="utf-8")
+            for path in paths
+            if (output / path).is_file()
+            and (
+                path == "config.json"
+                or path.endswith(("/.vc-config.json", "/_chano_entrypoint.py"))
+                or path.startswith("static/")
+            )
+        },
+    }
+    expected = Path(__file__).with_name("build_output_golden.json")
+    assert golden == json.loads(expected.read_text(encoding="utf-8"))
 
 
 @pytest.mark.slow
