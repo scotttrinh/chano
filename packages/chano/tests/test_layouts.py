@@ -213,6 +213,7 @@ def test_layout_sync_async_supports_html_request_and_shared_depends():
     async def async_inner(
         content: str,
         request: Request,
+        /,
         viewer: str = Depends(get_viewer),
     ) -> SafeHtml:
         return SafeHtml(f"<inner path='{request.path}' u='{viewer}'>{content}</inner>")
@@ -243,6 +244,56 @@ def test_layout_sync_async_supports_html_request_and_shared_depends():
     assert res.text == expected
     assert calls == 1
 
+    res = client("GET", "/item", headers={"accept": "text/html", "x-viewer": "zoe"})
+    assert res.text == expected.replace("ada", "zoe")
+    assert calls == 2
+
+
+@pytest.mark.parametrize("slot", [False, True], ids=["wrap", "slot"])
+@pytest.mark.parametrize("failure", [False, True], ids=["response", "failure"])
+def test_layout_dependency_response_short_circuits(slot, failure):
+    def stop():
+        if failure:
+            return Forbidden("layout denied")
+        return Response("layout stopped", status_code=202)
+
+    def recover(request: Request, exc: Forbidden) -> Response:
+        return JSONResponse({"recovered": exc.content.detail}, status_code=403)
+
+    def wrap(body: str, result=Depends(stop)) -> str:
+        raise AssertionError("layout must not render")
+
+    def on_slot(result=Depends(stop), /) -> str:
+        raise AssertionError("slot must not render")
+
+    @represent_html(item_html)
+    def page() -> OK[Item]:
+        return OK(Item(id=1, name="bolt"))
+
+    layout = (
+        Layout(wrap, match=lambda request: LayoutMatch.SLOT, on_slot=on_slot)
+        if slot
+        else Layout(wrap)
+    )
+    app = Chano()
+    app.add_route(
+        "/",
+        page,
+        ["GET"],
+        boundaries=[
+            Boundary(
+                layouts=(Layout(lambda body: f"<outer>{body}</outer>"), layout),
+                recover=(recover,),
+            )
+        ],
+    )
+    response = make_client(app)("GET", "/")
+    if failure:
+        assert response.status_code == 403
+        assert response.json() == {"recovered": "layout denied"}
+    else:
+        assert (response.status_code, response.text) == (202, "layout stopped")
+
 
 def test_slot_update_uses_view_metadata_request_and_shared_dependency():
     calls = 0
@@ -256,7 +307,7 @@ def test_slot_update_uses_view_metadata_request_and_shared_dependency():
         return Rendered(f"<article>{item.name}</article>", meta=PageMeta(title=name))
 
     async def update(
-        meta: PageMeta, request: Request, name: str = Depends(actor)
+        meta: PageMeta, request: Request, /, name: str = Depends(actor)
     ) -> SafeHtml:
         return SafeHtml(f"<title>{meta.title} / {request.path} / {name}</title>")
 
@@ -294,6 +345,31 @@ def test_optional_layout_metadata_uses_default_when_missing_or_unrelated(render,
     app = Chano()
     app.add_route("/", page, ["GET"], boundaries=[Boundary(layouts=(Layout(shell),))])
     assert make_client(app)("GET", "/").text == f"<title>{title}</title>body"
+
+
+@pytest.mark.parametrize("meta", [None, "not metadata"], ids=["missing", "wrong"])
+def test_required_layout_metadata_error_reaches_recovery(meta):
+    def shell(body: str, page: PageMeta, /) -> str:
+        return f"<title>{page.title}</title>{body}"
+
+    def recover(request: Request, exc: TypeError) -> Response:
+        return JSONResponse({"layout_error": str(exc)}, status_code=500)
+
+    @represent_html(lambda body: Rendered(body, meta=meta))
+    def page() -> OK[str]:
+        return OK("body")
+
+    app = Chano()
+    boundary = Boundary(layouts=(Layout(shell),), recover=(recover,))
+    app.add_route("/", page, ["GET"], boundaries=[boundary])
+    response = make_client(app)("GET", "/")
+    assert response.status_code == 500
+    assert response.json() == {
+        "layout_error": (
+            f"layout {shell.__module__}.{shell.__qualname__} "
+            f"parameter 'page' requires PageMeta, got {meta!r}"
+        )
+    }
 
 
 @pytest.mark.parametrize(

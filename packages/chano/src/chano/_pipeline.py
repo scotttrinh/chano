@@ -10,7 +10,7 @@ from typing import Any
 from chano._boundary import Boundary, CallNext, Wrap
 from chano._recovery import ErrorContext, _recover_rules, _RecoverRule, to_response
 from chano.layouts import BoundLayout, apply_layouts_to_response, bind_layout
-from chano.params import BodyDecoder, Endpoint
+from chano.params import BodyDecoder, CallPlan
 from chano.representations import (
     BoundRepresentation,
     merge_vary,
@@ -23,7 +23,7 @@ from chano.responses import (
     JSONResponse,
     Outcome,
     Response,
-    _is_bodyless_status,
+    is_bodyless_status,
 )
 from chano.security import CrossOrigin
 from chano.status import MethodNotAllowed, NotAcceptable
@@ -54,10 +54,19 @@ class _ErrorScope:
 
 
 @dataclass(frozen=True)
+class RouteEndpoint:
+    plan: CallPlan
+    representations: tuple[BoundRepresentation, ...] = ()
+    cached: bool = False
+    skip_accept: bool = False
+    may_return_raw: bool = False
+
+
+@dataclass(frozen=True)
 class CompiledRoute:
     path: str
     pattern: re.Pattern[str]
-    endpoints: dict[str, Endpoint]
+    endpoints: dict[str, RouteEndpoint]
     boundaries: tuple[Boundary, ...]
     cross_origin: CrossOrigin
     errors: _ErrorScope
@@ -71,7 +80,7 @@ class Negotiation:
     accept_consulted: bool = False
 
 
-def negotiate_endpoint(endpoint: Endpoint, request: Request) -> Negotiation:
+def negotiate_endpoint(endpoint: RouteEndpoint, request: Request) -> Negotiation:
     candidates = endpoint.representations
     if not candidates:
         return Negotiation()
@@ -89,7 +98,7 @@ def negotiate_endpoint(endpoint: Endpoint, request: Request) -> Negotiation:
 
 
 def negotiate_method_mismatch(
-    endpoints: Mapping[str, Endpoint], request: Request
+    endpoints: Mapping[str, RouteEndpoint], request: Request
 ) -> Negotiation:
     if request.method == "OPTIONS":
         return Negotiation()
@@ -121,7 +130,7 @@ async def render(
         return result if isinstance(result, Response) else JSONResponse(result)
 
     if isinstance(result, Outcome):
-        if _is_bodyless_status(result.status_code) or result.content is None:
+        if is_bodyless_status(result.status_code) or result.content is None:
             return result
         payload = result.content
         status_code = result.status_code
@@ -138,7 +147,7 @@ async def render(
         appended_headers = []
 
     cache = request._dependency_cache
-    rendered = await renderer.call_with(
+    rendered = await renderer.call(
         payload, request=request, cache=cache, body_decoders=body_decoders
     )
     if isinstance(rendered, Failure):
@@ -179,7 +188,9 @@ async def render(
     )
 
 
-def _endpoint_for(endpoints: Mapping[str, Endpoint], method: str) -> Endpoint | None:
+def _endpoint_for(
+    endpoints: Mapping[str, RouteEndpoint], method: str
+) -> RouteEndpoint | None:
     if method == "HEAD" and "HEAD" not in endpoints:
         method = "GET"
     return endpoints.get(method)
@@ -187,7 +198,7 @@ def _endpoint_for(endpoints: Mapping[str, Endpoint], method: str) -> Endpoint | 
 
 async def _endpoint_call(
     route: CompiledRoute,
-    endpoint: Endpoint | None,
+    endpoint: RouteEndpoint | None,
     negotiation: Negotiation,
     request: Request,
     body_decoders: Mapping[str, BodyDecoder],
@@ -209,8 +220,10 @@ async def _endpoint_call(
             raise failure
         if rejection is not None and not endpoint.may_return_raw:
             raise rejection
-        result = await endpoint.call(
-            request, cache=request._dependency_cache, body_decoders=body_decoders
+        result = await endpoint.plan.call(
+            request=request,
+            cache=request._dependency_cache,
+            body_decoders=body_decoders,
         )
         if isinstance(result, Failure):
             raise result

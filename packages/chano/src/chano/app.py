@@ -40,14 +40,14 @@ from chano._boundary import (
     Wrap as Wrap,
 )
 from chano._paths import _compile_path, _iter_path_params
-from chano._pipeline import CompiledRoute, _ErrorScope, serve
+from chano._pipeline import CompiledRoute, RouteEndpoint, _ErrorScope, serve
 from chano._recovery import ErrorContext, render_not_found, to_response
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.openapi import openapi_info, openapi_schema, swagger_html
 from chano.params import (
     _DEFAULT_BODY_DECODERS,
     BodyDecoder,
-    Endpoint,
+    CallPlan,
     _is_async,
     build_body_decoders,
 )
@@ -257,7 +257,7 @@ class Chano:
         self.version = version
         self.docs = docs
         self.public_dir = Path(public_dir).resolve() if public_dir else None
-        self.routes: list[tuple[str, re.Pattern[str], dict[str, Endpoint]]] = []
+        self.routes: list[tuple[str, re.Pattern[str], dict[str, RouteEndpoint]]] = []
         self.hidden_operations: set[tuple[str, str]] = set()
         """``(path, method)`` pairs served but left out of the OpenAPI schema."""
         self.boundaries: dict[str, tuple[Boundary, ...]] = {}
@@ -384,23 +384,31 @@ class Chano:
             handler, route_file=_route_file or path, method=", ".join(methods)
         )
         chain = tuple(boundaries)
-        endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
-        endpoint.require_body_decoders(self.body_decoders)
-        endpoint.cached = cached
-        endpoint.skip_accept = skip_accept
-        endpoint.may_return_raw = may_return_raw(handler)
-        endpoint.representations = tuple(
-            BoundRepresentation(
-                rep,
-                view_endpoint=Endpoint(rep.view, path_params, leading_params=1)
-                if rep.view is not None
-                else None,
-                shape_endpoint=Endpoint(rep.shape, path_params, leading_params=1)
-                if rep.shape is not None
-                else None,
-            )
-            for rep in declared_representations(handler)
+        endpoint = RouteEndpoint(
+            plan=CallPlan.compile(
+                handler, path_params=path_params, checks=[b.guards for b in chain]
+            ),
+            representations=tuple(
+                BoundRepresentation(
+                    rep,
+                    view_endpoint=CallPlan.compile(
+                        rep.view, path_params=path_params, leading=1
+                    )
+                    if rep.view is not None
+                    else None,
+                    shape_endpoint=CallPlan.compile(
+                        rep.shape, path_params=path_params, leading=1
+                    )
+                    if rep.shape is not None
+                    else None,
+                )
+                for rep in declared_representations(handler)
+            ),
+            cached=cached,
+            skip_accept=skip_accept,
+            may_return_raw=may_return_raw(handler),
         )
+        endpoint.plan.require_body_decoders(self.body_decoders)
         for representation in endpoint.representations:
             if (renderer := representation.renderer) is not None:
                 renderer.require_body_decoders(self.body_decoders)
@@ -575,7 +583,7 @@ class Chano:
 class EndpointASGIApp:
     """Single-endpoint ASGI app for private Vercel functions (queues, schedules).
 
-    Accepts any path on ``methods``, runs the ``Endpoint`` with Chano's
+    Accepts any path on ``methods``, runs the ``CallPlan`` with Chano's
     ``after()`` context, maps raised exceptions with ``to_response()``, and
     serializes non-``Response`` return values as JSON (or empty 200 for
     ``None``).
@@ -583,7 +591,7 @@ class EndpointASGIApp:
 
     def __init__(
         self,
-        endpoint: Endpoint,
+        endpoint: CallPlan,
         *,
         methods: Sequence[str] = ("POST",),
         after_backend: AfterBackend = "local",
@@ -605,7 +613,7 @@ class EndpointASGIApp:
                 if request.method not in self.methods:
                     headers = {"allow": ", ".join(sorted(self.methods))}
                     raise MethodNotAllowed("Method Not Allowed", headers=headers)
-                result = await self.endpoint.call(request)
+                result = await self.endpoint.call(request=request)
                 if isinstance(result, Failure):
                     raise result
                 if isinstance(result, Response):

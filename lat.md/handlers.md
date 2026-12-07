@@ -1,6 +1,6 @@
 # Handler contracts
 
-Chano compiles a handler signature into an [[packages/chano/src/chano/params.py#Endpoint|endpoint]]. The argument plan serves both request dispatch and OpenAPI, so a dependency can add an input or a failure to a route without changing the handler signature.
+Chano compiles a handler signature into an [[packages/chano/src/chano/params.py#CallPlan|call plan]]. The argument plan serves both request dispatch and OpenAPI, so a dependency can add an input or a failure to a route without changing the handler signature.
 
 ## Inputs and lifetimes
 
@@ -10,7 +10,7 @@ A model remains a body input when its annotation allows `None`; a default makes 
 
 [[packages/chano/src/chano/params.py#_select_body_decoder|Content-Type selects the decoder]], independently of response negotiation. JSON and URL-encoded forms are built in; apps can register others. Several body parameters describe keys in one object. Missing or unsupported media types for a nonempty body produce 415; invalid input produces a [[packages/chano/src/chano/exceptions.py#RequestValidationError|422 with error locations]]. JSON decoding supports msgspec and optional Pydantic models.
 
-[[packages/chano/src/chano/params.py#_depend|Dependencies share a per-request cache]] with inherited guards, so a guard can authenticate once and the handler can request the result. In contrast, [[packages/chano/src/chano/params.py#lazy|lazy factories]] share a successful initialization across calls in one process, not across deployed functions. [[packages/chano/src/chano/params.py#Endpoint#_call|Invocation]] runs sync callables in a worker thread and awaits async results.
+[[packages/chano/src/chano/params.py#_depend|Dependencies share a per-request cache]] across inherited guards, handlers, renderers, and layouts, so a callable runs at most once when requested by multiple stages. In contrast, [[packages/chano/src/chano/params.py#lazy|lazy factories]] share a successful initialization across calls in one process, not across deployed functions. [[packages/chano/src/chano/params.py#CallPlan#_call|Invocation]] runs sync callables in a worker thread and awaits async results.
 
 ## Bodies and responses
 

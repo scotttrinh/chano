@@ -14,12 +14,12 @@ from typing import TYPE_CHECKING, Any
 
 from chano._typing import recover_matches, recover_name, recover_param
 from chano.exceptions import RequestValidationError
-from chano.params import BodyDecoder, Endpoint, _is_async
+from chano.params import BodyDecoder, CallPlan, _is_async
 from chano.representations import (
     SelectedRepresentation,
     View,
-    _normalize_media_type,
     merge_vary,
+    normalize_media_type,
     render_view_result,
 )
 from chano.requests import Request
@@ -45,8 +45,8 @@ class _StructuredRecover:
     markup: bool = False
 
     @cached_property
-    def endpoint(self) -> Endpoint:
-        return Endpoint(self.fn, set(), leading_params=1)
+    def plan(self) -> CallPlan:
+        return CallPlan.compile(self.fn, leading=1)
 
     def applies(self, exc: Any, selected: str | None) -> bool:
         if self.when is None:
@@ -68,9 +68,7 @@ class _StructuredRecover:
         )
         if not self.applies(exc, media_type):
             raise exc
-        result = await self.endpoint.call_with(
-            exc, request=request, body_decoders=body_decoders
-        )
+        result = await self.plan.call(exc, request=request, body_decoders=body_decoders)
         if isinstance(result, Response) and not self.markup:
             return result
 
@@ -121,8 +119,8 @@ def recover_as(
         when = (when,)
     return _StructuredRecover(
         fn,
-        _normalize_media_type(media_type),
-        None if when is None else frozenset(map(_normalize_media_type, when)),
+        normalize_media_type(media_type),
+        None if when is None else frozenset(map(normalize_media_type, when)),
         validation_status,
     )
 
@@ -131,7 +129,7 @@ def recover_view(
     media_type: str, view: View[Failure[Any]], *, validation_status: int = 422
 ) -> Recover:
     """Render failures for one negotiated media type, retaining headers and status."""
-    media_type = _normalize_media_type(media_type)
+    media_type = normalize_media_type(media_type)
     return _StructuredRecover(
         view, media_type, frozenset((media_type,)), validation_status, markup=True
     )
@@ -168,7 +166,7 @@ def _recover_rules(boundary: Boundary) -> tuple[_RecoverRule, ...]:
             annotation = (
                 Failure[Any] if fn.markup else recover_param(fn.fn, error_index=0)
             )
-            _ = fn.endpoint
+            _ = fn.plan
         else:
             annotation = recover_param(fn)
         rules.append((fn, annotation))

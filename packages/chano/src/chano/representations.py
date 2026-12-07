@@ -21,7 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
-    Annotated,
     Any,
     Literal,
     Protocol,
@@ -33,18 +32,25 @@ from typing import (
     overload,
 )
 
-from chano._typing import substitute_typevars, type_key, union_members, unwrap
+from chano._typing import (
+    format_type,
+    strip_annotated,
+    substitute_typevars,
+    type_key,
+    union_members,
+    unwrap,
+)
 from chano.responses import (
     Failure,
     Outcome,
     Response,
-    _is_bodyless_status,
+    is_bodyless_status,
     resolve_outcome_content,
 )
 from chano.status import Accepted, NoContent, NotModified, SeeOther
 
 if TYPE_CHECKING:
-    from chano.params import Endpoint
+    from chano.params import CallPlan
 
 _REPRESENTATIONS = "__chano_representations__"
 
@@ -160,7 +166,7 @@ class Representation[T]:
     ) -> None:
         if (view is None) == (shape is None):
             raise TypeError("Representation requires exactly one of view and shape")
-        self.media_type = _normalize_media_type(media_type)
+        self.media_type = normalize_media_type(media_type)
         self.view = view
         self.shape = shape
         self.name = name if name is not None else _default_name(self.media_type)
@@ -213,11 +219,11 @@ class BoundRepresentation:
     """A declared representation with its compiled renderer (if any)."""
 
     declared: Representation[Any]
-    view_endpoint: Endpoint | None = None
-    shape_endpoint: Endpoint | None = None
+    view_endpoint: CallPlan | None = None
+    shape_endpoint: CallPlan | None = None
 
     @property
-    def renderer(self) -> Endpoint | None:
+    def renderer(self) -> CallPlan | None:
         return self.view_endpoint or self.shape_endpoint
 
     def serialized_type(self, payload_type: Any) -> Any:
@@ -253,7 +259,7 @@ class BoundRepresentation:
         return self.declared.selected
 
 
-def _normalize_media_type(media_type: str) -> str:
+def normalize_media_type(media_type: str) -> str:
     if not isinstance(media_type, str):
         raise TypeError(f"media_type must be a str, got {media_type!r}")
     essence = media_type.split(";", 1)[0].strip().lower()
@@ -306,7 +312,7 @@ def representation(
     name: str | None = None,
 ) -> RepresentationFactory:
     """Create a typed representation factory for ``media_type``."""
-    normalized = _normalize_media_type(media_type)
+    normalized = normalize_media_type(media_type)
 
     def factory[T](view: View[T], /) -> Representation[T]:
         return Representation(normalized, view, name=name)
@@ -578,57 +584,14 @@ def render_view_result(
     return response
 
 
-def _strip_annotated(tp: Any) -> Any:
-    while get_origin(tp) is Annotated:
-        tp = get_args(tp)[0]
-    return tp
-
-
-def _format_type(tp: Any, _seen: frozenset[Any] = frozenset()) -> str:
-    tp = _strip_annotated(tp)
-    if tp is Any:
-        return "Any"
-    if tp is type(None):
-        return "None"
-    if isinstance(tp, TypeAliasType):
-        return tp.__name__
-    key = type_key(tp)
-    if key in _seen:
-        return "..."
-    next_seen = _seen | {key}
-    origin = get_origin(tp)
-    if isinstance(origin, TypeAliasType):
-        args = get_args(tp)
-        if not args:
-            return origin.__name__
-        formatted_args = ", ".join(
-            "..." if arg is Ellipsis else _format_type(arg, next_seen) for arg in args
-        )
-        return f"{origin.__name__}[{formatted_args}]"
-    if origin in (Union, types.UnionType):
-        return " | ".join(_format_type(arg, next_seen) for arg in get_args(tp))
-    if origin is not None:
-        args = get_args(tp)
-        origin_name = _format_type(origin, next_seen)
-        if not args:
-            return origin_name
-        formatted_args = ", ".join(
-            "..." if arg is Ellipsis else _format_type(arg, next_seen) for arg in args
-        )
-        return f"{origin_name}[{formatted_args}]"
-    if isinstance(tp, type):
-        return tp.__qualname__
-    return str(tp)
-
-
 def _is_assignable(
     actual: Any,
     expected: Any,
     _seen: frozenset[tuple[Any, Any]] = frozenset(),
 ) -> bool:
     """Return whether values of type ``actual`` are accepted by ``expected``."""
-    actual = _strip_annotated(actual)
-    expected = _strip_annotated(expected)
+    actual = strip_annotated(actual)
+    expected = strip_annotated(expected)
     if actual is Any or expected is Any or expected is object:
         return True
     if actual == expected:
@@ -764,10 +727,10 @@ def _handler_payload_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
                 if (
                     isinstance(status, int)
                     and not isinstance(status, bool)
-                    and _is_bodyless_status(status)
+                    and is_bodyless_status(status)
                 ):
                     continue
-                raw_content = _strip_annotated(resolve_outcome_content(member))
+                raw_content = strip_annotated(resolve_outcome_content(member))
                 if raw_content is None or raw_content is type(None):
                     continue
                 if isinstance(raw_content, TypeAliasType) or isinstance(
@@ -920,10 +883,10 @@ def check_route_representations(
             or first.annotation is inspect.Parameter.empty
         ):
             continue
-        expected = _strip_annotated(first.annotation)
+        expected = strip_annotated(first.annotation)
         if any(not _is_assignable(actual, expected) for actual in payload_types):
-            payload_desc = " | ".join(_format_type(tp) for tp in payload_types)
+            payload_desc = " | ".join(format_type(tp) for tp in payload_types)
             raise TypeError(
-                f"{context} expects {_format_type(expected)}, "
+                f"{context} expects {format_type(expected)}, "
                 f"but handler returns {payload_desc}"
             )

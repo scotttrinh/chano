@@ -53,7 +53,7 @@ from chano.app import (
     _after_scope,
 )
 from chano.module_config import QueueConfig
-from chano.params import Endpoint
+from chano.params import CallPlan
 from chano.requests import Receive, Request, Scope, Send
 from chano.responses import Failure, PlainTextResponse, Response
 
@@ -87,7 +87,7 @@ class LoadedQueue:
     spec: QueueConsumer
     config: QueueConfig
     consumer: str
-    endpoint: Endpoint
+    endpoint: CallPlan
 
     def to_vc_trigger(self) -> dict[str, object]:
         trigger: dict[str, object] = {
@@ -162,7 +162,7 @@ def load_queue(queue: QueueConsumer) -> LoadedQueue:
         module, "CONSUME", queue.file, kind_plural="queue consumers"
     )
     config = _read_queue_config(module, queue.file)
-    endpoint = Endpoint(handler, set(), default_source="body")
+    endpoint = CallPlan.compile(handler, default_source="body")
     return LoadedQueue(
         spec=queue,
         config=config,
@@ -299,7 +299,7 @@ async def invoke_loaded_queue(
     body = _encode_payload(payload)
     request = _synthetic_queue_request(loaded, body, headers, topic=topic)
     async with _after_scope("local"):
-        return await loaded.endpoint.call(request)
+        return await loaded.endpoint.call(request=request)
 
 
 async def invoke_resolved_queues(
@@ -401,7 +401,7 @@ def _make_queue_subscriber(
         body = _encode_payload(payload)
         request = _synthetic_queue_request(loaded, body, headers)
         async with _after_scope(after_backend):
-            result = await loaded.endpoint.call(request)
+            result = await loaded.endpoint.call(request=request)
             if isinstance(result, Failure):
                 raise result
             if isinstance(result, Response) and result.status_code >= 400:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import enum
 import inspect
 import types
@@ -13,26 +12,20 @@ from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 
 from chano._recovery import _StructuredRecover
 from chano._recovery import recover_view as recover_view
-from chano._typing import union_members, unwrap
-from chano.exceptions import RequestValidationError
+from chano._typing import format_type, strip_annotated, union_members, unwrap
 from chano.params import (
-    _DEFAULT_BODY_DECODERS,
-    _MISSING,
     BodyDecoder,
+    CallPlan,
     DependsInfo,
-    Endpoint,
-    _depend,
-    _is_async,
-    _ShortCircuit,
+    Resolver,
+    remaining_parameters,
 )
 from chano.representations import (
     Rendered,
     SupportsHtml,
-    _format_type,
-    _normalize_media_type,
-    _strip_annotated,
     declared_representations,
     merge_vary,
+    normalize_media_type,
     to_markup,
 )
 from chano.requests import Request
@@ -40,7 +33,7 @@ from chano.responses import (
     Failure,
     Response,
     StreamingResponse,
-    _is_bodyless_status,
+    is_bodyless_status,
 )
 
 if TYPE_CHECKING:
@@ -81,7 +74,7 @@ class Layout:
     vary: Sequence[str] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "media_type", _normalize_media_type(self.media_type))
+        object.__setattr__(self, "media_type", normalize_media_type(self.media_type))
         object.__setattr__(self, "vary", tuple(self.vary))
 
     @property
@@ -98,7 +91,7 @@ def _fn_name(fn: Any) -> str:
 
 def _matches_meta(meta: Any, annotation: Any) -> bool:
     """Return whether runtime metadata object ``meta`` matches ``annotation``."""
-    annotation = _strip_annotated(annotation)
+    annotation = strip_annotated(annotation)
     if (
         annotation is Any
         or annotation is object
@@ -125,156 +118,26 @@ def _matches_meta(meta: Any, annotation: Any) -> bool:
     return True
 
 
-def _remaining_parameters(
-    func: Callable[..., Any],
-    *,
-    leading_params: int,
-) -> list[inspect.Parameter]:
-    parameters = list(inspect.signature(func, eval_str=True).parameters.values())
-    remaining: list[inspect.Parameter] = []
-    skipped = 0
-    for parameter in parameters:
-        if skipped < leading_params and parameter.kind in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        ):
-            skipped += 1
-            continue
-        if parameter.kind in (
-            inspect.Parameter.VAR_POSITIONAL,
-            inspect.Parameter.VAR_KEYWORD,
-        ):
-            if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-                skipped = leading_params
-            continue
-        remaining.append(parameter)
-    return remaining
+def _meta_resolver(fn: Callable[..., Any]) -> Resolver:
+    fn_name = _fn_name(fn)
 
-
-@dataclass(frozen=True, slots=True)
-class _LayoutParam:
-    name: str
-    kind: str  # "request" | "depends" | "meta"
-    param_kind: inspect._ParameterKind
-    annotation: Any = inspect.Parameter.empty
-    default: Any = _MISSING
-    dependency: Endpoint | None = None
-
-
-class _CompiledLayoutFn:
-    """A layout ``fn`` or ``on_slot`` callable compiled with its parameter plan."""
-
-    __slots__ = ("func", "leading_params", "params")
-
-    def __init__(
-        self,
-        func: Callable[..., Any],
-        path_params: set[str],
-        *,
-        leading_params: int,
-    ) -> None:
-        self.func = func
-        self.leading_params = leading_params
-        compiled: list[_LayoutParam] = []
-        for parameter in _remaining_parameters(func, leading_params=leading_params):
-            if isinstance(parameter.default, DependsInfo):
-                compiled.append(
-                    _LayoutParam(
-                        name=parameter.name,
-                        kind="depends",
-                        param_kind=parameter.kind,
-                        annotation=parameter.annotation,
-                        dependency=Endpoint(parameter.default.dependency, path_params),
-                    )
-                )
-            elif (
-                parameter.annotation is not inspect.Parameter.empty
-                and _strip_annotated(parameter.annotation) is Request
-            ):
-                compiled.append(
-                    _LayoutParam(
-                        name=parameter.name,
-                        kind="request",
-                        param_kind=parameter.kind,
-                        annotation=parameter.annotation,
-                    )
-                )
-            else:
-                default = (
-                    _MISSING
-                    if parameter.default is inspect.Parameter.empty
-                    else parameter.default
-                )
-                compiled.append(
-                    _LayoutParam(
-                        name=parameter.name,
-                        kind="meta",
-                        param_kind=parameter.kind,
-                        annotation=parameter.annotation,
-                        default=default,
-                    )
-                )
-        self.params = tuple(compiled)
-
-    async def call(
-        self,
-        *leading: Any,
-        meta: Any,
-        request: Request,
-        cache: dict[Any, Any],
-        body_decoders: Mapping[str, BodyDecoder],
-    ) -> str:
-        errors: list[dict[str, Any]] = []
-        pos_args: list[Any] = list(leading)
-        kwargs: dict[str, Any] = {}
-        fn_name = _fn_name(self.func)
-
-        for param in self.params:
-            if param.kind == "request":
-                value: Any = request
-            elif param.kind == "depends":
-                assert param.dependency is not None
-                value = await _depend(
-                    param.dependency, request, cache, errors, body_decoders
-                )
-                if errors:
-                    raise RequestValidationError(errors)
-                if isinstance(value, Response):
-                    raise _ShortCircuit(value)
-            else:
-                value = self._resolve_meta(param, meta, fn_name)
-
-            if param.param_kind is inspect.Parameter.POSITIONAL_ONLY:
-                pos_args.append(value)
-            else:
-                kwargs[param.name] = value
-
-        if errors:
-            raise RequestValidationError(errors)
-
-        if _is_async(self.func):
-            result = self.func(*pos_args, **kwargs)
-        else:
-            result = await asyncio.to_thread(self.func, *pos_args, **kwargs)
-        if inspect.isawaitable(result):
-            result = await result
-        return to_markup(result, who=f"layout {fn_name}")
-
-    @staticmethod
-    def _resolve_meta(param: _LayoutParam, meta: Any, fn_name: str) -> Any:
+    def resolve(param: inspect.Parameter, extra: Mapping[Any, Any]) -> Any:
+        meta = extra.get("meta")
         if meta is not None and _matches_meta(meta, param.annotation):
             return meta
-        if param.default is not _MISSING:
+        if param.default is not inspect.Parameter.empty:
             return param.default
         expected = (
             "metadata"
             if param.annotation is inspect.Parameter.empty
-            else _format_type(param.annotation)
+            else format_type(param.annotation)
         )
         raise TypeError(
             f"layout {fn_name} parameter {param.name!r} requires {expected}, "
             f"got {meta!r}"
         )
+
+    return resolve
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,20 +145,26 @@ class BoundLayout:
     """A ``Layout`` compiled for a route's path parameters."""
 
     layout: Layout
-    fn_endpoint: _CompiledLayoutFn
-    on_slot_endpoint: _CompiledLayoutFn | None
+    fn_plan: CallPlan
+    on_slot_plan: CallPlan | None
 
 
 def bind_layout(layout: Layout, path_params: set[str]) -> BoundLayout:
     """Compile a ``Layout``'s ``fn`` and optional ``on_slot`` callables."""
+
+    def compile(fn: Callable[..., Any], leading: int) -> CallPlan:
+        return CallPlan.compile(
+            fn,
+            path_params=path_params,
+            leading=leading,
+            default_source="meta",
+            extra_kinds={"meta": _meta_resolver(fn)},
+        )
+
     return BoundLayout(
         layout=layout,
-        fn_endpoint=_CompiledLayoutFn(layout.fn, path_params, leading_params=1),
-        on_slot_endpoint=(
-            _CompiledLayoutFn(layout.on_slot, path_params, leading_params=0)
-            if layout.on_slot is not None
-            else None
-        ),
+        fn_plan=compile(layout.fn, 1),
+        on_slot_plan=compile(layout.on_slot, 0) if layout.on_slot is not None else None,
     )
 
 
@@ -309,7 +178,7 @@ async def apply_layouts(
     cache: dict[Any, Any],
     body_decoders: Mapping[str, BodyDecoder] | None = None,
     force_full: bool = False,
-) -> tuple[str, tuple[str, ...]]:
+) -> tuple[str, tuple[str, ...]] | Response:
     """Apply matching layouts to ``content`` and return ``(body, vary_headers)``.
 
     Evaluates ``match(request)`` on every matching layout root to leaf:
@@ -326,8 +195,6 @@ async def apply_layouts(
     matching = [bl for bl in layouts if bl.layout.media_type == media_type]
     if not matching:
         return content, ()
-
-    decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
 
     vary_headers: tuple[str, ...] = ()
     to_apply: Sequence[BoundLayout]
@@ -360,23 +227,31 @@ async def apply_layouts(
         else:
             to_apply = matching
 
+    async def invoke(plan: CallPlan, *leading: Any) -> str | Response:
+        result = await plan.call(
+            *leading,
+            request=request,
+            cache=cache,
+            body_decoders=body_decoders,
+            extra={"meta": meta},
+        )
+        if isinstance(result, Failure):
+            raise result from None
+        if isinstance(result, Response):
+            return result
+        return to_markup(result, who=f"layout {_fn_name(plan.func)}")
+
     body = content
     for bl in reversed(to_apply):
-        body = await bl.fn_endpoint.call(
-            body,
-            meta=meta,
-            request=request,
-            cache=cache,
-            body_decoders=decoders,
-        )
+        wrapped = await invoke(bl.fn_plan, body)
+        if isinstance(wrapped, Response):
+            return wrapped
+        body = wrapped
 
-    if slot_layout is not None and slot_layout.on_slot_endpoint is not None:
-        slot_output = await slot_layout.on_slot_endpoint.call(
-            meta=meta,
-            request=request,
-            cache=cache,
-            body_decoders=decoders,
-        )
+    if slot_layout is not None and slot_layout.on_slot_plan is not None:
+        slot_output = await invoke(slot_layout.on_slot_plan)
+        if isinstance(slot_output, Response):
+            return slot_output
         body = f"{body}{slot_output}"
 
     return body, vary_headers
@@ -396,7 +271,7 @@ async def apply_layouts_to_response(
         return response
     if isinstance(response, StreamingResponse):
         return response
-    if _is_bodyless_status(response.status_code):
+    if is_bodyless_status(response.status_code):
         return response
     content_type = response.headers.get("content-type", "")
     media_type = content_type.split(";", 1)[0].strip().lower()
@@ -410,21 +285,19 @@ async def apply_layouts_to_response(
         return response
     meta = response._rendered_meta
 
-    try:
-        wrapped_text, vary_headers = await apply_layouts(
-            body_text,
-            meta=meta,
-            media_type=media_type,
-            layouts=layouts,
-            request=request,
-            cache=cache,
-            body_decoders=body_decoders,
-            force_full=force_full,
-        )
-    except _ShortCircuit as stop:
-        if isinstance(stop.response, Failure):
-            raise stop.response from None
-        return stop.response
+    wrapped = await apply_layouts(
+        body_text,
+        meta=meta,
+        media_type=media_type,
+        layouts=layouts,
+        request=request,
+        cache=cache,
+        body_decoders=body_decoders,
+        force_full=force_full,
+    )
+    if isinstance(wrapped, Response):
+        return wrapped
+    wrapped_text, vary_headers = wrapped
 
     if wrapped_text == body_text:
         if vary_headers:
@@ -477,7 +350,7 @@ def view_meta_types(view: Callable[..., Any]) -> set[Any] | None:
         if member_origin is Rendered:
             args = get_args(member)
             if args:
-                arg = _strip_annotated(args[0])
+                arg = strip_annotated(args[0])
                 found.add(type(None) if arg is None else arg)
             else:
                 found.add(type(None))
@@ -491,16 +364,16 @@ def required_meta(
 ) -> list[tuple[str, Any]]:
     """Metadata parameters ``fn`` requires: non-Request, non-Depends without default."""
     try:
-        remaining = _remaining_parameters(fn, leading_params=leading_params)
+        signature = inspect.signature(fn, eval_str=True)
     except (NameError, TypeError, ValueError):
         return []
     required: list[tuple[str, Any]] = []
-    for param in remaining:
+    for param in remaining_parameters(signature, leading=leading_params):
         if isinstance(param.default, DependsInfo):
             continue
         if (
             param.annotation is not inspect.Parameter.empty
-            and _strip_annotated(param.annotation) is Request
+            and strip_annotated(param.annotation) is Request
         ):
             continue
         if param.default is inspect.Parameter.empty:
@@ -553,7 +426,7 @@ def _check_view_layouts(
                 needed_desc = (
                     "metadata"
                     if needed is inspect.Parameter.empty
-                    else _format_type(needed)
+                    else format_type(needed)
                 )
                 layout_name = _fn_name(fn)
                 if provided is None:
@@ -562,7 +435,7 @@ def _check_view_layouts(
                         f"annotation, but layout {layout_name!r} requires {needed_desc}"
                     )
                 else:
-                    names = sorted(_format_type(t) for t in provided)
+                    names = sorted(format_type(t) for t in provided)
                     problems.append(
                         f"route {route_desc}: layout {layout_name!r} requires "
                         f"{needed_desc}, but view {view_name!r} can return metadata "

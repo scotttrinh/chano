@@ -26,8 +26,6 @@ import types
 from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import (
-    TYPE_CHECKING,
-    Annotated,
     Any,
     Literal,
     Protocol,
@@ -50,15 +48,12 @@ from chano._pydantic import (
     validate_json,
     validate_python,
 )
-from chano._typing import union_members, unwrap
+from chano._typing import split_annotated, type_key, union_members, unwrap
 from chano.exceptions import RequestValidationError
 from chano.requests import Request
 from chano.responses import Response
 from chano.security import HTTPBearer
 from chano.status import UnsupportedMediaType
-
-if TYPE_CHECKING:
-    from chano.representations import BoundRepresentation
 
 _MISSING: Any = object()
 
@@ -257,7 +252,7 @@ def _is_async(factory: Callable[..., Any]) -> bool:
 def is_generator_callable(func: Callable[..., Any]) -> bool:
     """A sync or async generator function, or an instance whose ``__call__``
     is one. Calling it only creates a generator, so as a check it would
-    never run. Wrappers can hide one, so ``Endpoint.call`` also refuses a
+    never run. Wrappers can hide one, so ``CallPlan.call`` also refuses a
     check whose result is a generator."""
     return any(
         inspect.isgeneratorfunction(target) or inspect.isasyncgenfunction(target)
@@ -283,14 +278,14 @@ def _named(func: Callable[[], Any], factory: Callable[..., Any]) -> Callable[[],
     return func
 
 
-@dataclass
+@dataclass(frozen=True)
 class Field:
     name: str
     source: str  # path | query | header | cookie | body | request | depends
     alias: str
     annotation: Any  # as written, including any Annotated[..., Meta(...)]
     default: Any = _MISSING
-    dependency: Endpoint | None = None
+    dependency: CallPlan | None = None
     embed: bool = False
     """Bind one named field of a body object instead of the whole body."""
     marker: ParamInfo | None = None
@@ -306,6 +301,15 @@ class Field:
     @property
     def is_list(self) -> bool:
         return _is_list_type(self.annotation)
+
+
+type Resolver = Callable[[inspect.Parameter, Mapping[Any, Any]], Any]
+
+
+@dataclass(frozen=True)
+class _ExtraField:
+    parameter: inspect.Parameter
+    resolve: Resolver
 
 
 def _is_list_type(annotation: Any) -> bool:
@@ -329,7 +333,7 @@ def _key(func: Callable[..., Any]) -> Any:
 
     Distinct callables never share a key, even when they compare equal. A
     bound method is keyed by its instance and function, since each
-    ``obj.method`` access makes a new method object. The ``Endpoint`` tree
+    ``obj.method`` access makes a new method object. The ``CallPlan`` tree
     holds every callable, so the ids stay valid."""
     if isinstance(func, types.MethodType):
         return (id(func.__self__), id(func.__func__))
@@ -365,69 +369,104 @@ class RequestInput:
         return [field.annotation for field in self.fields]
 
 
-class Endpoint:
-    """A handler (or dependency) plus the plan for building its arguments.
+def remaining_parameters(
+    signature: inspect.Signature, *, leading: int
+) -> Iterator[inspect.Parameter]:
+    """Yield named parameters not supplied by the caller's leading arguments."""
+    for parameter in signature.parameters.values():
+        if leading > 0 and parameter.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ):
+            leading -= 1
+        elif parameter.kind not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ):
+            yield parameter
 
-    ``dependencies`` are inherited checks, one group per segment, root to
-    leaf: each runs before the handler's arguments are resolved, sharing
-    their per-request cache, and its result is discarded unless a
-    ``Depends`` requests the same callable.
-    """
 
-    def __init__(
-        self,
+@dataclass(frozen=True)
+class CallPlan:
+    """A callable and its compiled argument bindings and inherited checks."""
+
+    func: Callable[..., Any]
+    return_annotation: Any
+    _fields: tuple[Field | _ExtraField, ...]
+    _positional_only: tuple[str, ...]
+    _check_groups: tuple[tuple[CallPlan, ...], ...]
+
+    @classmethod
+    def compile(
+        cls,
         func: Callable[..., Any],
-        path_params: set[str],
-        dependencies: Sequence[Sequence[Callable[..., Any]]] = (),
         *,
+        path_params: set[str] | None = None,
+        leading: int = 0,
+        checks: Sequence[Sequence[Callable[..., Any]]] = (),
         default_source: str = "query",
-        leading_params: int = 0,
-    ) -> None:
-        self.func = func
-        self.representations: tuple[BoundRepresentation, ...] = ()
-        self.cached: bool = False
-        self.skip_accept: bool = False
-        self.may_return_raw: bool = False
-        parameters = list(inspect.signature(func, eval_str=True).parameters.values())
-        if leading_params > 0:
-            remaining: list[inspect.Parameter] = []
-            skipped = 0
-            for parameter in parameters:
-                if skipped < leading_params and parameter.kind in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                ):
-                    skipped += 1
-                    continue
-                if parameter.kind in (
-                    inspect.Parameter.VAR_POSITIONAL,
-                    inspect.Parameter.VAR_KEYWORD,
-                ):
-                    if parameter.kind is inspect.Parameter.VAR_POSITIONAL:
-                        skipped = leading_params
-                    continue
-                remaining.append(parameter)
-            parameters = remaining
-        fields = [
-            _field(parameter, path_params, default_source=default_source)
-            for parameter in parameters
-        ]
+        extra_kinds: Mapping[Any, Resolver] | None = None,
+    ) -> CallPlan:
+        """Bind parameters by annotation or source, with optional custom resolvers.
+
+        Custom kinds apply to the callable itself, not its dependencies. They
+        are keyed by the parameter annotation or by the default source, after
+        recognizing Depends and Request.
+        """
+        path_params = set() if path_params is None else path_params
+        signature = inspect.signature(func, eval_str=True)
+        parameters = (
+            remaining_parameters(signature, leading=leading)
+            if leading or extra_kinds
+            else signature.parameters.values()
+        )
+        fields: list[Field | _ExtraField] = []
+        positional_only: list[str] = []
+        for parameter in parameters:
+            if (leading or extra_kinds) and (
+                parameter.kind is inspect.Parameter.POSITIONAL_ONLY
+            ):
+                positional_only.append(parameter.name)
+            fields.append(
+                _field(
+                    parameter,
+                    path_params,
+                    default_source=default_source,
+                    extra_kinds=extra_kinds,
+                    allow_positional_only=bool(leading or extra_kinds),
+                )
+            )
         has_named_upload = any(
             field.source == "body" and _is_named_upload(field.annotation)
             for field in fields
+            if isinstance(field, Field)
         )
         if has_named_upload:
-            for field in fields:
-                if field.source == "query" and field.marker is None:
-                    field.source = "body"
-        body_fields = [field for field in fields if field.source == "body"]
-        for field in body_fields:
-            field.embed = len(body_fields) > 1 or (
-                _is_named_upload(field.annotation)
-                and (field.marker is None or field.marker.alias is not None)
-            )
-        self.fields = fields
-        for check in (check for group in dependencies for check in group):
+            fields = [
+                dataclasses.replace(field, source="body")
+                if isinstance(field, Field)
+                and field.source == "query"
+                and field.marker is None
+                else field
+                for field in fields
+            ]
+        body_count = sum(
+            isinstance(field, Field) and field.source == "body" for field in fields
+        )
+        for index, field in enumerate(fields):
+            if (
+                isinstance(field, Field)
+                and field.source == "body"
+                and (
+                    body_count > 1
+                    or (
+                        _is_named_upload(field.annotation)
+                        and (field.marker is None or field.marker.alias is not None)
+                    )
+                )
+            ):
+                fields[index] = dataclasses.replace(field, embed=True)
+        for check in (check for group in checks for check in group):
             if is_generator_callable(check):
                 raise TypeError(
                     f"inherited check {check!r} is a generator function: it "
@@ -440,29 +479,40 @@ class Endpoint:
                     "Response such as Forbidden(...) to block, and return None "
                     "(or a value for Depends to share) to continue"
                 )
-        self.check_groups = [
-            [Endpoint(check, path_params) for check in group] for group in dependencies
-        ]
-        self.checks = [check for group in self.check_groups for check in group]
-        """The inherited checks in run order, root to leaf."""
+        return cls(
+            func,
+            signature.return_annotation,
+            tuple(fields),
+            tuple(positional_only),
+            tuple(
+                tuple(cls.compile(check, path_params=path_params) for check in group)
+                for group in checks
+            ),
+        )
 
-    def _walk(self) -> Iterator[Endpoint | Field]:
+    def _checks(self) -> Iterator[CallPlan]:
+        for group in self._check_groups:
+            yield from group
+
+    def _walk(self) -> Iterator[CallPlan | Field]:
         """Inherited checks root to leaf, then this endpoint: each callable
         once, as it runs once per request, followed by its own fields in
         parameter order with each ``Depends`` walked in place. Never calls
         anything."""
         seen: set[Any] = set()
 
-        def visit(endpoint: Endpoint) -> Iterator[Endpoint | Field]:
+        def visit(endpoint: CallPlan) -> Iterator[CallPlan | Field]:
             seen.add(_key(endpoint.func))
             yield endpoint
-            for field in endpoint.fields:
+            for field in endpoint._fields:
+                if isinstance(field, _ExtraField):
+                    continue
                 if not field.dependency:
                     yield field
                 elif _key(field.dependency.func) not in seen:
                     yield from visit(field.dependency)
 
-        for check in self.checks:
+        for check in self._checks():
             if _key(check.func) not in seen:
                 yield from visit(check)
         yield from visit(self)
@@ -511,38 +561,44 @@ class Endpoint:
     def security_schemes(self) -> Iterator[HTTPBearer]:
         """Every credential scheme used here, by a dependency or a check."""
         for endpoint in self._walk():
-            if isinstance(endpoint, Endpoint) and isinstance(endpoint.func, HTTPBearer):
+            if isinstance(endpoint, CallPlan) and isinstance(endpoint.func, HTTPBearer):
                 yield endpoint.func
 
-    def response_endpoints(self) -> Iterator[Endpoint]:
+    def response_plans(self) -> Iterator[CallPlan]:
         """Yield this endpoint, then its direct dependencies, then its inherited
         checks (nearest segment first), then their dependencies level by level."""
         seen: set[Any] = set()
-        level: list[Endpoint] = [self]
-        checks = [check for group in reversed(self.check_groups) for check in group]
+        level: list[CallPlan] = [self]
+        checks = [check for group in reversed(self._check_groups) for check in group]
         while level:
-            next_level: list[Endpoint] = []
+            next_level: list[CallPlan] = []
             for current in level:
                 key = _key(current.func)
                 if key in seen:
                     continue
                 seen.add(key)
                 yield current
-                next_level.extend(f.dependency for f in current.fields if f.dependency)
+                next_level.extend(
+                    f.dependency
+                    for f in current._fields
+                    if isinstance(f, Field) and f.dependency is not None
+                )
             level, checks = [*next_level, *checks], []
 
     async def call(
         self,
+        *leading: Any,
         request: Request,
-        *,
         cache: dict[Any, Any] | None = None,
         body_decoders: Mapping[str, BodyDecoder] | None = None,
+        extra: Mapping[Any, Any] | None = None,
     ) -> Any:
+        """Resolve and invoke the callable, sharing dependencies per request."""
         errors: list[dict[str, Any]] = []
         shared_cache = request._dependency_cache if cache is None else cache
         decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
         try:
-            for check in self.checks:  # root to leaf, before any argument
+            for check in self._checks():  # root to leaf, before any argument
                 result = await _depend(check, request, shared_cache, errors, decoders)
                 if errors:
                     raise RequestValidationError(errors)
@@ -555,27 +611,8 @@ class Endpoint:
                     )
                 if isinstance(result, Response):
                     return result
-            result = await self._call(request, shared_cache, errors, decoders)
-        except _ShortCircuit as stop:
-            return stop.response
-        if errors:
-            raise RequestValidationError(errors)
-        return result
-
-    async def call_with(
-        self,
-        *leading: Any,
-        request: Request,
-        cache: dict[Any, Any] | None = None,
-        body_decoders: Mapping[str, BodyDecoder] | None = None,
-    ) -> Any:
-        """Call ``func(*leading, **resolved)``, sharing ``cache`` across deps."""
-        errors: list[dict[str, Any]] = []
-        shared_cache = request._dependency_cache if cache is None else cache
-        decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
-        try:
             result = await self._call(
-                request, shared_cache, errors, decoders, leading=leading
+                request, shared_cache, errors, decoders, leading=leading, extra=extra
             )
         except _ShortCircuit as stop:
             return stop.response
@@ -591,18 +628,20 @@ class Endpoint:
         body_decoders: Mapping[str, BodyDecoder],
         *,
         leading: tuple[Any, ...] = (),
+        extra: Mapping[Any, Any] | None = None,
     ) -> Any:
         """Call ``func`` with resolved arguments: async callables (including
         instances with ``async def __call__``) on the loop, others in a
         worker thread. An awaitable result, such as a sync wrapper's
         coroutine, is awaited, so a check can never be skipped unawaited."""
-        kwargs = await self._resolve(request, cache, errors, body_decoders)
+        kwargs = await self._resolve(request, cache, errors, body_decoders, extra)
         if errors:
             return None
+        args = (*leading, *(kwargs.pop(name) for name in self._positional_only))
         if _is_async(self.func):
-            result = self.func(*leading, **kwargs)
+            result = self.func(*args, **kwargs)
         else:
-            result = await asyncio.to_thread(self.func, *leading, **kwargs)
+            result = await asyncio.to_thread(self.func, *args, **kwargs)
         if inspect.isawaitable(result):
             result = await result
         return result
@@ -613,11 +652,14 @@ class Endpoint:
         cache: dict[Any, Any],
         errors: list[dict[str, Any]],
         body_decoders: Mapping[str, BodyDecoder],
+        extra: Mapping[Any, Any] | None,
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {}
         body = _MISSING
         strict_body = True
-        embedded_fields = [field for field in self.fields if field.embed]
+        embedded_fields = [
+            field for field in self._fields if isinstance(field, Field) and field.embed
+        ]
         if embedded_fields:  # keys of an object
             allowed: list[str] | None = None
             for field in embedded_fields:
@@ -652,8 +694,14 @@ class Endpoint:
                         errors,
                     )
 
-        for field in self.fields:
-            if field.source == "request":
+        for field in self._fields:
+            if isinstance(field, _ExtraField):
+                if errors:
+                    break
+                kwargs[field.parameter.name] = field.resolve(
+                    field.parameter, {} if extra is None else extra
+                )
+            elif field.source == "request":
                 kwargs[field.name] = request
             elif field.dependency:
                 value = await _depend(
@@ -718,7 +766,7 @@ class _ShortCircuit(Exception):
 
 
 async def _depend(
-    dependency: Endpoint,
+    dependency: CallPlan,
     request: Request,
     cache: dict[Any, Any],
     errors: list[dict[str, Any]],
@@ -1118,12 +1166,17 @@ def _field(
     parameter: inspect.Parameter,
     path_params: set[str],
     *,
-    default_source: str = "query",
-) -> Field:
+    default_source: str,
+    extra_kinds: Mapping[Any, Resolver] | None,
+    allow_positional_only: bool,
+) -> Field | _ExtraField:
     name = parameter.name
-    if parameter.kind not in (
-        inspect.Parameter.POSITIONAL_OR_KEYWORD,
-        inspect.Parameter.KEYWORD_ONLY,
+    if parameter.kind in (
+        inspect.Parameter.VAR_POSITIONAL,
+        inspect.Parameter.VAR_KEYWORD,
+    ) or (
+        parameter.kind is inspect.Parameter.POSITIONAL_ONLY
+        and not allow_positional_only
     ):
         raise TypeError(
             f"parameter {name!r} is {parameter.kind.description}; "
@@ -1144,19 +1197,24 @@ def _field(
                 f"parameter {name!r}: Depends({default.dependency!r}) is a generator "
                 "dependency; return a value from a plain or async function instead"
             )
-        dependency = Endpoint(default.dependency, path_params)
+        dependency = CallPlan.compile(default.dependency, path_params=path_params)
         return Field(name, "depends", name, annotation, dependency=dependency)
+    declared = annotation
+    annotation, metadata = split_annotated(annotation)
+    if extra_kinds:
+        if annotation is Request:
+            return Field(name, "request", name, declared)
+        resolver = extra_kinds.get(
+            type_key(annotation), extra_kinds.get(default_source)
+        )
+        if resolver is not None:
+            return _ExtraField(parameter, resolver)
     if isinstance(default, ParamInfo):
         marker_name = f"{default.source.capitalize()}()"
         raise TypeError(
             f"parameter {name!r}: {marker_name} must be placed inside Annotated[...]"
         )
-    marker = None
-    declared = annotation
-    if get_origin(annotation) is Annotated:
-        annotation, *metadata = get_args(annotation)
-        marker = next((m for m in metadata if isinstance(m, ParamInfo)), None)
-
+    marker = next((m for m in metadata if isinstance(m, ParamInfo)), None)
     if annotation is Request:
         return Field(name, "request", name, declared)
 

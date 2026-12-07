@@ -75,6 +75,49 @@ def split_annotated(tp: Any) -> tuple[Any, tuple[Any, ...]]:
     return tp, ()
 
 
+def strip_annotated(tp: Any) -> Any:
+    while get_origin(tp) is Annotated:
+        tp = get_args(tp)[0]
+    return tp
+
+
+def format_type(tp: Any, _seen: frozenset[Any] = frozenset()) -> str:
+    tp = strip_annotated(tp)
+    if tp is Any:
+        return "Any"
+    if tp is type(None):
+        return "None"
+    if isinstance(tp, TypeAliasType):
+        return tp.__name__
+    key = type_key(tp)
+    if key in _seen:
+        return "..."
+    next_seen = _seen | {key}
+    origin = get_origin(tp)
+    if isinstance(origin, TypeAliasType):
+        args = get_args(tp)
+        if not args:
+            return origin.__name__
+        formatted_args = ", ".join(
+            "..." if arg is Ellipsis else format_type(arg, next_seen) for arg in args
+        )
+        return f"{origin.__name__}[{formatted_args}]"
+    if origin in (Union, types.UnionType):
+        return " | ".join(format_type(arg, next_seen) for arg in get_args(tp))
+    if origin is not None:
+        args = get_args(tp)
+        origin_name = format_type(origin, next_seen)
+        if not args:
+            return origin_name
+        formatted_args = ", ".join(
+            "..." if arg is Ellipsis else format_type(arg, next_seen) for arg in args
+        )
+        return f"{origin_name}[{formatted_args}]"
+    if isinstance(tp, type):
+        return tp.__qualname__
+    return str(tp)
+
+
 def wrap_annotated(tp: Any, meta: tuple[Any, ...]) -> Any:
     return Annotated[tp, *meta] if meta else tp
 

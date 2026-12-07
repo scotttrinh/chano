@@ -38,7 +38,6 @@ from chano._typing import (
 from chano.exceptions import RequestValidationError
 from chano.params import (
     BodyDecoder,
-    Endpoint,
     FormBodyDecoder,
     MultipartBodyDecoder,
     RequestInput,
@@ -50,11 +49,12 @@ from chano.responses import (
     Failure,
     Outcome,
     Response,
-    _is_bodyless_status,
+    is_bodyless_status,
     resolve_outcome_content,
 )
 
 if TYPE_CHECKING:
+    from chano._pipeline import RouteEndpoint
     from chano._recovery import _RecoverRule
     from chano.app import Chano
     from chano.representations import BoundRepresentation
@@ -495,7 +495,7 @@ def _add_structured_error(
         status = recover.validation_status
     if recover.markup:
         entry = responses.setdefault(status, {"description": _outcome_description(cls)})
-        if not _is_bodyless_status(status):
+        if not is_bodyless_status(status):
             _add_schema(entry, recover.media_type, {"type": "string"})
         return
     if returns is inspect.Signature.empty:
@@ -512,7 +512,7 @@ def _add_structured_error(
             entry = responses.setdefault(
                 status, {"description": _outcome_description(cls)}
             )
-            if not _is_bodyless_status(status):
+            if not is_bodyless_status(status):
                 _add_schema(
                     entry,
                     recover.media_type,
@@ -778,7 +778,7 @@ def _add_handler_returns(
 
 
 def _operation_responses(
-    endpoint: Endpoint,
+    endpoint: RouteEndpoint,
     fields: Sequence[RequestInput],
     info: OpenAPIInfo | None,
     components: dict[str, Any],
@@ -791,7 +791,7 @@ def _operation_responses(
         if info is not None and info.response_description is not None
         else "Successful Response"
     )
-    returns = inspect.signature(endpoint.func, eval_str=True).return_annotation
+    returns = endpoint.plan.return_annotation
     _add_handler_returns(
         responses,
         returns,
@@ -803,10 +803,10 @@ def _operation_responses(
     if not responses:
         responses[200] = {"description": default_200_desc}
 
-    for dep in endpoint.response_endpoints():
-        if dep is endpoint:
+    for dep in endpoint.plan.response_plans():
+        if dep is endpoint.plan:
             continue
-        dep_returns = inspect.signature(dep.func, eval_str=True).return_annotation
+        dep_returns = dep.return_annotation
         if dep_returns in (inspect.Signature.empty, None):
             continue
         for member in union_members(dep_returns):
@@ -830,18 +830,18 @@ def _operation_responses(
 def _operation(
     method: str,
     path: str,
-    endpoint: Endpoint,
+    endpoint: RouteEndpoint,
     components: dict[str, Any],
     security_schemes: dict[str, Any],
     recover: Sequence[_RecoverRule],
     decoders: Mapping[str, BodyDecoder],
     path_names: Sequence[str],
 ) -> dict[str, Any]:
-    info = openapi_info(endpoint.func)
-    doc = inspect.getdoc(endpoint.func) or ""
+    info = openapi_info(endpoint.plan.func)
+    doc = inspect.getdoc(endpoint.plan.func) or ""
     operation = _operation_metadata(method, path, info, doc)
 
-    fields = endpoint.request_inputs()
+    fields = endpoint.plan.request_inputs()
     if path_names:
         fields.extend(
             field
@@ -863,7 +863,7 @@ def _operation(
 
     # All dependencies run, so every scheme is required together: one
     # requirement object naming each of them.
-    schemes = {scheme.name: scheme for scheme in endpoint.security_schemes()}
+    schemes = {scheme.name: scheme for scheme in endpoint.plan.security_schemes()}
     if schemes:
         operation["security"] = [{name: [] for name in schemes}]
         for name, scheme in schemes.items():

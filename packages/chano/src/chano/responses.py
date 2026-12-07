@@ -96,7 +96,7 @@ class Response:
         media_type: str | None = None,
     ) -> None:
         self.status_code = status_code
-        bodyless = _is_bodyless_status(status_code)
+        bodyless = is_bodyless_status(status_code)
         self._init_headers(headers, None if bodyless else media_type or self.media_type)
         if bodyless:
             self.body = b""
@@ -241,7 +241,7 @@ def resolve_outcome_content(annotation: Any) -> Any:
     return Any
 
 
-def _is_bodyless_status(status: int) -> bool:
+def is_bodyless_status(status: int) -> bool:
     return 100 <= status < 200 or status in (204, 304)
 
 
@@ -260,7 +260,7 @@ class Outcome[T](Response):
             )
         self.content = content
         self.status_code = status
-        bodyless_status = _is_bodyless_status(status)
+        bodyless_status = is_bodyless_status(status)
         bodyless = bodyless_status or content is None
         self.body = b"" if bodyless else self.render(content)
         self.headers = _header_dict(headers, None if bodyless else self.media_type)

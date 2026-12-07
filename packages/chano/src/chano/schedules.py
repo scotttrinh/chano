@@ -40,7 +40,7 @@ from chano.app import (
     _after_scope,
 )
 from chano.module_config import ScheduleConfig, _validate_schedule_name
-from chano.params import Endpoint
+from chano.params import CallPlan
 
 SCHEDULE_FILE = "schedule.py"
 SCHEDULE_FUNCTION_PREFIX = "_schedules"
@@ -68,13 +68,13 @@ class ScheduleJob:
 
 @dataclass(frozen=True)
 class LoadedSchedule:
-    """A discovered ``schedule.py`` job with validated config and ``Endpoint``."""
+    """A discovered ``schedule.py`` job with validated config and ``CallPlan``."""
 
     spec: ScheduleJob
     schedule_name: str
     """Stable Vercel schedule key in ``config.json["schedules"]``."""
     config: ScheduleConfig
-    endpoint: Endpoint
+    endpoint: CallPlan
 
     def to_config_schedule(self) -> dict[str, str]:
         """Return the ``config.json["schedules"][name]`` entry."""
@@ -126,7 +126,7 @@ def load_schedule(job: ScheduleJob) -> LoadedSchedule:
             schedule_name = _validate_schedule_name(job.name.replace("/", "-"))
         except _SettingError as exc:
             raise ProjectError(f"{job.file}: {exc}") from exc
-    endpoint = Endpoint(handler, set())
+    endpoint = CallPlan.compile(handler)
     return LoadedSchedule(
         spec=job,
         schedule_name=schedule_name,
@@ -199,7 +199,7 @@ async def invoke_loaded_schedule(
     """Invoke a single ``LoadedSchedule`` locally with ``after()`` support."""
     request = synthetic_post_request(f"/{loaded.spec.function}", headers=headers)
     async with _after_scope("local"):
-        return await loaded.endpoint.call(request)
+        return await loaded.endpoint.call(request=request)
 
 
 async def run_loaded_schedule(
