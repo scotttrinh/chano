@@ -63,13 +63,96 @@ def test_golden_output_tree(tmp_path, isolated_project_imports, offline_build):
             if (output / path).is_file()
             and (
                 path == "config.json"
-                or path.endswith(("/.vc-config.json", "/_chano_entrypoint.py"))
+                or path.endswith(
+                    (
+                        "/.vc-config.json",
+                        "/_chano_entrypoint.py",
+                        "/_chano_function.json",
+                    )
+                )
+                or "/_chano_snapshots/" in path
                 or path.startswith("static/")
             )
         },
     }
     expected = Path(__file__).with_name("build_output_golden.json")
     assert golden == json.loads(expected.read_text(encoding="utf-8"))
+
+
+@pytest.mark.slow
+def test_built_trigger_manifests_serve_through_vercel_handler(
+    tmp_path, isolated_project_imports, workflow_data_dir
+):
+    chano = json.dumps(str(EXAMPLE.parents[1] / "packages/chano"))
+    project = make_project(
+        tmp_path / "service",
+        {
+            "pyproject.toml": f"""
+                [project]
+                name = "manifest-service"
+                version = "0"
+                requires-python = ">=3.13"
+                dependencies = [
+                    "chano",
+                    "vercel-queue>=0.11.0",
+                    "vercel-workflow>=0.13.0",
+                ]
+
+                [tool.uv.sources]
+                chano = {{ path = {chano} }}
+
+                [[tool.vercel.workflows]]
+                entrypoint = "manifest_workflow:wf"
+            """,
+            "manifest_workflow.py": """
+                from vercel import workflow
+
+                wf = workflow.Workflows(namespace="manifestbuild")
+            """,
+            "app/orders/queue.py": """
+                from chano import QueueConfig
+
+                queue = QueueConfig(topic="manifest-orders")
+
+                def CONSUME(payload: dict):
+                    return payload
+            """,
+            "app/cleanup/schedule.py": """
+                from chano import ScheduleConfig
+
+                schedule = ScheduleConfig(cron="0 * * * *")
+
+                def RUN():
+                    return {"cleaned": True}
+            """,
+        },
+    )
+    subprocess.run(["uv", "lock", "--quiet"], cwd=project, check=True)
+    out = build(project, python=HOST_PYTHON, platform=None)
+    queue = "_queues/orders"
+    schedule = "_schedules/cleanup"
+    workflow = ".well-known/workflow/v1/flow"
+    entrypoints = set()
+    for function, kind in (
+        (queue, "queue"),
+        (schedule, "schedule"),
+        (workflow, "workflow"),
+    ):
+        root = out / "functions" / f"{function}.func"
+        entrypoints.add((root / "_chano_entrypoint.py").read_bytes())
+        manifest = json.loads((root / "_chano_function.json").read_bytes())
+        assert manifest["kind"] == kind
+    assert len(entrypoints) == 1
+
+    result = invoke(out, schedule, f"/{schedule}")
+    assert (result["statusCode"], json.loads(result["body"])) == (
+        200,
+        {"cleaned": True},
+    )
+    # Both workers reject incomplete delivery requests before contacting the broker.
+    for function in (queue, workflow):
+        response = invoke(out, function, f"/{function}", method="POST", body="{}")
+        assert response["statusCode"] == 400
 
 
 @pytest.mark.slow

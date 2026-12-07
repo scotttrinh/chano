@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from chano._discovery import AppDiscoveryCache
-from chano._trace import FunctionSpec
 from chano._vendor import DEFAULT_PLATFORM, DEFAULT_PYTHON
 from chano.app import Chano
 from chano.build.artifacts import StaticFile
@@ -21,6 +20,7 @@ from chano.build.names import (
 )
 from chano.build.prerender import PrerenderResult, plan_snapshot, run_prerenders
 from chano.build.routes import RoutePlan, classify, plan_routes
+from chano.build.spec import FunctionSpec
 from chano.build.static import AssetPlan, plan_assets, plan_not_found, plan_static
 from chano.build.triggers import TriggerPlan, plan_triggers
 from chano.config import ChanoConfig

@@ -51,6 +51,7 @@ from chano._loader import (
     load_module,
     validate_app_dir_name,
 )
+from chano._manifest import ResolvedBoundary, ResolvedRoute
 from chano._paths import SegmentSpec
 from chano.app import AfterBackend, Boundary, Chano
 from chano.config import (
@@ -367,28 +368,19 @@ def discover_routes(
     return sorted(routes, key=lambda route: (route.rank, route.url_path, route.file))
 
 
-class ResolvedRoute(TypedDict):
-    """Build-resolved route entry passed to ``create_resolved_app``."""
-
-    url_path: str
-    function: str
-    file: str
-    boundaries: Sequence[str]
-
-
 def route_to_resolved(route: Route) -> ResolvedRoute:
     """Serialize a discovered ``Route`` into a build-resolved entry with
     app-relative POSIX paths."""
     app_dir = route.segments[0]
-    return {
-        "url_path": route.url_path,
-        "function": route.function,
-        "file": route.file.relative_to(app_dir).as_posix(),
-        "boundaries": [
-            path.relative_to(app_dir).as_posix()
+    return ResolvedRoute(
+        url_path=route.url_path,
+        function=route.function,
+        file=route.file.relative_to(app_dir).as_posix(),
+        boundaries=[
+            ResolvedBoundary(file=path.relative_to(app_dir).as_posix())
             for path in route.segment_files(BOUNDARY_FILE)
         ],
-    }
+    )
 
 
 def _resolve_route_entry(
@@ -396,7 +388,7 @@ def _resolve_route_entry(
 ) -> tuple[str, Path, tuple[Path, ...]]:
     """Validate and resolve a ``ResolvedRoute`` entry into ``(url_path, file,
     boundary_files)`` without recompiling regex patterns or ranks."""
-    url_path = entry["url_path"]
+    url_path = entry.url_path
     if not url_path.startswith("/"):
         raise ValueError(f"resolved route url_path must start with '/': {url_path!r}")
     if base_path and url_path != base_path and not url_path.startswith(f"{base_path}/"):
@@ -404,9 +396,9 @@ def _resolve_route_entry(
             f"resolved route url_path {url_path!r} does not match "
             f"base_path {base_path!r}"
         )
-    route_file, _ = resolve_app_relpath(app_dir, entry["file"])
+    route_file, _ = resolve_app_relpath(app_dir, entry.file)
     boundary_files = tuple(
-        resolve_app_relpath(app_dir, boundary)[0] for boundary in entry["boundaries"]
+        resolve_app_relpath(app_dir, boundary.file)[0] for boundary in entry.boundaries
     )
     return url_path, route_file, boundary_files
 

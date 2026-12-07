@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from chano._errors import BuildFailedError
-from chano._trace import FunctionSpec
+from chano._manifest import SNAPSHOT_DIR, SnapshotFunction, SnapshotPage
 from chano.app import ASGIApp, Chano
 from chano.build.artifacts import StaticFile, static_prefix
 from chano.build.entrypoints import base_vc_config
+from chano.build.spec import FunctionSpec
 from chano.requests import Message
 from chano.routing import Route
 
@@ -240,21 +241,18 @@ def run_prerenders(
 
 
 def plan_snapshot(name: str, result: PrerenderResult, python: str) -> FunctionSpec:
-    payloads = {
-        page.target.route.url_path: (
-            page.target.media_type,
-            page.content_type,
-            page.file.data,
-        )
-        for page in result.rendered
-        if page.target.media_type is not None
-    }
+    pages: dict[str, SnapshotPage] = {}
+    bodies: list[tuple[str, bytes]] = []
+    for page in result.rendered:
+        if page.target.media_type is not None:
+            body_file = f"{SNAPSHOT_DIR}/{len(bodies)}.body"
+            bodies.append((body_file, page.file.data))
+            pages[page.target.route.url_path] = SnapshotPage(
+                page.target.media_type, page.content_type, body_file
+            )
     return FunctionSpec(
         name=name,
-        route=None,
-        entrypoint=(
-            "from chano._prerender import snapshot_app\n\n"
-            f"app = snapshot_app({payloads!r})\n"
-        ),
+        manifest=SnapshotFunction(pages),
         vc_config=base_vc_config(python),
+        extra_files=tuple(bodies),
     )

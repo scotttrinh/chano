@@ -20,6 +20,7 @@ from chano import (
     create_app,
     load_config,
 )
+from chano._runtime import load
 from chano.build import build
 from chano.requests import Message
 from chano.workflows import (
@@ -74,7 +75,17 @@ def test_deployed_workflow_worker_answers_queue_probe(
             )
         },
     )
-    client = make_client(create_workflow_app(["worker_flow:wf"]))
+    manifest = tmp_path / "_chano_function.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "kind": "workflow",
+                "modules": ["worker_flow"],
+                "entrypoints": ["worker_flow:wf"],
+            }
+        )
+    )
+    client = make_client(load(manifest))
     topic = "__workerflow_wkf_workflow_probe"
 
     def deliver(payload):

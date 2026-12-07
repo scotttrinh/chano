@@ -7,18 +7,20 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import msgspec
+
 from chano._errors import BuildFailedError, ProjectError
 from chano._importcheck import ImportCheckError, _check_function_imports
+from chano._manifest import MANIFEST_FILE
 from chano._report import (
     FunctionExplanation,
     FunctionReport,
     _dir_size,
     _report_functions,
+    explain_function,
 )
 from chano._store import StoreIndex, index_store
 from chano._trace import (
-    FunctionSpec,
-    explain_function,
     resolve_distributions,
     traced_project_files,
 )
@@ -29,8 +31,10 @@ from chano._vendor import (
     _install_dependencies,
 )
 from chano.build.artifacts import dump_json
-from chano.build.entrypoints import HANDLER_MODULE, TRAMPOLINE_SOURCE
+from chano.build.entrypoints import ENTRYPOINT_SOURCE, HANDLER_MODULE, TRAMPOLINE_SOURCE
 from chano.build.layout import validate_output_dir
+from chano.build.names import check_function_file_collisions
+from chano.build.spec import FunctionSpec
 from chano.build.static import write_static
 from chano.responses import ASSET_MANIFEST_FILE
 
@@ -162,7 +166,14 @@ def _write_function(spec: FunctionSpec, shared: Path, functions_dir: Path) -> Pa
     func_dir = functions_dir / f"{spec.name}.func"
     func_dir.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(shared, func_dir, copy_function=os.link)
-    (func_dir / ENTRYPOINT).write_text(spec.entrypoint, encoding="utf-8")
+    (func_dir / ENTRYPOINT).write_text(ENTRYPOINT_SOURCE, encoding="utf-8")
+    with (func_dir / MANIFEST_FILE).open("x", encoding="utf-8") as manifest:
+        manifest.write(dump_json(msgspec.to_builtins(spec.manifest), indent=2))
+    for relative, content in spec.extra_files:
+        path = func_dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as body:
+            body.write(content)
     (func_dir / ".vc-config.json").write_text(
         dump_json(spec.vc_config, indent=2), encoding="utf-8"
     )
@@ -202,6 +213,7 @@ def emit_build(plan: BuildPlan, *, explain: str | None = None) -> Path:
     )
     output = plan.output_dir.resolve()
     validate_output_dir(output, plan.project_dir, plan.app_dir, plan.public_dir)
+    check_function_file_collisions(plan.project_dir, plan.functions)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() and not output.is_dir():
         raise ProjectError(f"output path exists and is not a directory: {output}")

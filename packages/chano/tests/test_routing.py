@@ -17,6 +17,7 @@ from chano import (
     create_app,
     load_config,
 )
+from chano._manifest import ResolvedBoundary, ResolvedRoute
 from chano.routing import create_route_app
 from tests.helpers import (
     asgi,
@@ -675,12 +676,12 @@ def test_resolved_function_does_not_load_broken_sibling(
     app = create_resolved_app(
         tmp_path / "app",
         routes=[
-            {
-                "url_path": "/ok",
-                "function": "ok",
-                "file": "ok/route.py",
-                "boundaries": ["boundary.py"],
-            }
+            ResolvedRoute(
+                url_path="/ok",
+                function="ok",
+                file="ok/route.py",
+                boundaries=[ResolvedBoundary("boundary.py")],
+            )
         ],
         base_path="",
     )
@@ -707,12 +708,12 @@ def test_create_resolved_app_rejects_invalid_paths(
             create_resolved_app(
                 tmp_path / "app",
                 routes=[
-                    {
-                        "url_path": "/ok",
-                        "function": "ok",
-                        "file": bad_file,
-                        "boundaries": [],
-                    }
+                    ResolvedRoute(
+                        url_path="/ok",
+                        function="ok",
+                        file=bad_file,
+                        boundaries=[],
+                    )
                 ],
                 base_path="",
             )
@@ -746,12 +747,12 @@ def test_create_resolved_app_reads_manifest_beside_symlinked_app_dir(
     app = create_resolved_app(
         project / "app",
         routes=[
-            {
-                "url_path": "/items",
-                "function": "items",
-                "file": "items/route.py",
-                "boundaries": [],
-            }
+            ResolvedRoute(
+                url_path="/items",
+                function="items",
+                file="items/route.py",
+                boundaries=[],
+            )
         ],
         base_path="",
     )

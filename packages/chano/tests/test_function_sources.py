@@ -6,6 +6,7 @@ import pytest
 
 from chano.build import build
 from tests.helpers import EXAMPLE, HOST_PYTHON, REPO_ROOT, invoke, write_project
+from tests.helpers import project as make_project
 
 
 @pytest.mark.slow
@@ -83,9 +84,14 @@ def test_project_index_can_be_imported_by_deployed_routes(
 
 @pytest.mark.parametrize(
     "name",
-    ["_chano_entrypoint.py", "_chano_entrypoint/__init__.py", "vc__handler__python.py"],
+    [
+        "_chano_entrypoint.py",
+        "_chano_entrypoint/__init__.py",
+        "_chano_function.json",
+        "vc__handler__python.py",
+    ],
 )
-def test_generated_module_conflicts_fail_without_overwriting_source(
+def test_generated_function_file_conflicts_fail_without_overwriting_source(
     tmp_path, isolated_project_imports, offline_build, name
 ):
     project = write_project(
@@ -99,6 +105,44 @@ def test_generated_module_conflicts_fail_without_overwriting_source(
     with pytest.raises(ValueError, match="reserved"):
         build(project, output=tmp_path / "output", **offline_build())
     assert (project / name).read_text() == "VALUE = 42"
+
+
+def test_snapshot_directory_is_reserved_only_when_snapshots_are_emitted(
+    tmp_path, isolated_project_imports, offline_build
+):
+    source = "user data"
+    project = write_project(
+        tmp_path / "project",
+        {
+            "pyproject.toml": "",
+            "app/route.py": "def GET(): return 1",
+            "_chano_snapshots/0.body": source,
+        },
+    )
+    output = build(project, **offline_build())
+    assert (
+        output / "functions/index.func/_chano_snapshots/0.body"
+    ).read_text() == source
+
+    make_project(
+        project,
+        {
+            "app/about/route.py": """
+                from chano import Prerender, RouteConfig, represent_html
+
+                route = RouteConfig(cache=Prerender())
+
+                @represent_html(lambda text: f"<p>{text}</p>")
+                def GET(): return "about"
+            """,
+        },
+    )
+    with pytest.raises(ValueError, match=r"_chano_snapshots.*reserved"):
+        build(project, **offline_build())
+    assert (project / "_chano_snapshots/0.body").read_text() == source
+    assert (
+        output / "functions/index.func/_chano_snapshots/0.body"
+    ).read_text() == source
 
 
 def test_function_source_excludes_local_database_and_build_artifacts(

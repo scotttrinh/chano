@@ -6,12 +6,15 @@ from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from chano._report import FunctionExplanation
+from chano._manifest import WorkflowFunction
 from chano._store import StoreIndex, normalize_dist_name
 from chano._vendor import ENTRYPOINT
 from chano.config import ChanoConfig
-from chano.routing import Route
+
+if TYPE_CHECKING:
+    from chano.build.spec import FunctionSpec
 
 # Distributions (and closures) always bundled when present in the store.
 ALWAYS_INCLUDED: tuple[str, ...] = (
@@ -19,31 +22,6 @@ ALWAYS_INCLUDED: tuple[str, ...] = (
     "vercel-runtime",
     "vercel",
 )
-
-
-@dataclass(frozen=True)
-class FunctionSpec:
-    """One Vercel function and everything emitted beside its payload."""
-
-    name: str
-    """Function path under ``functions/``, without ``.func``."""
-    route: Route | None
-    entrypoint: str
-    """Source of the function's generated ASGI entrypoint."""
-    vc_config: dict[str, object]
-    """Content of the function's ``.vc-config.json``."""
-    routes: tuple[Route, ...] = ()
-    """Routes served by this function (one for a route, several for a bundle)."""
-    trace_roots: tuple[Path, ...] = ()
-    """Project source files traced for this function."""
-    include: tuple[str, ...] = ()
-    """Normalized distribution names from the typed declaration's ``include``."""
-    required_distributions: tuple[str, ...] = ()
-    """Distributions that MUST exist in the build store for this function."""
-    source_file: Path | None = None
-    """Primary source file for display in ``--explain``."""
-    prerender_config: dict[str, object] | None = None
-    """ISR configuration written as ``<name>.prerender-config.json``."""
 
 
 @dataclass(frozen=True)
@@ -332,7 +310,7 @@ def _trace_function_chains(
 def _trace_function(
     spec: FunctionSpec, project_dir: Path, store: StoreIndex
 ) -> tuple[dict[Path, tuple[str, ...]], dict[str, tuple[str, ...]]]:
-    """Statically trace ``spec.trace_roots`` and ``spec.entrypoint``, returning
+    """Statically trace ``spec.trace_roots`` and workflow module imports, returning
     the project files visited and the distributions matched, each mapped to
     the shortest file chain that reaches it."""
     project_root = project_dir.resolve()
@@ -376,13 +354,13 @@ def _trace_function(
     enqueue_files(spec.trace_roots, ())
     drain_queue()
 
-    # Trace generated entrypoint (imports chano) after file trace roots.
-    process_refs(
-        _extract_imports(spec.entrypoint, str(project_root / ENTRYPOINT)),
-        (),
-        (ENTRYPOINT,),
-    )
-    drain_queue()
+    if isinstance(spec.manifest, WorkflowFunction):
+        process_refs(
+            [_ImportRef(module, 0) for module in spec.manifest.modules],
+            (),
+            (ENTRYPOINT,),
+        )
+        drain_queue()
 
     return visited, chains
 
@@ -430,7 +408,7 @@ def _resolve_closure_with_reasons(
     }
 
 
-def _resolve_shaken_reasons(
+def resolve_shaken_reasons(
     spec: FunctionSpec,
     project_dir: Path,
     config: ChanoConfig,
@@ -439,7 +417,7 @@ def _resolve_shaken_reasons(
     """Compute sorted ``distribution -> reason`` for a tree-shaken function."""
     project_root = project_dir.resolve()
     traced = _trace_function_chains(spec, project_root, store)
-    source_file = spec.source_file or (spec.route.file if spec.route else None)
+    source_file = spec.source_file
     route_label = (
         _relative_display(source_file, project_root) if source_file else spec.name
     )
@@ -458,25 +436,6 @@ def _resolve_shaken_reasons(
     return _resolve_closure_with_reasons(seeds, store)
 
 
-def explain_function(
-    spec: FunctionSpec,
-    project_dir: Path,
-    config: ChanoConfig,
-    store: StoreIndex,
-) -> FunctionExplanation:
-    """Compute included distributions with reason chains and excluded
-    distributions for ``spec``."""
-    if not config.tree_shake:
-        included = {
-            name: "tree_shake = false (full store)" for name in store.distributions
-        }
-        return FunctionExplanation(name=spec.name, included=included, excluded=())
-
-    included = _resolve_shaken_reasons(spec, project_dir, config, store)
-    excluded = tuple(name for name in store.distributions if name not in included)
-    return FunctionExplanation(name=spec.name, included=included, excluded=excluded)
-
-
 def resolve_distributions(
     spec: FunctionSpec,
     project_dir: Path,
@@ -484,4 +443,4 @@ def resolve_distributions(
     store: StoreIndex,
 ) -> tuple[str, ...]:
     """Compute the final sorted distributions to bundle for ``spec``."""
-    return tuple(_resolve_shaken_reasons(spec, project_dir, config, store))
+    return tuple(resolve_shaken_reasons(spec, project_dir, config, store))

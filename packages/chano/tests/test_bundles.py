@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from chano import CrossOrigin, Request
+from chano._manifest import ResolvedBoundary, ResolvedRoute
 from chano.responses import ASSET_MANIFEST_FILE
 from chano.routing import create_bundle_app, create_resolved_app, create_route_app
 from tests.helpers import make_client, project
@@ -90,24 +91,33 @@ def app_dir(tmp_path, isolated_project_imports) -> Path:
 @pytest.fixture
 def bundle_routes():
     return [
-        {
-            "url_path": "/v1/items/new",
-            "function": "v1/items/new",
-            "file": "_console/items/new/route.py",
-            "boundaries": ["boundary.py", "_console/boundary.py"],
-        },
-        {
-            "url_path": "/v1/items/{item_id}",
-            "function": "v1/items/[item_id]",
-            "file": "_console/items/item_id_/route.py",
-            "boundaries": ["boundary.py", "_console/boundary.py"],
-        },
-        {
-            "url_path": "/v1/files/{path:path}",
-            "function": "v1/files/[...path]",
-            "file": "_console/files/path__/route.py",
-            "boundaries": ["boundary.py", "_console/boundary.py"],
-        },
+        ResolvedRoute(
+            url_path="/v1/items/new",
+            function="v1/items/new",
+            file="_console/items/new/route.py",
+            boundaries=[
+                ResolvedBoundary("boundary.py"),
+                ResolvedBoundary("_console/boundary.py"),
+            ],
+        ),
+        ResolvedRoute(
+            url_path="/v1/items/{item_id}",
+            function="v1/items/[item_id]",
+            file="_console/items/item_id_/route.py",
+            boundaries=[
+                ResolvedBoundary("boundary.py"),
+                ResolvedBoundary("_console/boundary.py"),
+            ],
+        ),
+        ResolvedRoute(
+            url_path="/v1/files/{path:path}",
+            function="v1/files/[...path]",
+            file="_console/files/path__/route.py",
+            boundaries=[
+                ResolvedBoundary("boundary.py"),
+                ResolvedBoundary("_console/boundary.py"),
+            ],
+        ),
     ]
 
 

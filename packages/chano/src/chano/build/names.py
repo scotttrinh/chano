@@ -6,10 +6,11 @@ from pathlib import Path
 from types import MappingProxyType
 
 from chano._errors import ProjectError
-from chano._trace import FunctionSpec
+from chano._manifest import MANIFEST_FILE, SNAPSHOT_DIR, SnapshotFunction
 from chano.build.artifacts import StaticFile, static_prefix
 from chano.build.prerender import PrerenderResult
 from chano.build.routes import RoutePlan
+from chano.build.spec import FunctionSpec
 from chano.build.static import iter_public_files
 from chano.routing import Route
 
@@ -141,8 +142,8 @@ def check_output_collisions(
             else f"function {spec.name!r}"
         )
         claim(f"/{spec.name}", source)
-        if spec.route is None and spec.routes:
-            for member in spec.routes:
+        for member in spec.routes:
+            if member.function != spec.name:
                 claim(f"/{member.function}", str(member.file))
 
     for page in prerender.rendered:
@@ -156,3 +157,16 @@ def check_output_collisions(
         claim(static_url_path, source)
         if not has_function and route.url_path != static_url_path:
             claim(route.url_path, source)
+
+
+def check_function_file_collisions(
+    project_dir: Path, functions: Sequence[FunctionSpec]
+) -> None:
+    reserved = [MANIFEST_FILE] if functions else []
+    if any(isinstance(spec.manifest, SnapshotFunction) for spec in functions):
+        reserved.append(SNAPSHOT_DIR)
+    for name in reserved:
+        if (project_dir / name).exists(follow_symlinks=False):
+            raise ProjectError(
+                f"project path {name!r} is reserved for function build data"
+            )

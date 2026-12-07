@@ -5,9 +5,15 @@ import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from chano._errors import BuildFailedError
 from chano._store import StoreIndex
+from chano._trace import resolve_shaken_reasons
+
+if TYPE_CHECKING:
+    from chano.build.spec import FunctionSpec
+    from chano.config import ChanoConfig
 
 # Vercel's maximum uncompressed Python function size is 500 MB.
 SIZE_WARN_BYTES = 250 * 1024 * 1024
@@ -32,6 +38,25 @@ class FunctionExplanation:
     """Sorted included distribution name -> human-readable reason chain."""
     excluded: tuple[str, ...]
     """Sorted distribution names present in the store but not bundled."""
+
+
+def explain_function(
+    spec: FunctionSpec,
+    project_dir: Path,
+    config: ChanoConfig,
+    store: StoreIndex,
+) -> FunctionExplanation:
+    """Compute included distributions with reason chains and excluded
+    distributions for ``spec``."""
+    if not config.tree_shake:
+        included = {
+            name: "tree_shake = false (full store)" for name in store.distributions
+        }
+        return FunctionExplanation(name=spec.name, included=included, excluded=())
+
+    included = resolve_shaken_reasons(spec, project_dir, config, store)
+    excluded = tuple(name for name in store.distributions if name not in included)
+    return FunctionExplanation(name=spec.name, included=included, excluded=excluded)
 
 
 def _dir_size(directory: Path) -> int:
