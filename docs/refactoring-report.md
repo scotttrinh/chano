@@ -60,8 +60,25 @@ async def to_response(exc: Exception, ctx: ErrorContext) -> Response: ...
 **Decided (owner): 4xx on a matched route.** The cross-origin 403 and the 406 become raised `Failure`s that recover sees. Three details:
 
 - **Negotiate before the cross-origin check.** The selected representation is set only after that check today (`app.py:803`), so a media-type-gated hook such as `recover_view("text/html", ...)` would skip the 403 even once it is raised. Compute the selection first; the 403 still wins over a 406.
-- **405 gets the same fix.** A method mismatch returns before selection (`app.py:775`), so a gated hook cannot render it today (unverified: read from the code, no test run). Negotiate against the route's representations before raising it.
+- **405 gets the same fix.** A method mismatch returns before selection (`app.py:775`), so a gated hook cannot render it today (confirmed by the spike below). Negotiate before raising it. Proposed set to negotiate against, since the methods of one route can declare different representations: the union across the route's methods, GET's first.
 - **Gated hooks do not apply to a 406.** Nothing was selected, so `recover_view` and F2's `recover_as(when=...)` pass it on. A plain hook annotated `NotAcceptable` handles it.
+
+**Spike result: today's behavior, measured.** A scratch app with a root boundary holding a plain recover, a `recover_view("text/html", ...)`, a layout and a header-adding `wrap` was run in dev and as built functions; the two modes matched in every case. Requests sent `Accept: text/html`.
+
+| Error | Recover hooks | HTML view and layout | Wrapper header | `Vary` seen by the wrapper |
+|---|---|---|---|---|
+| Validation 422, handler `Failure`, guard `Failure` (returned or raised) | run | yes | yes | `Accept` |
+| 405 | plain hook runs; the HTML view is entered with no selected representation and passes | no (JSON) | yes | none |
+| Cross-origin 403 | none | no (JSON) | yes | `Accept` |
+| 406 | none | no (JSON) | yes | none |
+| Unmatched 404 (function invoked directly) | none | no (JSON) | no | none |
+| `Failure` or `RuntimeError` raised by a root or nested wrapper | none, including the nested folder's own recover | no (raw JSON, or plain-text 500) | no | none |
+
+This confirms the readings this section relies on, and adds three facts:
+
+- **Guards already see the selected representation,** so a guard's failure renders as HTML today. Only the checks that run before selection are affected.
+- **A deferred 406 runs the handler first.** On a route that may return a raw `Response`, the handler executes and its negotiated result is then discarded in favor of the 406 (`app.py:810-813`). R1 keeps this order; it is worth a sentence in the representations guide because the handler's side effects happen.
+- **Streaming bounds the `wrap` contract.** `call_next` returns the `StreamingResponse` before its body is iterated, so a wrapper always receives a `Response`. An error raised after the first chunk cannot be recovered: the status and headers are already sent, the stream is cut off, and recover does not run. That is the "before the response starts" limit, and R1 does not change it.
 
 **Decided (owner): unmatched 404.** Root recover produces the not-found response, but as a build-time page rather than a per-request function. The deployed app has no function for an unmatched path today (the generated routes end with per-route rewrites, `build.py:951`), so "route the 404 through root recover" alone would change dev only. See F3.
 
@@ -209,9 +226,20 @@ class Representation[T]:
     view: View[T] | None
     def __call__(self, fn): ...   # attaches itself; same overloads as RepresentDecorator[T]
 
-def representation(media_type, *, name=None) -> Callable[[View[T]], Representation[T]]: ...
+class RepresentationFactory(Protocol):
+    def __call__[T](self, view: View[T], /) -> Representation[T]: ...
+
+def representation(media_type, *, name=None) -> RepresentationFactory: ...
 represent_html = representation("text/html")
 ```
+
+**Spike result (settled).** A prototype of this shape type-checks under `ty 0.0.104`: every representation pattern in `tests/typing/ok.py`, rewritten to the callable form, passes with no diagnostics, and all 23 representation `# type-error` cases from `tests/typing/bad.py`, rewritten without `represent()`, are reported on the marked lines, including the mismatched view at `bad.py:271`. Handler signatures are preserved for sync and async handlers. Three constraints came out of it:
+
+- **Keep `RepresentationFactory` as a `Protocol` with a generic `__call__`.** Annotating `representation()` as returning `Callable[[View[T]], Representation[T]]` binds `T` at the outer call under standard semantics.
+- **A representation must be built with a view or a shape.** A bare `Representation("application/json")` infers `Representation[Unknown]`, which silently accepts mismatched decorators stacked above it. The built-in JSON representation therefore stays generic on its call (`represent_json` as today, or a subclass that overrides `__call__[**P, T]`; both checked).
+- **Generic and untyped views infer `Unknown` too,** with the same masking effect. This is the same limitation the current `RepresentDecorator[T]` design would have; F1 covers what it means for generic envelopes.
+
+Not checked: pyright and mypy (neither was available offline).
 
 A package returns a `Representation[T]` and the app writes `@jsonapi.document(...)`. `DeclaredRepresentation` collapses into this public type; `BoundRepresentation` stays as the compiled form until R3 reshapes it. `SelectedRepresentation` is public (guards read it from `request.representation`) and is unchanged.
 
@@ -219,7 +247,7 @@ Rename the internal guard fields to `guards`/`guard_groups`. No separate interna
 
 **Migration.**
 1. Internal renames, with no API change.
-2. Make `Representation` callable and have `representation()` return it. Prove the callable-instance typing against `ty` in `tests/typing/` before anything else depends on it (unverified: not prototyped).
+2. Make `Representation` callable and have `representation()` return it, following the spiked signatures above.
 3. Port the `represent(...)` tests and typing cases to the callable form, including the mismatched-view error at `typing/bad.py:271`, then delete `represent()` and `DeclaredRepresentation`.
 
 **Risks and tests.** Protected by the `typing/` contract and `test_representations.py`. **Size:** M. **Depends on:** R1 (for `recover_view`'s home). The representation steps no longer wait on R3, because the collapse is into the public type and leaves `BoundRepresentation` alone.
@@ -416,7 +444,10 @@ Workflow flow and step become two entries in a loop.
 
 **Risks and tests.**
 
-- **A later stage can still remove a file.** Vercel documents that `.vercelignore` can strip files from prebuilt output at deploy time ([ignored files](https://vercel.com/docs/builds/build-features#ignored-files-and-folders)). Spike it against a real deployment; if confirmed, the build warns when a `.vercelignore` pattern matches a shipped file (unverified: not yet tested).
+- **`.vercelignore` does not strip Chano's output (spike result, settled).** Two anonymous prebuilt deployments, identical except for a project-root `.vercelignore` listing `*.db`, `data/`, `*.md`, `tests/` and `.env`, were inspected by a function listing its own directory: the same files arrived in both, and the static files were all served. `vercel deploy --prebuilt` uploads only `.vercel/output/**`. The documented interaction applies to files referenced through a function's `filePathMap`, which Chano does not emit (that part is from the CLI source, not a deployment). No warning is needed.
+- **Nothing inside a `.func` is filtered by the platform.** Dotfiles including `.env`, `node_modules`, bytecode, a `.git` directory, symlinks and a `.db` file all arrived, and hard-linked files arrived with full content. Chano's own exclusion list is therefore the only thing keeping a `.env` out of a function.
+- **Empty directories.** An empty directory inside a `.func` made the anonymous deployment fail validation. Whether an authenticated deployment accepts one was not tested; the build should not emit them.
+- **Limits (spike-reported from Vercel's docs, not re-checked).** 500 MB uncompressed per Python function, and 2,048 routes per deployment on Hobby and Pro ([limits](https://vercel.com/docs/functions/limitations)).
 - **Naming.** `include` already means distribution names in `[tool.chano]` and `RouteConfig`, so `exclude` for file patterns is not its opposite. The configuration reference must say so plainly.
 - **Dot-entries stay excluded by default,** which keeps `.env` files out of functions.
 
@@ -476,11 +507,29 @@ Representation("application/vnd.api+json", shape=to_document)    # returns Docum
 - OpenAPI takes the schema from the shape's return annotation, substituting the handler's payload type for a generic envelope.
 - Exactly one of `view` and `shape` may be set. A `str`-returning callable for a JSON media type stays unambiguous: `view` means pre-serialized text, `shape` means a JSON string.
 
+**Spike result (settled).** Checked under `ty 0.0.104` with a prototype:
+
+```python
+class Shape[T, U](Protocol):
+    def __call__(self, payload: T, /, *args: Any, **kwargs: Any) -> U | Awaitable[U]: ...
+
+class Representation[T]:
+    @overload
+    def __init__(self, media_type: str, view: View[T], *, name: str | None = None) -> None: ...
+    @overload
+    def __init__[U](self, media_type: str, *, shape: Shape[T, U], name: str | None = None) -> None: ...
+```
+
+- **One class type parameter.** `U` is scoped to the `shape` overload. A second class parameter (`Representation[T, U]`) adds no checking and breaks inference for generic shapes.
+- **Rejected by the type checker:** passing both `view` and `shape`, passing neither, and a shape whose payload type differs from the handler's, at any position in a decorator stack.
+- **Not expressible in types:** rejecting a markup-returning callable passed as `shape`. The attempts either missed it or broke shapes annotated `-> Any`. Check it at load time instead, from the return annotation.
+- **Generic envelopes need a generic call.** A generic shape such as `def to_document[X](data: X) -> Document[X]` passed straight to `Representation(...)` infers `Representation[Unknown]`, because `T` is bound at construction, before the handler is seen. It then accepts any handler and masks mismatched decorators stacked above it. This is the main F1 use case, so a package's envelope decorator must bind `T` at the call instead, as `represent_json` does: a subclass of `Representation` that overrides `__call__[**P, T]` type-checks cleanly. Chano should ship that as a documented base or helper so package authors do not have to rediscover it.
+
 **Migration.**
 1. Add observable tests in dev and built mode: a generic envelope shape on a route returns the encoded envelope, and `/openapi.json` shows the envelope schema under the representation's media type.
-2. Add `shape` to `Representation` and the encode path.
+2. Add `shape` to `Representation` and the encode path, plus the generic-call base for envelope decorators.
 3. Replace the two `view_endpoint is None` branches in `openapi.py` with one question asked of the representation: "what type do you serialize for this payload type?"
-4. Add typing cases: a markup view passed as `shape` and a shape whose payload type differs from the handler's are both type errors.
+4. Add typing cases: both `view` and `shape`, neither, and a shape whose payload type differs from the handler's are type errors; a generic envelope decorator built on the generic-call base rejects a mismatched decorator stacked above it. Add a load-time test that a markup-returning `shape` is rejected.
 5. Document it in the representations guide, aimed at package authors.
 
 **Risks and tests.** Typevar substitution for generic envelopes relies on the R4 helpers. Layouts apply to markup only and must skip shaped responses. Protected by `test_representations.py`, `test_openapi_media_type.py` and `typing/`. **Size:** M. **Depends on:** R5 (callable `Representation`) and R4.
@@ -531,15 +580,41 @@ recover_as(
 - **Wrappers.** Root wrappers still do not run for an unmatched 404, as the routing reference already states.
 - **No root recover for `NotFound`.** Nothing is emitted and the platform's 404 stays, as today.
 
-**Spike first (unverified).** The Build Output API documents an `error` routing phase that is checked "after error (500, 404, etc.)" ([configuration reference](https://vercel.com/docs/build-output-api/configuration)). Not yet tested: that a static file served from that phase keeps the 404 status, which `has` value operators are available there beyond the `inc` the build uses now, and how it behaves under `base_path`. If the spike fails for variants, ship HTML only.
+**Spike result (settled): both variants can be served statically.** Tested on anonymous temporary deployments of hand-written Build Output (Vercel CLI 68.2.0, 7 December 2026); the status, the `Accept` routing and the function-404 case were re-checked against the live deployment for this report.
+
+- **Status and body.** A rule `{"src": ..., "status": 404, "dest": "/404.html"}` after `{"handle": "error"}` serves the static file with HTTP 404, for GET, HEAD and POST. Without an error phase the platform sends its own plain-text `NOT_FOUND` page.
+- **A function's own 404 is untouched.** A function that returns 404 keeps its body and headers, so handlers that return `NotFound` are unaffected.
+- **Two rules cover both variants.** A regular-expression condition on `Accept` sends "JSON first" requests to the JSON file and everything else to HTML:
+
+  ```json
+  {"handle": "error"},
+  {"src": "/.*", "status": 404, "dest": "/404.json", "headers": {"Vary": "Accept"},
+   "has": [{"type": "header", "key": "accept",
+            "value": {"re": "^application/json(?:\\s*;\\s*q=1(?:\\.0+)?)?(?:\\s*,|$)"}}]},
+  {"src": "/.*", "status": 404, "dest": "/404.html", "headers": {"Vary": "Accept"}}
+  ```
+
+  | Request `Accept` | Served |
+  |---|---|
+  | absent, `*/*`, `text/html` | HTML |
+  | a browser's value (`text/html,application/xhtml+xml,...`) | HTML |
+  | `application/json` | JSON |
+  | `application/json, text/plain, */*` (axios default) | JSON |
+  | `application/json;q=0.9, text/html` | HTML |
+
+  This is a first-preference check, not RFC 9110 negotiation: a client that lists JSON second gets HTML.
+- **`Vary: Accept` works.** A `headers` entry on the rules adds it, and the edge cache kept the two variants apart for the same URL.
+- **`base_path` works.** Rules scoped to the prefix (`^/docs-app(?:/.*)?$`) serve that prefix's own files.
+- **Operators available** on `has`/`missing` values: a bare string (a regular expression matched against the whole value), and the object forms `eq`, `neq`, `inc`, `ninc`, `pre`, `suf`, `re` (the numeric `gt`/`gte`/`lt`/`lte` exist in the schema and were not tested).
+- **Precedent.** `@vercel/next` emits the same shape for its static 404 (spike-reported from its source).
+- **One thing to respect.** A request whose method a route's `methods` list excludes also falls through to this page. Chano's function routes carry no `methods` restriction except prerender rewrites, which have a function fallback, so a 405 still comes from the function; keep it that way.
 
 **To define during the work.** Which representation counts as selected for an unmatched path, since gated hooks such as `recover_view` read `request.representation`. Proposed: negotiate the request's `Accept` against the media types that root recover hooks declare, plus JSON.
 
 **Migration.**
-1. Run the spike against a real deployment and record the result here.
-2. Add observable tests in dev and built mode: an unmatched path returns root recover's HTML with status 404, a JSON `Accept` gets the JSON body, and an app with no root recover is unchanged.
-3. Emit the files and the `error`-phase routes; make dev serve the same output.
-4. Document it in the routing reference, including the `Accept` approximation and that wrappers do not run.
+1. Add observable tests in dev and built mode: an unmatched path returns root recover's HTML with status 404, a JSON `Accept` gets the JSON body, and an app with no root recover is unchanged. The built-mode test asserts the emitted files and `error`-phase rules, since no function runs.
+2. Emit the files and the `error`-phase routes; make dev serve the same output, using the same first-preference rule so the two modes agree.
+3. Document it in the routing reference, including the `Accept` approximation and that wrappers do not run.
 
 **Risks and tests.** A not-found page that depends on request data cannot be rendered at build time; the build should fail with the same kind of message a failed prerender gives (`build.py:773-776`). Protected by `test_assets_and_isr.py`, `test_platform.py` and `apps/site/tests/test_site.py` (`test_asset_and_not_found`). **Size:** M. **Depends on:** R1. It adds to `_plan_routes`, which R7 later moves.
 
@@ -554,19 +629,43 @@ recover_as(
 - A `MultipartBodyDecoder` for `multipart/form-data` that implements `BodyDecoder` and R6's `FieldsBodyDecoder`, so text fields get the same lenient per-field conversion as URL-encoded forms.
 - A small public upload type carrying `filename`, `content_type` and the bytes, usable as a handler parameter and as `list[...]` for repeated fields.
 - OpenAPI documents an upload field as a binary string under `multipart/form-data`.
-- The whole body is read into memory. That fits the platform, which caps a function's request body (unverified: the exact limit was not checked for this report).
+- The whole body is read into memory. That fits the platform, which caps a function's request body (see the limit below).
 
 **Out of scope.** Streaming parts to disk or to a handler, per-part size limits, and nested multipart. A handler that needs a large upload keeps using `request.stream()`.
 
 **Decided (owner).**
 
-- **Parser: standard library.** Chano's only runtime dependency is `msgspec`, and it stays that way. The `email` parser reads the buffered body. This rests on a spike that round-trips binary parts byte for byte (unverified: not yet tested).
+- **Parser: no new dependency.** Chano's only runtime dependency is `msgspec`, and it stays that way. The owner's choice was the standard library `email` parser, conditional on a spike. **The spike failed, so the mechanism is reopened; see below.**
 - **Opt-in.** Apps register it with `Chano(body_decoders=[MultipartBodyDecoder()])`. A handler that declares an upload parameter without it fails at load time with an error naming the decoder. The reason: the request-body schema lists every registered decoder's media type for each body-taking operation (`openapi.py:608-623`), so registering it by default would add `multipart/form-data` to every existing app's schema.
 
+**Spike result: the `email` parser is not suitable.** Run on Python 3.14.10 with `BytesParser(policy=email.policy.HTTP).parsebytes`; the first five rows were reproduced independently for this report.
+
+| Case | Result with `email` |
+|---|---|
+| File content containing a line `--<boundary>` preceded by a bare LF | split into two parts; the upload is corrupted |
+| An uploaded `.eml` file (`Content-Type: message/rfc822`) | parsed as a nested message; its bytes are lost |
+| Filename `C:\fakepath\secret.txt` | returned as `C:fakepathsecret.txt` |
+| A valid empty form (`--<boundary>--`) | reported as malformed |
+| A 4 MiB file part | exact bytes, but 86 ms and 42 MiB peak, against 2 ms and 4 MiB for a `bytes.find` scan |
+| About 60 KiB of nested multipart headers | `RecursionError` |
+| Long crafted `Content-Disposition` values | superlinear parse time (spike-reported; see [python/cpython#136063](https://github.com/python/cpython/issues/136063)) |
+
+Request bodies from `httpx`, `requests` and `curl -F` did round-trip, including all 256 byte values, so the failures are in edge cases and hostile input rather than the common path. They cannot be guarded away without replacing the parser. The spike also found that Starlette, Django and Werkzeug each avoid `email` for these reasons.
+
+**Proposed instead (needs owner confirmation).** A small in-tree parser for buffered RFC 7578 bodies, roughly 100 to 130 lines: find each `CRLF--boundary` with `bytes.find`, treat every part body as opaque bytes, and parse only `Content-Disposition` and `Content-Type`. It keeps runtime dependencies at zero and uses only the standard library, but Chano then owns a parser. It needs these guards, all returning a clean validation error:
+
+- a body size cap, since nothing limits the body outside Vercel;
+- limits on the number of parts and on header bytes per part;
+- strict framing: a valid boundary parameter, a header/body separator, a closing boundary, and `Content-Disposition: form-data` with a `name` on every part;
+- no nested multipart and no `Content-Transfer-Encoding` decoding;
+- text fields decoded as UTF-8; the filename exposed as untrusted client input.
+
+**Request body limit (spike-reported, not re-checked).** Vercel caps a function's request body at 4.5 MB by default, with an opt-in beta of 20 MiB for Python ([limits](https://vercel.com/docs/functions/limitations)). Buffering is acceptable at those sizes with the in-tree parser.
+
 **Migration.**
-1. Spike the parser on binary and non-ASCII filenames; record the result here.
-2. Add observable tests in dev and built mode: a form with text fields and a file binds both, repeated files bind as a list, a malformed body is a 422, and `/openapi.json` shows the binary field.
-3. Add the upload type, the decoder and the OpenAPI rule.
+1. Confirm the parser choice with the owner.
+2. Add observable tests in dev and built mode: a form with text fields and a file binds both, repeated files bind as a list, a malformed body is a 422, and `/openapi.json` shows the binary field. Port the spike's edge cases (the table above) as parser tests, with Hypothesis round-tripping arbitrary part bytes.
+3. Add the parser, the upload type, the decoder and the OpenAPI rule.
 4. Add typing cases and replace the "no built-in parser" sentence in the parameters reference.
 
 **Risks and tests.** If the spike fails, the parser choice reopens and the task may no longer be a single one; stop and report rather than widen it. Protected by `test_body_decoders.py`, `test_params_form.py`, `test_openapi.py` and `typing/`. **Size:** M. **Depends on:** R6 (`FieldsBodyDecoder`).
