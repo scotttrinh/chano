@@ -20,7 +20,7 @@ from chano import (
     create_app,
     load_config,
 )
-from chano.build import build, plan_build
+from chano.build import build
 from chano.requests import Message
 from chano.workflows import (
     create_workflow_app,
@@ -28,12 +28,35 @@ from chano.workflows import (
     workflow_step_trigger,
 )
 from tests.helpers import (
+    asgi,
+    body_messages,
     make_client,
     make_dist,
     simulate_missing_packages,
     stub_importable_module,
     write_project,
 )
+
+
+@pytest.fixture(autouse=True)
+def isolated_workflow_subscriptions():
+    from vercel.queue.testing import clear_subscriptions
+
+    clear_subscriptions()
+    yield
+    clear_subscriptions()
+
+
+@pytest.fixture
+def offline_workflow_build(offline_build):
+    return offline_build(
+        {
+            **make_dist("chano", "chano"),
+            **make_dist("vercel-runtime", "vercel_runtime"),
+            **make_dist("vercel-workflow", "vercel/workflow"),
+            **make_dist("vercel-queue", "vercel/queue"),
+        }
+    )
 
 
 def test_deployed_workflow_worker_answers_queue_probe(
@@ -152,23 +175,40 @@ def test_workflow_real_sdk_runs_to_completion_under_app_lifespan(
 
 
 @pytest.mark.parametrize(
-    ("source_root", "step_import"),
-    [("", "from wf_test_pkg import steps"), ("src/", "from . import steps")],
-    ids=["root-absolute", "src-relative"],
+    ("replay_environment", "concurrency_setting"),
+    [
+        pytest.param({}, {}, id="default"),
+        pytest.param(
+            {"WORKFLOW_SEQUENTIAL_REPLAYS": "1"},
+            {"maxConcurrency": 1},
+            id="sequential",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("source_root", "step_import", "namespace", "extra_import_roots"),
+    [
+        pytest.param(
+            "", "from wf_test_pkg import steps", "wfbuild", (), id="root-absolute"
+        ),
+        pytest.param(
+            "src/", "from . import steps", "wfbuildsrc", ("src",), id="src-relative"
+        ),
+    ],
 )
 def test_build_emits_a_flow_trigger_matching_the_sdk_subscription(
     source_root: str,
     step_import: str,
+    namespace: str,
+    extra_import_roots: tuple[str, ...],
+    replay_environment: dict[str, str],
+    concurrency_setting: dict[str, int],
     tmp_path: Path,
     monkeypatch: Any,
     isolated_project_imports: Any,
-    offline_build: Any,
+    offline_build,
     workflow_data_dir: Path,
 ):
-    """Build introspects real vercel-workflow subscriptions, emits flow.func
-    matching actual SDK subscriptions (no unbacked step.func), traces step
-    imports, and reflects WORKFLOW_SEQUENTIAL_REPLAYS=1."""
-    namespace = "wfbuildsrc" if source_root else "wfbuild"
     project = write_project(
         tmp_path,
         {
@@ -188,8 +228,8 @@ def test_build_emits_a_flow_trigger_matching_the_sdk_subscription(
         },
     )
 
-    if source_root:
-        monkeypatch.syspath_prepend(project / source_root)
+    for root in extra_import_roots:
+        monkeypatch.syspath_prepend(project / root)
     stub_importable_module(monkeypatch, "wf_step_dep")
     offline = offline_build(
         {
@@ -197,13 +237,11 @@ def test_build_emits_a_flow_trigger_matching_the_sdk_subscription(
             **make_dist("vercel-runtime", "vercel_runtime"),
             **make_dist("vercel-workflow", "vercel/workflow"),
             **make_dist("vercel-queue", "vercel/queue"),
-            **make_dist(
-                "wf-step-dep",
-                "wf_step_dep",
-                extra_files={"wf_step_dep/__init__.py": "X = 1\n"},
-            ),
+            **make_dist("wf-step-dep", "wf_step_dep"),
         }
     )
+    for name, value in replay_environment.items():
+        monkeypatch.setenv(name, value)
 
     out = build(project, platform=None, **offline)
     funcs = out / "functions"
@@ -218,46 +256,22 @@ def test_build_emits_a_flow_trigger_matching_the_sdk_subscription(
         "consumer": "default",
         "retryAfterSeconds": 5,
         "initialDelaySeconds": 0,
+        **concurrency_setting,
     }
     for package in ("wf_step_dep", "vercel/workflow", "vercel/queue"):
         assert (flow / "_vendor" / package).is_dir()
         assert not (funcs / "index.func/_vendor" / package).exists()
-    monkeypatch.setenv("WORKFLOW_SEQUENTIAL_REPLAYS", "1")
-    plan = plan_build(project)
-    spec = next(f for f in plan.functions if f.name == ".well-known/workflow/v1/flow")
-    assert spec.vc_config["experimentalTriggers"] == [{**trigger, "maxConcurrency": 1}]
 
 
-@pytest.mark.parametrize(
-    ("kind", "namespaces", "topics", "expected_values"),
-    [
-        pytest.param(
-            "flow",
-            (None, "billing"),
-            {"__wkf_workflow_*": "default", "__billing_wkf_workflow_*": "billing"},
-            (60, 5, 0),
-            id="flow",
-        ),
-        pytest.param(
-            "step",
-            ("stepother", "stepbilling"),
-            {"__stepbilling_wkf_step_*": "stepbilling"},
-            ("max", 13, 9),
-            id="step",
-        ),
-    ],
-)
-def test_emitted_workflows_route_flow_and_owned_step_by_namespace(
-    tmp_path: Path,
+@pytest.fixture
+def built_workflow_registries(
+    request,
+    tmp_path,
     isolated_project_imports,
-    offline_build,
+    offline_workflow_build,
     workflow_data_dir,
-    kind: str,
-    namespaces: tuple[str | None, str],
-    topics: dict[str, str],
-    expected_values: tuple[int | str, int, int],
 ):
-    first_namespace, billing_namespace = namespaces
+    kind, first_namespace, billing_namespace = request.param
     project = write_project(
         tmp_path / "project",
         {
@@ -289,26 +303,66 @@ step = subscribe(
             ),
         },
     )
-    offline = offline_build(
-        {
-            **make_dist("chano", "chano"),
-            **make_dist("vercel-runtime", "vercel_runtime"),
-            **make_dist("vercel-workflow", "vercel/workflow"),
-            **make_dist("vercel-queue", "vercel/queue"),
-        }
+    out = build(
+        project, platform=None, output=tmp_path / "out", **offline_workflow_build
     )
-    out = build(project, platform=None, output=tmp_path / "out", **offline)
-    functions = out / "functions/.well-known/workflow/v1"
-    shutil.rmtree(project)
-    function = functions / f"{kind}.func"
+    function = out / f"functions/.well-known/workflow/v1/{kind}.func"
+    return kind, function, project
+
+
+@pytest.mark.parametrize(
+    ("built_workflow_registries", "topics", "expected_values"),
+    [
+        pytest.param(
+            ("flow", None, "billing"),
+            {"__wkf_workflow_*", "__billing_wkf_workflow_*"},
+            (60, 5, 0),
+            id="flow",
+        ),
+        pytest.param(
+            ("step", "stepother", "stepbilling"),
+            {"__stepbilling_wkf_step_*"},
+            ("max", 13, 9),
+            id="step",
+        ),
+    ],
+    indirect=["built_workflow_registries"],
+)
+def test_build_emits_namespace_triggers_with_owned_step_settings(
+    built_workflow_registries, topics, expected_values
+):
+    _, function, _ = built_workflow_registries
     config = json.loads((function / ".vc-config.json").read_text())
-    assert {t["topic"] for t in config["experimentalTriggers"]} == set(topics)
+    assert {t["topic"] for t in config["experimentalTriggers"]} == topics
     for trigger in config["experimentalTriggers"]:
         assert (
             config["maxDuration"],
             trigger["retryAfterSeconds"],
             trigger["initialDelaySeconds"],
         ) == expected_values
+
+
+@pytest.mark.parametrize(
+    ("built_workflow_registries", "topics"),
+    [
+        pytest.param(
+            ("flow", None, "billing"),
+            {"__wkf_workflow_1": "default", "__billing_wkf_workflow_1": "billing"},
+            id="flow",
+        ),
+        pytest.param(
+            ("step", "stepother", "stepbilling"),
+            {"__stepbilling_wkf_step_1": "stepbilling"},
+            id="step",
+        ),
+    ],
+    indirect=["built_workflow_registries"],
+)
+def test_built_workflows_deliver_to_the_correct_namespace(
+    built_workflow_registries, topics
+):
+    kind, function, project = built_workflow_registries
+    shutil.rmtree(project)
     proc = subprocess.run(
         [
             sys.executable,
@@ -320,7 +374,7 @@ async def deliver():
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url='http://test') as client:
         for topic in sys.argv[2:]:
-            headers = {'x-vqs-queue-name': topic.rstrip('*') + '1'}
+            headers = {'x-vqs-queue-name': topic}
             r = await client.post(sys.argv[1], headers=headers, content=b'payload')
             assert r.status_code == 202 and r.content == b'payload'
             print(r.headers['x-registry'])
@@ -395,7 +449,7 @@ def test_workflow_config_validation_errors(tmp_path: Path, toml_text: str, match
     ],
 )
 def test_workflow_build_reports_registry_configuration_errors(
-    tmp_path, isolated_project_imports, module, error, reason
+    tmp_path, isolated_project_imports, offline_build, module, error, reason
 ):
     write_project(
         tmp_path,
@@ -407,81 +461,64 @@ def test_workflow_build_reports_registry_configuration_errors(
             "invalid_registry.py": module,
         },
     )
+    offline = offline_build()
     with pytest.raises(error, match=reason):
-        plan_build(tmp_path)
+        build(tmp_path, platform=None, **offline)
 
 
-def test_build_only_emits_workflow_registries_that_can_serve_deliveries(
-    tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
-):
-    project = write_project(
-        tmp_path,
+def _workflow_project(root: Path, entrypoint: str, source: str) -> Path:
+    return write_project(
+        root,
         {
             "pyproject.toml": (
-                '[project]\nname = "wfnosdkbuild"\nversion = "0.1.0"\n'
                 "[[tool.vercel.workflows]]\n"
-                'entrypoint = "wf_test_nosdk_b:wf"\n'
+                f'entrypoint = "workflow_registry:{entrypoint}"\n'
             ),
-            "app/route.py": 'def GET():\n    return {"ok": True}\n',
-            "wf_test_nosdk_b.py": (
-                "from vercel import workflow\n"
-                'wf = workflow.Workflows(namespace="computed")\n'
-            ),
+            "app/route.py": 'def GET(): return {"ok": True}',
+            "workflow_registry.py": source,
         },
     )
 
-    # Without vercel-workflow / vercel-queue in build env, fail loudly (no fallback).
+
+_SHARED_REGISTRIES = (
+    "from vercel import workflow\n"
+    'serving = workflow.Workflows(namespace="shared")\n'
+    'non_serving = workflow.Workflows(namespace="shared", as_vercel_job=False)\n'
+    'unconfigured = workflow.Workflows(namespace="other")\n'
+)
+
+
+def test_build_requires_workflow_sdk_in_build_environment(
+    tmp_path, monkeypatch, isolated_project_imports, offline_workflow_build
+):
+    project = _workflow_project(tmp_path, "serving", _SHARED_REGISTRIES)
     simulate_missing_packages(monkeypatch, "vercel.queue", "vercel.workflow")
     with pytest.raises(
         RuntimeError, match="must be installed in the build environment"
     ):
-        plan_build(project, python="3.12", platform=None)
+        build(project, platform=None, **offline_workflow_build)
 
-    # Restore SDK; non-serving registry (as_vercel_job=False) fails even when
-    # another serving registry exists in the same module with the same namespace.
-    monkeypatch.undo()
-    monkeypatch.setenv("WORKFLOW_LOCAL_DATA_DIR", str(tmp_path / ".wf-own"))
-    shared_mod = (
-        "from vercel import workflow\n"
-        'serving = workflow.Workflows(namespace="shared")\n'
-        'non_serving = workflow.Workflows(namespace="shared", as_vercel_job=False)\n'
-        'unconfigured = workflow.Workflows(namespace="other")\n'
-    )
-    unbacked = write_project(
-        tmp_path / "unbacked",
-        {
-            "pyproject.toml": (
-                '[project]\nname = "wfunbacked"\nversion = "0.1.0"\n'
-                "[[tool.vercel.workflows]]\n"
-                'entrypoint = "wf_test_ownership:non_serving"\n'
-            ),
-            "app/route.py": 'def GET():\n    return {"ok": True}\n',
-            "wf_test_ownership.py": shared_mod,
-        },
-    )
+
+def test_build_rejects_non_serving_workflow_registry(
+    tmp_path, isolated_project_imports, workflow_data_dir, offline_workflow_build
+):
+    project = _workflow_project(tmp_path, "non_serving", _SHARED_REGISTRIES)
     with pytest.raises(RuntimeError, match="does not serve queue deliveries"):
-        plan_build(unbacked, python="3.12", platform=None)
+        build(project, platform=None, **offline_workflow_build)
 
-    # Configuring only `serving` emits ONLY `__shared_wkf_workflow_*` and does
-    # NOT emit `unconfigured`'s `__other_wkf_workflow_*` subscription.
-    configured = write_project(
-        tmp_path / "configured",
-        {
-            "pyproject.toml": (
-                '[project]\nname = "wfconfigured"\nversion = "0.1.0"\n'
-                "[[tool.vercel.workflows]]\n"
-                'entrypoint = "wf_test_ownership:serving"\n'
-            ),
-            "app/route.py": 'def GET():\n    return {"ok": True}\n',
-            "wf_test_ownership.py": shared_mod,
-        },
-    )
+
+def test_build_only_emits_triggers_for_configured_workflow_registry(
+    tmp_path,
+    monkeypatch,
+    isolated_project_imports,
+    workflow_data_dir,
+    offline_workflow_build,
+):
+    project = _workflow_project(tmp_path, "serving", _SHARED_REGISTRIES)
     monkeypatch.delenv("WORKFLOW_SEQUENTIAL_REPLAYS", raising=False)
-    plan = plan_build(configured, python="3.12", platform=None)
-    by_name = {f.name: f for f in plan.functions}
-    assert by_name[".well-known/workflow/v1/flow"].vc_config[
-        "experimentalTriggers"
-    ] == [
+    out = build(project, platform=None, **offline_workflow_build)
+    flow = out / "functions/.well-known/workflow/v1/flow.func/.vc-config.json"
+    assert json.loads(flow.read_text())["experimentalTriggers"] == [
         {
             "type": "queue/v2beta",
             "topic": "__shared_wkf_workflow_*",
@@ -521,6 +558,41 @@ def test_workflow_local_dev_without_sdk_is_graceful(
     sys.path.insert(0, str(project))
     with pytest.raises(RuntimeError, match="vercel-workflow is required"):
         create_workflow_app(["wf_test_plain:wf"])
+
+
+def test_workflow_registry_stream_ends_when_client_disconnects_mid_upload(
+    tmp_path, isolated_project_imports, monkeypatch, workflow_data_dir
+):
+    monkeypatch.syspath_prepend(tmp_path)
+    simulate_missing_packages(monkeypatch, "vercel_runtime.workers")
+    write_project(
+        tmp_path,
+        {
+            "workflow_upload.py": (
+                "from vercel import workflow\n"
+                "class Registry(workflow.Workflows):\n"
+                "    async def http_handler(self, request):\n"
+                "        chunks = [chunk async for chunk in request.aiter_bytes()]\n"
+                "        body = b''.join(chunks)\n"
+                "        return workflow.HTTPResponse(200, body, {})\n"
+                'wf = Registry(namespace="upload")\n'
+            ),
+        },
+    )
+    messages = iter(
+        [
+            {"type": "http.request", "body": b"partial upload", "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+    )
+
+    async def receive():
+        return next(messages)
+
+    client = asgi(create_workflow_app(["workflow_upload:wf"]))
+    sent = client.post("/.well-known/workflow/v1/flow", receive=receive)
+    assert sent[0]["status"] == 200
+    assert [message["body"] for message in body_messages(sent)] == [b"partial upload"]
 
 
 def test_workflow_app_falls_back_on_partial_vercel_sdk(
@@ -564,7 +636,10 @@ def test_workflow_app_falls_back_on_partial_vercel_sdk(
 
 
 def test_workflow_ignores_unrelated_queue_subscriber_on_step_topic(
-    tmp_path: Path, isolated_project_imports: Any, workflow_data_dir: Path
+    tmp_path: Path,
+    isolated_project_imports: Any,
+    workflow_data_dir: Path,
+    offline_workflow_build,
 ):
     """Real-SDK regression test: an unrelated @vercel.queue.subscribe on
     `__review_wkf_step_*` must NOT be attributed to Workflows(namespace="review")."""
@@ -590,12 +665,14 @@ def test_workflow_ignores_unrelated_queue_subscriber_on_step_topic(
         },
     )
 
-    plan = plan_build(project, python="3.12", platform=None)
-    by_name = {f.name: f for f in plan.functions}
-    assert set(by_name) == {"index", ".well-known/workflow/v1/flow"}
-    assert by_name[".well-known/workflow/v1/flow"].vc_config[
-        "experimentalTriggers"
-    ] == [
+    out = build(project, platform=None, **offline_workflow_build)
+    functions = out / "functions"
+    assert {
+        config.relative_to(functions).parent.as_posix()
+        for config in functions.rglob(".vc-config.json")
+    } == {"index.func", ".well-known/workflow/v1/flow.func"}
+    flow = functions / ".well-known/workflow/v1/flow.func/.vc-config.json"
+    assert json.loads(flow.read_text())["experimentalTriggers"] == [
         {
             "type": "queue/v2beta",
             "topic": "__review_wkf_workflow_*",

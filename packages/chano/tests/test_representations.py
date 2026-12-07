@@ -358,13 +358,13 @@ def test_view_receives_request_and_shared_depends_cache():
     )
 
 
-def test_bodyless_outcomes_and_raw_responses_skip_views():
+@pytest.fixture
+def view_tracking_client():
     app = Chano()
-    view_calls = 0
+    view_calls: list[Item] = []
 
     def html_view(item: Item) -> str:
-        nonlocal view_calls
-        view_calls += 1
+        view_calls.append(item)
         return f"<p>{item.name}</p>"
 
     @represent_html(html_view)
@@ -391,6 +391,51 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
             return PlainTextResponse("raw-file", headers={"X-Raw": "1"})
         return OK(Item(id=1, name="ok"))
 
+    shell = (Boundary(layouts=(Layout(lambda text: f"<main>{text}</main>"),)),)
+    app.add_route("/item", handler, ["GET"], boundaries=shell)
+    app.add_route("/raw", raw_branch, ["GET"], boundaries=shell)
+    return make_client(app), view_calls
+
+
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [
+        ("no_content", 204),
+        ("see_other", 303),
+        ("not_modified", 304),
+        ("accepted_empty", 202),
+    ],
+)
+def test_bodyless_outcomes_skip_views(view_tracking_client, kind, status):
+    client, view_calls = view_tracking_client
+    res = client("GET", f"/item?kind={kind}", headers={"accept": "text/html"})
+    assert (res.status_code, res.content) == (status, b"")
+    assert "content-type" not in res.headers
+    assert not view_calls
+
+
+def test_raw_response_from_decorated_handler_skips_view_and_accept_check(
+    view_tracking_client,
+):
+    client, view_calls = view_tracking_client
+    r_raw = client("GET", "/raw?raw=true", headers={"accept": "text/html"})
+    assert r_raw.status_code == 200
+    assert r_raw.headers["content-type"] == "text/plain; charset=utf-8"
+    assert r_raw.headers["x-raw"] == "1"
+    assert r_raw.text == "raw-file"
+
+    assert not view_calls
+
+
+def test_accepted_with_payload_renders_view_in_layout(view_tracking_client):
+    client, view_calls = view_tracking_client
+    r_ab = client("GET", "/item?kind=accepted_body", headers={"accept": "text/html"})
+    assert r_ab.status_code == 202
+    assert r_ab.text == "<main><p>queued</p></main>"
+    assert len(view_calls) == 1
+
+
+def test_undecorated_raw_responses_bypass_accept_rejection():
     async def stream_route() -> StreamingResponse:
         return StreamingResponse(iter([b"chunk"]), media_type="text/html")
 
@@ -400,41 +445,14 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
     async def redirect_route() -> RedirectResponse:
         return RedirectResponse("/other")
 
+    app = Chano()
     shell = (Boundary(layouts=(Layout(lambda text: f"<main>{text}</main>"),)),)
-    app.add_route("/item", handler, ["GET"], boundaries=shell)
-    app.add_route("/raw", raw_branch, ["GET"], boundaries=shell)
     app.add_route("/stream", stream_route, ["GET"], boundaries=shell)
     app.add_route("/sse", sse_route, ["GET"])
     app.add_route("/redir", redirect_route, ["GET"])
 
     client = make_client(app)
 
-    for kind, status in [
-        ("no_content", 204),
-        ("see_other", 303),
-        ("not_modified", 304),
-        ("accepted_empty", 202),
-    ]:
-        res = client("GET", f"/item?kind={kind}", headers={"accept": "text/html"})
-        assert (res.status_code, res.content) == (status, b"")
-        assert "content-type" not in res.headers
-
-    # Raw Response returned from a decorated handler skips view and Accept check
-    r_raw = client("GET", "/raw?raw=true", headers={"accept": "text/html"})
-    assert r_raw.status_code == 200
-    assert r_raw.headers["content-type"] == "text/plain; charset=utf-8"
-    assert r_raw.headers["x-raw"] == "1"
-    assert r_raw.text == "raw-file"
-
-    assert view_calls == 0
-
-    # Accepted with a payload DOES invoke the view
-    r_ab = client("GET", "/item?kind=accepted_body", headers={"accept": "text/html"})
-    assert r_ab.status_code == 202
-    assert r_ab.text == "<main><p>queued</p></main>"
-    assert view_calls == 1
-
-    # Undecorated raw Response endpoints opt out of Accept rejection
     assert (
         client("GET", "/stream", headers={"accept": "application/xml"}).content
         == b"chunk"

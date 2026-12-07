@@ -5,8 +5,10 @@ import json
 import subprocess
 import sys
 import types
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Iterable
+from inspect import isawaitable
 from pathlib import Path
+from textwrap import dedent
 from typing import Any
 
 import httpx
@@ -21,17 +23,28 @@ AUTH = {"Authorization": "Bearer secret"}
 HOST_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}"
 
 PREFIXED_FILES = {
-    "pyproject.toml": (
-        '[project]\nname = "prefixed"\nversion = "0"\n\n'
-        '[tool.chano]\nbase_path = "/api/"\n'
-    ),
-    "app/route.py": "def GET():\n    return {'route': 'root'}\n",
-    "app/users/route.py": "def GET():\n    return {'route': 'users'}\n",
-    "app/users/id_/route.py": (
-        "from chano import Request\n\n"
-        "def GET(id: int, request: Request):\n"
-        "    return {'id': id, 'path': request.path}\n"
-    ),
+    "pyproject.toml": """
+        [project]
+        name = "prefixed"
+        version = "0"
+
+        [tool.chano]
+        base_path = "/api/"
+    """,
+    "app/route.py": """
+        def GET():
+            return {"route": "root"}
+    """,
+    "app/users/route.py": """
+        def GET():
+            return {"route": "users"}
+    """,
+    "app/users/id_/route.py": """
+        from chano import Request
+
+        def GET(id: int, request: Request):
+            return {"id": id, "path": request.path}
+    """,
     "public/hello.txt": "prefixed static\n",
 }
 
@@ -60,29 +73,12 @@ def make_client(app: Any, root_path: str = "") -> Callable[..., httpx.Response]:
     return request
 
 
-def raw_get(app: Any, path: str, root_path: str = "") -> tuple[int, bytes]:
-    """Call ``app`` with an unnormalized ``path``, which httpx would clean up."""
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": path,
-        "root_path": root_path,
-        "headers": [],
-        "query_string": b"",
-    }
-    sent: list[dict] = []
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    async def send(message):
-        sent.append(message)
-
-    asyncio.run(app(scope, receive, send))
-    body = b"".join(
-        m.get("body", b"") for m in sent if m["type"] == "http.response.body"
+def project(tmp_path: Path, files: dict[str, str]) -> Path:
+    """Create a fixture project from paths and dedented text-file contents."""
+    return write_project(
+        tmp_path,
+        {name: dedent(content).removeprefix("\n") for name, content in files.items()},
     )
-    return sent[0]["status"], body
 
 
 def write_project(project: Path, files: dict[str, str]) -> Path:
@@ -164,37 +160,87 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-def stream_scope(method: str = "GET") -> dict:
+def http_scope(
+    method: str,
+    path: str,
+    *,
+    root_path: str = "",
+    headers: Iterable[tuple[bytes, bytes]] = (),
+    query_string: bytes = b"",
+) -> dict:
     return {
         "type": "http",
         "method": method,
-        "path": "/s",
-        "root_path": "",
-        "headers": [],
-        "query_string": b"",
+        "path": path,
+        "root_path": root_path,
+        "headers": list(headers),
+        "query_string": query_string,
     }
 
 
-def call_asgi(
-    app: Any, receive: Any, method: str = "GET", on_send: Any = None
-) -> list[dict]:
-    """Run one ``/s`` request through ``app``; return the sent messages.
+def asgi(app: Any) -> ASGIDriver:
+    return ASGIDriver(app)
 
-    ``on_send(sent)`` runs after each message, to react to the stream.
-    """
-    scope = stream_scope(method)
-    sent: list[dict] = []
 
-    async def send(message):
-        sent.append(message)
-        if on_send:
-            on_send(sent)
+class ASGIDriver:
+    """Drive a raw ASGI request without URL normalization or stream buffering."""
 
-    async def run():
-        await asyncio.wait_for(app(scope, receive, send), timeout=5)
+    def __init__(self, app: Any):
+        self.app = app
 
-    asyncio.run(run())
-    return sent
+    async def request_async(
+        self,
+        method: str,
+        path: str,
+        *,
+        root_path: str = "",
+        headers: Iterable[tuple[bytes, bytes]] = (),
+        query_string: bytes = b"",
+        body: bytes = b"",
+        receive: Callable[[], Awaitable[dict]] | None = None,
+        on_send: Callable[[list[dict]], Awaitable[None] | None] | None = None,
+    ) -> list[dict]:
+        """Collect sent messages; call ``on_send(sent)`` after each one."""
+        scope = http_scope(
+            method,
+            path,
+            root_path=root_path,
+            headers=headers,
+            query_string=query_string,
+        )
+        sent: list[dict] = []
+        uploaded = False
+
+        async def receive_body():
+            nonlocal uploaded
+            if uploaded:
+                await wait_for_disconnect()
+            uploaded = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+            if on_send is not None:
+                result = on_send(sent)
+                if isawaitable(result):
+                    await result
+
+        await self.app(scope, receive if receive is not None else receive_body, send)
+        return sent
+
+    def request(self, method: str, path: str, **kwargs: Any) -> list[dict]:
+        async def run():
+            return await asyncio.wait_for(
+                self.request_async(method, path, **kwargs), timeout=5
+            )
+
+        return asyncio.run(run())
+
+    def get(self, path: str, **kwargs: Any) -> list[dict]:
+        return self.request("GET", path, **kwargs)
+
+    def post(self, path: str, **kwargs: Any) -> list[dict]:
+        return self.request("POST", path, **kwargs)
 
 
 async def wait_for_disconnect():

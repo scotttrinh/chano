@@ -654,6 +654,8 @@ def test_boundary_openapi_recover_replaces_422():
     }
     assert "ValidationErrorDetail" not in schema["components"]["schemas"]
 
+
+def test_boundary_openapi_recover_respects_catch_all_precedence():
     # Earlier non-documentable catch-all stops later NotFound -> Created rewrite,
     # and non-Failure Outcomes (OK[str]) are never rewritten by recover.
     def catch_all(request: Request, error: Exception) -> Forbidden:
@@ -668,8 +670,8 @@ def test_boundary_openapi_recover_replaces_422():
     def ok_or_missing() -> OK[str] | NotFound:
         return OK("hi")
 
-    app2 = Chano()
-    app2.add_route(
+    app = Chano()
+    app.add_route(
         "/prec",
         ok_or_missing,
         ["GET"],
@@ -677,47 +679,49 @@ def test_boundary_openapi_recover_replaces_422():
             Boundary(recover=[catch_all, not_found_to_created, ok_to_forbidden])
         ],
     )
-    prec_res = app2.openapi()["paths"]["/prec"]["get"]["responses"]
+    prec_res = app.openapi()["paths"]["/prec"]["get"]["responses"]
     assert list(prec_res) == ["200", "404"]
     assert prec_res["200"]["content"]["application/json"]["schema"] == {
         "type": "string"
     }
 
-    # PEP 695 aliases on recover parameter/return and union payloads
-    # (NotFound[str | None] matching NotFound[object]) rewrite OpenAPI.
+
+def test_boundary_openapi_recover_rewrites_aliased_failure():
     def recover_aliased(request: Request, error: MissingAlias) -> ReplacementAlias:
         return Created("recovered")
 
     def missing_handler() -> NotFound:
         return NotFound("gone")
 
-    app3 = Chano()
-    app3.add_route(
+    app = Chano()
+    app.add_route(
         "/aliased",
         missing_handler,
         ["GET"],
         boundaries=[Boundary(recover=[recover_aliased])],
     )
-    aliased_res = app3.openapi()["paths"]["/aliased"]["get"]["responses"]
+    aliased_res = app.openapi()["paths"]["/aliased"]["get"]["responses"]
     assert list(aliased_res) == ["201"]
     assert aliased_res["201"]["content"]["application/json"]["schema"] == {
         "type": "string"
     }
 
+
+def test_boundary_openapi_recover_matches_union_payload_to_object():
     def recover_obj_payload(request: Request, error: NotFound[object]) -> Created[str]:
         return Created("obj")
 
     def union_payload_handler() -> NotFound[str | None]:
         return NotFound[str | None]("gone")
 
-    app4 = Chano()
-    app4.add_route(
+    app = Chano()
+    app.add_route(
         "/union-payload",
         union_payload_handler,
         ["GET"],
         boundaries=[Boundary(recover=[recover_obj_payload])],
     )
-    union_res = app4.openapi()["paths"]["/union-payload"]["get"]["responses"]
+    union_res = app.openapi()["paths"]["/union-payload"]["get"]["responses"]
     assert list(union_res) == ["201"]
     assert union_res["201"]["content"]["application/json"]["schema"] == {
         "type": "string"

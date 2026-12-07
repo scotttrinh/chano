@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import HOST_PYTHON, invoke, write_project
+from tests.helpers import HOST_PYTHON, invoke
+from tests.helpers import project as make_project
 
 
 def _write_workspace_pkg(
@@ -18,32 +19,81 @@ def _write_workspace_pkg(
     deps: list[str] | None = None,
 ) -> None:
     dep_list = deps or []
-    sources_block = ""
-    if dep_list:
-        entries = "\n".join(f"{dep} = {{ workspace = true }}" for dep in dep_list)
-        sources_block = f"\n[tool.uv.sources]\n{entries}\n"
-    write_project(
+    package = make_project(
         workspace / "packages" / dist_name,
         {
-            "pyproject.toml": (
-                f'[project]\nname = "{dist_name}"\nversion = "0.1.0"\n'
-                f'requires-python = ">=3.13"\n'
-                f"dependencies = {json.dumps(dep_list)}\n\n"
-                '[build-system]\nrequires = ["hatchling"]\n'
-                'build-backend = "hatchling.build"\n'
-                f"{sources_block}"
-            ),
+            "pyproject.toml": f"""
+                [project]
+                name = "{dist_name}"
+                version = "0.1.0"
+                requires-python = ">=3.13"
+                dependencies = {json.dumps(dep_list)}
+
+                [build-system]
+                requires = ["hatchling"]
+                build-backend = "hatchling.build"
+            """,
             f"src/{module_name}/__init__.py": source,
         },
     )
 
+    if dep_list:
+        with (package / "pyproject.toml").open("a") as pyproject:
+            pyproject.write("\n[tool.uv.sources]\n")
+            for dep in dep_list:
+                pyproject.write(f"{dep} = {{ workspace = true }}\n")
 
-@pytest.mark.slow
-def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_path):
-    workspace = write_project(
+
+COMPUTED_PLUGIN_ROUTE = """
+    from importlib import import_module
+
+    from chano import RouteConfig
+
+    route = RouteConfig(include={include})
+    plugin = import_module("".join(["plug", "in"]))
+
+    def GET(id: int):
+        return {{"plugin": plugin.NAME, "id": id}}
+"""
+
+
+PLUGIN_INCLUDE = '["plugin"]'
+
+
+def _dynamic_routes():
+    routes = {}
+    for name, imports, call in (
+        ("qualified", "import importlib as loader", 'loader.import_module("plugin")'),
+        ("alias", "from importlib import import_module as load", 'load(name="plugin")'),
+        ("builtin", "from builtins import __import__ as load", 'load("plugin")'),
+    ):
+        routes[f"app/dynamic/{name}/route.py"] = f"""
+            {imports}
+            from importlib.util import find_spec
+
+            from chano import RouteConfig
+
+            route = RouteConfig(isolate=True)
+
+            def GET():
+                plugin = {call}
+                return {{
+                    "name": plugin.NAME,
+                    "unused": find_spec("optional_addon") is not None,
+                }}
+        """
+    return routes
+
+
+@pytest.fixture
+def tree_workspace(tmp_path):
+    workspace = make_project(
         tmp_path,
         {
-            "pyproject.toml": '[tool.uv.workspace]\nmembers = ["api", "packages/*"]',
+            "pyproject.toml": """
+                [tool.uv.workspace]
+                members = ["api", "packages/*"]
+            """,
         },
     )
     _write_workspace_pkg(workspace, "leaf", "leaf", 'NAME = "from leaf"')
@@ -54,55 +104,84 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
     _write_workspace_pkg(workspace, "optional-addon", "optional_addon", "")
     _write_workspace_pkg(workspace, "envelope", "envelope", 'VALUE = "wrapped"')
     chano = Path(__file__).resolve().parents[1]
-    pyproject = (
-        '[project]\nname = "api"\nversion = "0.1.0"\nrequires-python = ">=3.13"\n'
-        'dependencies = ["chano", "catalog", "plugin", "optional-addon", "envelope"]\n'
-        "[tool.uv.sources]\n"
-        f"chano = {{path = {json.dumps(str(chano))}, editable = true}}\n"
-        "catalog = {workspace = true}\n"
-        "plugin = {workspace = true}\n"
-        "optional-addon = {workspace = true}\n"
-        "envelope = {workspace = true}\n"
-    )
-    plugin_route = (
-        "from importlib import import_module\n"
-        'plugin = import_module("".join(["plug", "in"]))\n'
-        'def GET(id: int): return {"plugin": plugin.NAME, "id": id}\n'
-    )
-    api = write_project(
+    api = make_project(
         workspace / "api",
         {
-            "pyproject.toml": pyproject,
-            "app/boundary.py": (
-                "from datetime import timedelta\nfrom chano import Boundary, Bundle\n"
-                "async def stamp(request, call_next):\n"
-                "    from envelope import VALUE\n"
-                "    response = await call_next(request)\n"
-                '    response.headers["x-envelope"] = VALUE\n'
-                "    return response\n"
-                "settings = Bundle(timedelta(seconds=45), memory=1024, "
-                'regions=["iad1"])\n'
-                "boundary = Boundary(wrap=[stamp], bundle=settings)"
-            ),
+            "pyproject.toml": f"""
+                [project]
+                name = "api"
+                version = "0.1.0"
+                requires-python = ">=3.13"
+                dependencies = [
+                    "chano", "catalog", "plugin", "optional-addon", "envelope",
+                ]
+
+                [tool.uv.sources]
+                chano = {{path = {json.dumps(str(chano))}, editable = true}}
+                catalog = {{workspace = true}}
+                plugin = {{workspace = true}}
+                optional-addon = {{workspace = true}}
+                envelope = {{workspace = true}}
+            """,
+            "app/boundary.py": """
+                from datetime import timedelta
+
+                from chano import Boundary, Bundle
+
+                async def stamp(request, call_next):
+                    from envelope import VALUE
+
+                    response = await call_next(request)
+                    response.headers["x-envelope"] = VALUE
+                    return response
+
+                settings = Bundle(timedelta(seconds=45), memory=1024, regions=["iad1"])
+                boundary = Boundary(wrap=[stamp], bundle=settings)
+            """,
             "app/items/new/views.py": "from catalog import NAME",
-            "app/items/new/route.py": "from .views import NAME\ndef GET(): return NAME",
-            "app/items/id_/route.py": plugin_route,
-            "app/public/__init__.py": "import catalog\nLABEL = catalog.NAME.upper()",
-            "app/public/route.py": (
-                "from . import LABEL\nfrom chano import RouteConfig\n"
-                "route = RouteConfig(isolate=True)\ndef GET(): return LABEL"
+            "app/items/new/route.py": """
+                from .views import NAME
+
+                def GET():
+                    return NAME
+            """,
+            "app/items/id_/route.py": COMPUTED_PLUGIN_ROUTE.format(
+                include=PLUGIN_INCLUDE
             ),
-            "app/other/boundary.py": (
-                "from chano import Boundary\n"
-                'boundary = Boundary(segment="_bundles.func", bundle=False)'
-            ),
-            "app/other/status/route.py": (
-                "from importlib.util import find_spec\n"
-                "from typing import TYPE_CHECKING\n"
-                "if TYPE_CHECKING: import catalog\n"
-                'def GET(): return [name for name in ("catalog", "optional_addon")\n'
-                "                   if find_spec(name) is not None]\n"
-            ),
+            "app/public/__init__.py": """
+                import catalog
+
+                LABEL = catalog.NAME.upper()
+            """,
+            "app/public/route.py": """
+                from chano import RouteConfig
+
+                from . import LABEL
+
+                route = RouteConfig(isolate=True)
+
+                def GET():
+                    return LABEL
+            """,
+            "app/other/boundary.py": """
+                from chano import Boundary
+
+                boundary = Boundary(segment="_bundles.func", bundle=False)
+            """,
+            "app/other/status/route.py": """
+                from importlib.util import find_spec
+                from typing import TYPE_CHECKING
+
+                if TYPE_CHECKING:
+                    import catalog
+
+                def GET():
+                    return [
+                        name for name in ("catalog", "optional_addon")
+                        if find_spec(name) is not None
+                    ]
+            """,
+            **_dynamic_routes(),
         },
     )
     subprocess.run(["uv", "lock", "--quiet"], cwd=workspace, check=True)
@@ -129,29 +208,26 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
             [*command, *options], cwd=api, env=env, capture_output=True, text=True
         )
 
-    missing = run()
-    assert missing.returncode != 0
-    assert "missing module 'plugin'" in missing.stderr, missing.stderr
-    assert "[tool.chano] include" in missing.stderr
+    return api, out, run
 
-    (api / "app/items/id_/route.py").write_text(
-        'from chano import RouteConfig\nroute = RouteConfig(include=["plugin"])\n'
-        + plugin_route
+
+def _destination(out, path):
+    rewrites = json.loads((out / "config.json").read_text())["routes"]
+    return next(
+        rule["dest"].lstrip("/")
+        for rule in rewrites
+        if "src" in rule and re.fullmatch(rule["src"], path)
     )
+
+
+@pytest.mark.slow
+def test_cli_shakes_bundled_and_isolated_workspace_routes(tree_workspace):
+    _, out, run = tree_workspace
     built = run()
     assert built.returncode == 0, built.stderr
-    rewrites = json.loads((out / "config.json").read_text())["routes"]
 
-    def destination(path):
-        return next(
-            r["dest"].lstrip("/")
-            for r in rewrites
-            if "src" in r and re.fullmatch(r["src"], path)
-        )
-
-    bundle = destination("/items/new")
-    assert f"function {bundle!r}" in missing.stderr
-    assert destination("/items/7") == bundle
+    bundle = _destination(out, "/items/new")
+    assert _destination(out, "/items/7") == bundle
     new = invoke(out, bundle, "/items/new")
     assert json.loads(new["body"]) == "from leaf"
     assert new["headers"]["x-envelope"] == ["wrapped"]
@@ -173,18 +249,64 @@ def test_cli_shakes_bundled_workspace_routes_and_explains_missing_import(tmp_pat
     assert invoke(out, bundle, f"/{isolated}")["statusCode"] == 404
     assert json.loads(invoke(out, isolated, f"/{isolated}")["body"]) == []
 
+
+@pytest.mark.slow
+def test_cli_explains_untraced_computed_import_and_include_fixes_it(tree_workspace):
+    api, out, run = tree_workspace
+    make_project(
+        api, {"app/items/id_/route.py": COMPUTED_PLUGIN_ROUTE.format(include="[]")}
+    )
+    missing = run()
+    assert missing.returncode == 1
+    assert "missing module 'plugin'" in missing.stderr, missing.stderr
+    assert "[tool.chano] include" in missing.stderr
+    assert not out.exists()
+
+    make_project(
+        api,
+        {
+            "app/items/id_/route.py": COMPUTED_PLUGIN_ROUTE.format(
+                include=PLUGIN_INCLUDE
+            )
+        },
+    )
+    built = run()
+    assert built.returncode == 0, built.stderr
+    bundle = _destination(out, "/items/7")
+    assert f"function {bundle!r}" in missing.stderr
+    assert json.loads(invoke(out, bundle, "/items/7")["body"]) == {
+        "plugin": "from plugin",
+        "id": 7,
+    }
+
     explained = run("--explain", bundle)
     assert explained.returncode == 0, explained.stderr
     assert "required by catalog" in explained.stdout
     assert "listed in module config include" in explained.stdout
     assert "optional-addon" in explained.stdout.split("Excluded (")[1]
 
-    (api / "pyproject.toml").write_text(
-        pyproject + "\n[tool.chano]\ntree_shake = false\n"
-    )
+
+@pytest.mark.slow
+def test_literal_dynamic_imports_keep_only_the_needed_distribution(tree_workspace):
+    _, out, run = tree_workspace
+    built = run()
+    assert built.returncode == 0, built.stderr
+    for name in ("qualified", "alias", "builtin"):
+        path = f"/dynamic/{name}"
+        result = invoke(out, path.lstrip("/"), path)
+        assert result["statusCode"] == 200, name
+        assert json.loads(result["body"]) == {"name": "from plugin", "unused": False}
+
+
+@pytest.mark.slow
+def test_disabling_tree_shaking_keeps_unreferenced_workspace_packages(tree_workspace):
+    api, out, run = tree_workspace
+    with (api / "pyproject.toml").open("a") as pyproject:
+        pyproject.write("\n[tool.chano]\ntree_shake = false\n")
     unshaken = run()
     assert unshaken.returncode == 0, unshaken.stderr
-    assert json.loads(invoke(out, isolated, f"/{isolated}")["body"]) == [
+    path = "/_bundles.func/status"
+    assert json.loads(invoke(out, path.lstrip("/"), path)["body"]) == [
         "catalog",
         "optional_addon",
     ]

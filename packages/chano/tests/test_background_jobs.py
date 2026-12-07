@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 from chano import (
     create_app,
 )
-from chano.build import build, plan_build
+from chano.build import build
 from tests.helpers import (
     make_client,
     make_dist,
@@ -132,11 +132,12 @@ def test_queue_and_schedule_stay_separate_from_their_http_bundle(
     ],
 )
 def test_build_requires_callable_job_handlers(
-    tmp_path, isolated_project_imports, file, source, reason
+    tmp_path, isolated_project_imports, offline_build, file, source, reason
 ):
     write_project(tmp_path, {"pyproject.toml": "", f"app/job/{file}": source})
+    offline = offline_build()
     with pytest.raises(TypeError, match=reason):
-        plan_build(tmp_path)
+        build(tmp_path, platform=None, **offline)
 
 
 @pytest.mark.parametrize(
@@ -147,15 +148,22 @@ def test_build_requires_callable_job_handlers(
     "declaration", ["", "{export} = {{}}\n"], ids=["missing", "wrong-type"]
 )
 def test_dev_and_build_require_typed_job_exports(
-    tmp_path, isolated_project_imports, filename, handler, config_name, declaration
+    tmp_path,
+    isolated_project_imports,
+    offline_build,
+    filename,
+    handler,
+    config_name,
+    declaration,
 ):
     source = f"def {handler}(): return 1\n{declaration.format(export=filename)}"
     write_project(tmp_path, {"pyproject.toml": "", f"app/job/{filename}.py": source})
     match = rf"{filename}.*{filename}\.py.*{config_name}"
     with pytest.raises(TypeError, match=match):
         create_app(tmp_path / "app")
+    offline = offline_build()
     with pytest.raises(TypeError, match=match):
-        plan_build(tmp_path)
+        build(tmp_path, platform=None, **offline)
 
 
 def test_build_emits_equivalent_duration_forms(

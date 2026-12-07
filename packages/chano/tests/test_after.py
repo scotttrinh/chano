@@ -13,10 +13,8 @@ from chano.build import build
 from tests.helpers import (
     EXAMPLE,
     HOST_PYTHON,
-    call_asgi,
+    asgi,
     make_client,
-    stream_scope,
-    wait_for_disconnect,
     write_project,
 )
 
@@ -25,10 +23,6 @@ def request_app(handler):
     app = Chano()
     app.add_route("/s", handler, ["GET"])
     return app
-
-
-async def ignore_send(message):
-    pass
 
 
 def test_sync_handler_defers_callbacks_until_the_response_is_sent():
@@ -50,7 +44,7 @@ def test_sync_handler_defers_callbacks_until_the_response_is_sent():
         if sent[-1]["type"] == "http.response.body" and not sent[-1].get("more_body"):
             events.append("sent")
 
-    call_asgi(request_app(handler), wait_for_disconnect, on_send=observe)
+    asgi(request_app(handler)).get("/s", on_send=observe)
     assert events == ["sent", ("sync", "job", True), ("async", True)]
 
 
@@ -161,7 +155,7 @@ def test_closed_request_releases_payload_and_rejects_detached_registration():
             detached.append(asyncio.create_task(later()))
             return "accepted"
 
-        await request_app(handler)(stream_scope(), wait_for_disconnect, ignore_send)
+        await asgi(request_app(handler)).request_async("GET", "/s")
         gc.collect()
         assert payload_refs[0]() is None
         release.set()
@@ -194,7 +188,7 @@ def test_disconnect_drains_after_callbacks():
         if sent[-1].get("body") == b"first":
             disconnect.set()
 
-    call_asgi(request_app(handler), receive, on_send=observe)
+    asgi(request_app(handler)).get("/s", receive=receive, on_send=observe)
     assert completed == ["disconnected"]
 
 
@@ -210,14 +204,12 @@ def test_broken_send_drains_after_callbacks_but_propagates_the_error():
             raise BrokenPipeError("client gone")
 
     with pytest.raises(BrokenPipeError, match="client gone"):
-        call_asgi(request_app(handler), wait_for_disconnect, on_send=observe)
+        asgi(request_app(handler)).get("/s", on_send=observe)
     assert completed == ["broken"]
 
 
 async def cancel_request_when(handler, started):
-    request = asyncio.create_task(
-        request_app(handler)(stream_scope(), wait_for_disconnect, ignore_send)
-    )
+    request = asyncio.create_task(asgi(request_app(handler)).request_async("GET", "/s"))
     await started.wait()
     request.cancel()
     with pytest.raises(asyncio.CancelledError):

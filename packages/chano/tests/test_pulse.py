@@ -1,5 +1,6 @@
 import asyncio
 import time
+from importlib import import_module
 
 import httpx
 import pytest
@@ -14,7 +15,12 @@ def pulse_app(isolated_module_imports):
         env.delenv("VERCEL_ENV", raising=False)
         env.setenv("PULSE_DATABASE_URL", "sqlite:///:memory:")
         env.setenv("PULSE_SESSION_SECRET", "local-test-secret")
-        yield create_app(REPO_ROOT / "examples/htmx-incidents/app")
+        app = create_app(REPO_ROOT / "examples/htmx-incidents/app")
+        store = import_module("store").store
+        try:
+            yield app
+        finally:
+            store.engine.dispose()
 
 
 def test_pulse_login_and_console_navigation(pulse_app):
