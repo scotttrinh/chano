@@ -62,7 +62,7 @@ from chano.config import (
 )
 from chano.layouts import check_boundary_error_views, check_route_layouts
 from chano.module_config import RouteConfig
-from chano.params import BodyDecoder
+from chano.params import BodyDecoder, MultipartBodyDecoder
 from chano.queues import (
     LoadedQueue,
     QueueNotFoundError,
@@ -606,6 +606,8 @@ def _assemble_app(
     when declared."""
     if base_path is None:
         base_path = config.base_path
+    if config.multipart:
+        body_decoders = (MultipartBodyDecoder(), *body_decoders)
     app = Chano(
         **_openapi_info(app_dir, override_title, title),
         public_dir=public_dir,
@@ -773,8 +775,11 @@ def create_bundle_app(
     if not wanted:
         raise ValueError("create_bundle_app requires at least one route function")
 
+    config = project_config(app_dir)
     if base_path is None:
-        base_path = project_base_path(app_dir)
+        base_path = config.base_path
+    if config.multipart:
+        body_decoders = (MultipartBodyDecoder(), *body_decoders)
     normalized_base = normalize_base_path(base_path)
 
     wanted_set = set(wanted)

@@ -135,13 +135,13 @@ ENTRYPOINT_SOURCE = """\
 import os
 
 from chano.routing import create_resolved_app
-
+{decoder_import}
 app = create_resolved_app(
     os.path.join(os.path.dirname(__file__), "app"),
     routes={routes},
     base_path={base_path!r},
     after_backend="wait_until",
-)
+{decoder_argument})
 """
 
 QUEUE_ENTRYPOINT_SOURCE = """\
@@ -464,6 +464,19 @@ def _format_resolved_routes(routes: Sequence[Route]) -> str:
     return "\n".join(lines)
 
 
+def _route_entrypoint(
+    routes: Sequence[Route], base_path: str, *, multipart: bool
+) -> str:
+    return ENTRYPOINT_SOURCE.format(
+        routes=_format_resolved_routes(routes),
+        base_path=base_path,
+        decoder_import="from chano import MultipartBodyDecoder\n" if multipart else "",
+        decoder_argument="    body_decoders=[MultipartBodyDecoder()],\n"
+        if multipart
+        else "",
+    )
+
+
 def _plan_function(
     route: Route,
     python: str,
@@ -471,16 +484,14 @@ def _plan_function(
     route_config: RouteConfig,
     *,
     prerender_config: dict[str, object] | None = None,
+    multipart: bool = False,
 ) -> FunctionSpec:
     config = _base_vc_config(python) | _function_settings(route_config)
     return FunctionSpec(
         name=route.function,
         route=route,
         routes=(route,),
-        entrypoint=ENTRYPOINT_SOURCE.format(
-            routes=_format_resolved_routes((route,)),
-            base_path=base_path,
-        ),
+        entrypoint=_route_entrypoint((route,), base_path, multipart=multipart),
         vc_config=config,
         trace_roots=tuple(
             dict.fromkeys(
@@ -505,6 +516,8 @@ def _plan_bundle_function(
     member_includes: Sequence[str],
     python: str,
     base_path: str,
+    *,
+    multipart: bool = False,
 ) -> FunctionSpec:
     routes_tuple = tuple(member_routes)
     trace_roots = tuple(
@@ -522,10 +535,7 @@ def _plan_bundle_function(
         name=name,
         route=None,
         routes=routes_tuple,
-        entrypoint=ENTRYPOINT_SOURCE.format(
-            routes=_format_resolved_routes(routes_tuple),
-            base_path=base_path,
-        ),
+        entrypoint=_route_entrypoint(routes_tuple, base_path, multipart=multipart),
         vc_config=_base_vc_config(python) | _function_settings(bundle),
         trace_roots=trace_roots,
         include=tuple(dict.fromkeys(member_includes)),
@@ -1139,6 +1149,7 @@ def plan_build(
                         base_path,
                         route_config,
                         prerender_config=prerender_config,
+                        multipart=config.multipart,
                     )
                 )
 
@@ -1224,6 +1235,7 @@ def plan_build(
                         includes,
                         python,
                         base_path,
+                        multipart=config.multipart,
                     )
                 )
             else:

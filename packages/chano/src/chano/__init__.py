@@ -17,7 +17,9 @@ from chano.params import (
     Depends,
     FieldsBodyDecoder,
     Header,
+    MultipartBodyDecoder,
     Query,
+    Upload,
     lazy,
 )
 from chano.queues import invoke_queue
@@ -77,6 +79,7 @@ __all__ = [
     "JSONResponse",
     "Layout",
     "LayoutMatch",
+    "MultipartBodyDecoder",
     "NotAcceptable",
     "Outcome",
     "PlainTextResponse",
@@ -99,6 +102,7 @@ __all__ = [
     "StreamingResponse",
     "SupportsHtml",
     "UnsupportedMediaType",
+    "Upload",
     "View",
     "WorkflowConfig",
     "Wrap",

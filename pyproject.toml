@@ -1,6 +1,6 @@
 [dependency-groups]
 dev = [
-    "chano[dev]",
+    "chano[dev,multipart]",
     "chano-docs",
     "chano-htmx",
     "htmx-incidents",

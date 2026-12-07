@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from tests.helpers import HOST_PYTHON, invoke
+from chano import create_app
+from tests.helpers import HOST_PYTHON, invoke, make_client
 from tests.helpers import project as make_project
 
 
@@ -310,3 +311,95 @@ def test_disabling_tree_shaking_keeps_unreferenced_workspace_packages(tree_works
         "catalog",
         "optional_addon",
     ]
+
+
+@pytest.mark.slow
+def test_multipart_decoder_is_traced_and_works_in_dev_and_built_mode(
+    tmp_path, isolated_project_imports
+):
+    chano = Path(__file__).resolve().parents[1]
+    project = make_project(
+        tmp_path,
+        {
+            "pyproject.toml": f"""
+                [project]
+                name = "uploads"
+                version = "0.0.1"
+                requires-python = ">=3.13"
+                dependencies = ["chano[multipart]"]
+
+                [tool.uv.sources]
+                chano = {{path = {json.dumps(str(chano))}}}
+
+                [tool.chano]
+                multipart = true
+            """,
+            "app/upload/route.py": """
+                from chano import Upload
+
+                def POST(title: str, files: list[Upload]):
+                    return {
+                        "title": title, "files": [f.content.decode() for f in files],
+                    }
+            """,
+            "app/manual/route.py": """
+                from chano.params import MultipartBodyDecoder
+
+                def GET():
+                    return MultipartBodyDecoder.media_type
+            """,
+        },
+    )
+    output = project / "output"
+    subprocess.run(["uv", "lock", "--quiet"], cwd=project, check=True)
+    command = [
+        "chano",
+        "build",
+        "--platform",
+        "native",
+        "--python",
+        HOST_PYTHON,
+        "--output",
+        str(output),
+    ]
+    explained = subprocess.run(
+        [*command, "--explain", "manual"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+    )
+    assert explained.returncode == 0, explained.stderr
+    assert re.search(r"python-multipart.*app/manual/route\.py", explained.stdout)
+    built = subprocess.run(command, cwd=project, capture_output=True, text=True)
+    assert built.returncode == 0, built.stderr
+
+    dev = make_client(create_app(project / "app"))
+    body = (
+        '--example\r\nContent-Disposition: form-data; name="title"\r\n\r\nTea\r\n'
+        '--example\r\nContent-Disposition: form-data; name="files"; filename="a"\r\n'
+        "\r\na\r\n"
+        '--example\r\nContent-Disposition: form-data; name="files"; filename="b"\r\n'
+        "\r\nb\r\n--example--\r\n"
+    )
+    headers = {"content-type": "multipart/form-data; boundary=example"}
+    for raw, status in [(body, 200), (body.removesuffix("--example--\r\n"), 422)]:
+        local = dev("POST", "/upload", headers=headers, content=raw)
+        prod = invoke(
+            output, "upload", "/upload", method="POST", headers=headers, body=raw
+        )
+        assert local.status_code == prod["statusCode"] == status
+        assert local.json() == json.loads(prod["body"])
+        if status == 200:
+            assert local.json() == {"title": "Tea", "files": ["a", "b"]}
+
+    def files_schema(spec):
+        content = spec["paths"]["/upload"]["post"]["requestBody"]["content"]
+        return content["multipart/form-data"]["schema"]["properties"]["files"]
+
+    local = files_schema(dev("GET", "/openapi.json").json())
+    built = files_schema(json.loads((output / "static/openapi.json").read_bytes()))
+    assert (
+        local
+        == built
+        == {"type": "array", "items": {"type": "string", "format": "binary"}}
+    )

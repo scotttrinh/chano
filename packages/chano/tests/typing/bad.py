@@ -12,6 +12,7 @@ from chano import (
     CallNext,
     Depends,
     HTTPBearer,
+    MultipartBodyDecoder,
     Prerender,
     QueueConfig,
     Rendered,
@@ -23,6 +24,7 @@ from chano import (
     ScheduleConfig,
     ServerSentEvent,
     SSEResponse,
+    Upload,
     View,
     represent,
     represent_html,
@@ -352,3 +354,11 @@ SSEResponse([], ping="1 second")  # type-error
 Response().set_cookie("example", max_age=1.5)  # type-error
 cache_seconds: float = Revalidate(after=1).after  # type-error
 retry_milliseconds: int | None = ServerSentEvent(retry=1500).retry  # type-error
+
+
+def invalid_upload(file: Upload) -> str:
+    return file.content  # type-error
+
+
+invalid_uploads: list[Upload] = [b"not an Upload"]  # type-error
+invalid_decoder = MultipartBodyDecoder(max_parts="many")  # type-error

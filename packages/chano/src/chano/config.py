@@ -93,6 +93,7 @@ class _ChanoTable(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """Strict schema for ``[tool.chano]``; unknown keys are an error."""
 
     base_path: str = ""
+    multipart: bool = False
     tree_shake: bool = True
     include: tuple[str, ...] = ()
     assets: tuple[AssetConfig, ...] = ()
@@ -111,6 +112,8 @@ class ChanoConfig(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     """Entries declared under ``[[tool.chano.assets]]``."""
     workflows: tuple[WorkflowConfig, ...] = ()
     """Entries declared under ``[[tool.vercel.workflows]]``."""
+    multipart: bool = False
+    """Register buffered multipart decoding for the file-based app."""
 
     def __post_init__(self) -> None:
         normalized = normalize_base_path(self.base_path)
@@ -185,6 +188,7 @@ def load_config(pyproject: str | Path) -> ChanoConfig:
     workflows = _load_workflows(tool, pyproject)
     return ChanoConfig(
         base_path=parsed.base_path,
+        multipart=parsed.multipart,
         tree_shake=parsed.tree_shake,
         include=parsed.include,
         assets=parsed.assets,

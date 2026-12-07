@@ -15,7 +15,7 @@ members = [
 
 [manifest.dependency-groups]
 dev = [
-    { name = "chano", extras = ["dev"], editable = "packages/chano" },
+    { name = "chano", extras = ["dev", "multipart"], editable = "packages/chano" },
     { name = "chano-docs", virtual = "apps/site" },
     { name = "chano-htmx", editable = "packages/chano-htmx" },
     { name = "htmx-incidents", virtual = "examples/htmx-incidents" },
@@ -197,14 +197,18 @@ dev = [
     { name = "uvicorn" },
     { name = "watchfiles" },
 ]
+multipart = [
+    { name = "python-multipart" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "msgspec", specifier = ">=0.22.0" },
+    { name = "python-multipart", marker = "extra == 'multipart'", specifier = ">=0.0.20" },
     { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.30" },
     { name = "watchfiles", marker = "extra == 'dev'", specifier = ">=0.13" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "multipart"]
 
 [[package]]
 name = "chano-docs"

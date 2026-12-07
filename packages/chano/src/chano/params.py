@@ -42,6 +42,8 @@ from urllib.parse import parse_qs
 
 import msgspec
 
+from chano._multipart import MULTIPART, parse_multipart
+from chano._multipart import Upload as Upload
 from chano._pydantic import (
     is_pydantic_model,
     pydantic_adapter,
@@ -290,8 +292,8 @@ class Field:
     default: Any = _MISSING
     dependency: Endpoint | None = None
     embed: bool = False
-    """A body field that is one key of a JSON object, because its function
-    has several body fields; otherwise it decodes the whole body."""
+    """Bind one named field of a body object instead of the whole body."""
+    marker: ParamInfo | None = None
     adapter: Any = None
     """Cached ``pydantic.TypeAdapter`` for Pydantic-backed annotations."""
     media_types: tuple[str, ...] | None = None
@@ -410,9 +412,20 @@ class Endpoint:
             _field(parameter, path_params, default_source=default_source)
             for parameter in parameters
         ]
-        if sum(field.source == "body" for field in fields) > 1:
+        has_named_upload = any(
+            field.source == "body" and _is_named_upload(field.annotation)
+            for field in fields
+        )
+        if has_named_upload:
             for field in fields:
-                field.embed = field.source == "body"
+                if field.source == "query" and field.marker is None:
+                    field.source = "body"
+        body_fields = [field for field in fields if field.source == "body"]
+        for field in body_fields:
+            field.embed = len(body_fields) > 1 or (
+                _is_named_upload(field.annotation)
+                and (field.marker is None or field.marker.alias is not None)
+            )
         self.fields = fields
         for check in (check for group in dependencies for check in group):
             if is_generator_callable(check):
@@ -484,6 +497,16 @@ class Endpoint:
                 )
             request_input.fields.append(field)
         return list(inputs.values())
+
+    def require_body_decoders(self, decoders: Mapping[str, BodyDecoder]) -> None:
+        if isinstance(decoders.get(MULTIPART), MultipartBodyDecoder):
+            return
+        for field in self._walk():
+            if isinstance(field, Field) and _contains_upload(field.annotation):
+                raise TypeError(
+                    f"parameter {field.name!r} uses Upload; register "
+                    "MultipartBodyDecoder in Chano(body_decoders=[...])"
+                )
 
     def security_schemes(self) -> Iterator[HTTPBearer]:
         """Every credential scheme used here, by a dependency or a check."""
@@ -829,7 +852,7 @@ def _iter_model_fields(annotation: Any) -> Iterator[tuple[str, Any]]:
 
 
 def _coerce_form_data(
-    parsed: dict[str, list[str]],
+    parsed: Mapping[str, Sequence[str | Upload]],
     field_types: Sequence[tuple[str, Any]],
 ) -> dict[str, Any]:
     list_fields = {name for name, ft in field_types if _is_list_type(ft)}
@@ -881,6 +904,17 @@ class JSONBodyDecoder:
             raise RequestValidationError([{"loc": ["body"], "msg": str(exc)}]) from None
 
 
+def _convert_form(data: Any, annotation: Any) -> Any:
+    adapter = pydantic_adapter(annotation)
+    if adapter is None:
+        return msgspec.convert(data, annotation, strict=False)
+    errors: list[dict[str, Any]] = []
+    value = validate_python(adapter, data, ["body"], strict=False, errors=errors)
+    if errors:
+        raise RequestValidationError(errors)
+    return value
+
+
 class FormBodyDecoder:
     """Default ``application/x-www-form-urlencoded`` body decoder."""
 
@@ -897,22 +931,63 @@ class FormBodyDecoder:
     async def decode(self, request: Request, annotation: Any) -> Any:
         parsed = await self._parse_form(request)
         data = _coerce_form_data(parsed, list(_iter_model_fields(annotation)))
-        adapter = pydantic_adapter(annotation)
-        if adapter is not None:
-            errors: list[dict[str, Any]] = []
-            value = validate_python(
-                adapter, data, ["body"], strict=False, errors=errors
-            )
-            if errors:
-                raise RequestValidationError(errors)
-            return value
-        return msgspec.convert(data, annotation, strict=False)
+        return _convert_form(data, annotation)
 
     async def decode_fields(
         self, request: Request, fields: Mapping[str, Any]
     ) -> dict[str, Any]:
         parsed = await self._parse_form(request)
         return _coerce_form_data(parsed, list(fields.items()))
+
+
+class MultipartBodyDecoder:
+    """Opt-in buffered decoder for ``multipart/form-data``.
+
+    Install ``chano[multipart]`` and register this decoder on the app.
+    """
+
+    media_type = MULTIPART
+
+    def __init__(
+        self,
+        *,
+        max_body_bytes: int = 20 * 1024 * 1024,
+        max_parts: int = 128,
+        max_header_bytes: int = 16 * 1024,
+    ) -> None:
+        if min(max_body_bytes, max_parts, max_header_bytes) <= 0:
+            raise ValueError("Multipart limits must be positive")
+        self.max_body_bytes = max_body_bytes
+        self.max_parts = max_parts
+        self.max_header_bytes = max_header_bytes
+
+    async def _parse(self, request: Request) -> dict[str, list[str | Upload]]:
+        return await parse_multipart(
+            request,
+            max_body_bytes=self.max_body_bytes,
+            max_parts=self.max_parts,
+            max_header_bytes=self.max_header_bytes,
+        )
+
+    async def decode(self, request: Request, annotation: Any) -> Any:
+        parsed = await self._parse(request)
+        if _is_named_upload(annotation):
+            if not parsed:
+                return _MISSING
+            if len(parsed) != 1:
+                raise RequestValidationError(
+                    [{"loc": ["body"], "msg": "Expected one multipart field"}]
+                )
+            name = next(iter(parsed))
+            data = _coerce_form_data(parsed, [(name, annotation)])
+            return _convert_form(data[name], annotation)
+        data = _coerce_form_data(parsed, list(_iter_model_fields(annotation)))
+        return _convert_form(data, annotation)
+
+    async def decode_fields(
+        self, request: Request, fields: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        return _coerce_form_data(await self._parse(request), list(fields.items()))
 
 
 def default_body_decoders() -> tuple[BodyDecoder, ...]:
@@ -1008,6 +1083,34 @@ def _is_model(annotation: Any) -> bool:
     )
 
 
+def _is_named_upload(annotation: Any) -> bool:
+    members = [
+        unwrap(m) for m in union_members(annotation) if unwrap(m) is not type(None)
+    ]
+    return bool(members) and all(
+        member is Upload
+        or (get_origin(member) is list and unwrap(get_args(member)[0]) is Upload)
+        for member in members
+    )
+
+
+def _contains_upload(annotation: Any) -> bool:
+    seen: set[int] = set()
+
+    def visit(ann: Any) -> bool:
+        ann = unwrap(ann)
+        if ann is Upload:
+            return True
+        if id(ann) in seen:
+            return False
+        seen.add(id(ann))
+        return any(map(visit, get_args(ann))) or any(
+            visit(field) for _, field in _iter_model_fields(ann)
+        )
+
+    return visit(annotation)
+
+
 def _field(
     parameter: inspect.Parameter,
     path_params: set[str],
@@ -1058,7 +1161,7 @@ def _field(
         source = marker.source
     elif name in path_params:
         source = "path"
-    elif _is_model(annotation):
+    elif _is_named_upload(annotation) or _is_model(annotation):
         source = "body"
     else:
         source = default_source
@@ -1080,5 +1183,6 @@ def _field(
         declared,
         default,
         adapter=adapter,
+        marker=marker,
         media_types=media_types,
     )

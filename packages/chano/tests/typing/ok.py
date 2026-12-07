@@ -8,15 +8,19 @@ from typing import assert_type
 import msgspec
 
 from chano import (
+    BodyDecoder,
     Boundary,
     Bundle,
     CallNext,
+    Chano,
     ClientDisconnect,
     Depends,
     ErrorDetail,
+    FieldsBodyDecoder,
     HTTPBearer,
     Layout,
     LayoutMatch,
+    MultipartBodyDecoder,
     Prerender,
     QueueConfig,
     Rendered,
@@ -31,6 +35,7 @@ from chano import (
     SSEResponse,
     StreamingResponse,
     SupportsHtml,
+    Upload,
     View,
     lazy,
     represent,
@@ -461,3 +466,14 @@ assert_type(ServerSentEvent(retry=1500).retry, timedelta | None)
 assert_type(sse.retry, timedelta | None)
 SSEResponse([sse], ping=timedelta(seconds=10))
 Response().set_cookie("example", max_age=timedelta(), expires=-1)
+
+
+def upload_files(file: Upload, files: list[Upload]) -> list[bytes]:
+    assert_type(file.filename, str | None)
+    return [file.content, *(part.content for part in files)]
+
+
+multipart_decoder: FieldsBodyDecoder = MultipartBodyDecoder(max_parts=4)
+body_decoder: BodyDecoder = multipart_decoder
+multipart_app = Chano(body_decoders=[body_decoder])
+multipart_app.add_route("/upload", upload_files, ["POST"])

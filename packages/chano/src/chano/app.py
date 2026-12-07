@@ -475,6 +475,7 @@ class Chano:
             )
         chain = tuple(boundaries)
         endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
+        endpoint.require_body_decoders(self.body_decoders)
         endpoint.cached = cached
         endpoint.skip_accept = skip_accept
         endpoint.may_return_raw = may_return_raw(handler)
@@ -487,6 +488,9 @@ class Chano:
             )
             for rep in declared_representations(handler)
         )
+        for representation in endpoint.representations:
+            if representation.view_endpoint is not None:
+                representation.view_endpoint.require_body_decoders(self.body_decoders)
         endpoints = next((e for p, _, e in self.routes if p == path), None)
         if endpoints is None:
             endpoints = {}

@@ -26,7 +26,7 @@ import msgspec
 
 from chano._paths import _iter_path_params
 from chano._pydantic import json_schema as pydantic_json_schema
-from chano._pydantic import pydantic_adapter
+from chano._pydantic import pydantic_adapter, pydantic_module
 from chano._typing import (
     recover_matches,
     split_annotated,
@@ -35,7 +35,16 @@ from chano._typing import (
     wrap_annotated,
 )
 from chano.exceptions import RequestValidationError
-from chano.params import BodyDecoder, Endpoint, FormBodyDecoder, RequestInput
+from chano.params import (
+    BodyDecoder,
+    Endpoint,
+    FormBodyDecoder,
+    MultipartBodyDecoder,
+    RequestInput,
+    Upload,
+    _contains_upload,
+    _is_named_upload,
+)
 from chano.responses import (
     Failure,
     Outcome,
@@ -382,14 +391,63 @@ def _schema(
         return result
 
 
+def _multipart_schema(annotation: Any, components: dict[str, Any]) -> dict[str, Any]:
+    if not _contains_upload(annotation):
+        return _schema(annotation, components)
+
+    definitions: dict[str, Any] = {}
+    schema = _schema(annotation, definitions)
+    upload_definitions: dict[str, Any] = {}
+    _schema(Upload, upload_definitions)
+    upload_shapes = list(upload_definitions.values())
+    if pydantic_adapter(annotation) is not None and (module := pydantic_module()):
+        upload_shapes.append(module.TypeAdapter(Upload).json_schema())
+    upload_refs = {
+        _REF.format(name=name)
+        for name, definition in definitions.items()
+        if definition in upload_shapes
+    }
+
+    def replace(node: Any) -> Any:
+        if isinstance(node, dict):
+            if node.get("$ref") in upload_refs:
+                return {
+                    "type": "string",
+                    "format": "binary",
+                    **{
+                        key: replace(value)
+                        for key, value in node.items()
+                        if key != "$ref"
+                    },
+                }
+            return {key: replace(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [replace(item) for item in node]
+        return node
+
+    return _merge_components(
+        replace(schema),
+        {
+            name: replace(definition)
+            for name, definition in definitions.items()
+            if _REF.format(name=name) not in upload_refs
+        },
+        components,
+    )
+
+
 def _input_schema(
-    request_input: RequestInput, components: dict[str, Any]
+    request_input: RequestInput,
+    components: dict[str, Any],
+    *,
+    multipart: bool = False,
 ) -> dict[str, Any]:
     """The schema every consumer of ``request_input`` accepts: its one
     distinct schema, or the ``allOf`` of them, since each one validates."""
     schemas: list[dict[str, Any]] = []
+    schema_for = _multipart_schema if multipart else _schema
     for annotation in request_input.annotations:
-        if (schema := _schema(annotation, components)) not in schemas:
+        if (schema := schema_for(annotation, components)) not in schemas:
             schemas.append(schema)
     return schemas[0] if len(schemas) == 1 else {"allOf": schemas}
 
@@ -517,6 +575,37 @@ def _allows_object(
     )
 
 
+def _request_body_schema(
+    body: Sequence[RequestInput],
+    components: dict[str, Any],
+    *,
+    multipart: bool = False,
+) -> dict[str, Any]:
+    # Each whole-body field decodes the entire body; embedded ones are keys
+    # of one JSON object. A request must satisfy all of them at once.
+    parts: list[dict[str, Any]] = []
+    embedded: list[RequestInput] = []
+    for field in body:
+        if field.embed or (multipart and all(map(_is_named_upload, field.annotations))):
+            embedded.append(field)
+        elif (
+            part := _input_schema(field, components, multipart=multipart)
+        ) not in parts:
+            parts.append(part)
+    if embedded:
+        parts.append(
+            {
+                "type": "object",
+                "properties": {
+                    f.alias: _input_schema(f, components, multipart=multipart)
+                    for f in embedded
+                },
+                "required": [f.alias for f in embedded if f.required],
+            }
+        )
+    return parts[0] if len(parts) == 1 else {"allOf": parts}
+
+
 def _operation_request_body(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
@@ -525,40 +614,27 @@ def _operation_request_body(
     body = [field for field in fields if field.source == "body"]
     if not body:
         return None
-    # Each whole-body field decodes the entire body; embedded ones are keys
-    # of one JSON object. A request must satisfy all of them at once.
-    parts: list[dict[str, Any]] = []
-    for field in body:
-        if field.embed:
-            continue
-        if (part := _input_schema(field, components)) not in parts:
-            parts.append(part)
-    if embedded := [field for field in body if field.embed]:
-        parts.append(
-            {
-                "type": "object",
-                "properties": {f.alias: _input_schema(f, components) for f in embedded},
-                "required": [f.alias for f in embedded if f.required],
-            }
-        )
-    body_schema = parts[0] if len(parts) == 1 else {"allOf": parts}
-    media_types = [
-        mt
-        for mt, decoder in decoders.items()
-        if all(
-            field.media_types is None or mt in field.media_types
+    body_schema = _request_body_schema(body, components)
+    content: dict[str, Any] = {}
+    for media_type, decoder in decoders.items():
+        if any(
+            field.media_types is not None and media_type not in field.media_types
             for request_input in body
             for field in request_input.fields
+        ):
+            continue
+        multipart = isinstance(decoder, MultipartBodyDecoder)
+        schema = (
+            _request_body_schema(body, components, multipart=True)
+            if multipart
+            else body_schema
         )
-        and (
-            type(decoder) is not FormBodyDecoder
-            or _allows_object(body_schema, components)
-        )
-    ]
-    return {
-        "required": any(field.required for field in body),
-        "content": {mt: {"schema": copy.deepcopy(body_schema)} for mt in media_types},
-    }
+        if (multipart or type(decoder) is FormBodyDecoder) and not _allows_object(
+            schema, components
+        ):
+            continue
+        content[media_type] = {"schema": copy.deepcopy(schema)}
+    return {"required": any(field.required for field in body), "content": content}
 
 
 def _add_handler_returns(

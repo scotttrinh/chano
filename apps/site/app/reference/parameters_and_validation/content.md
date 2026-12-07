@@ -16,7 +16,8 @@ For each parameter of a handler or dependency callable, Chano selects the source
 3. **Explicit markers** (`Query()`, `Header()`, `Cookie()`, `Body()`) inside `Annotated[...]`: forces the named source.
 4. **Path parameter**: if the parameter name matches a dynamic or catch-all segment in the route path, reads from URL path parameters.
 5. **Body model**: if the type is a `msgspec.Struct`, `dataclass`, `attrs` class, or `pydantic.BaseModel`, decodes the request body according to its `Content-Type`.
-6. **Query parameter**: all other parameters default to query string values.
+6. **Named uploads**: `Upload` and `list[Upload]` (also when optional) read form fields. Unmarked parameters that would otherwise read the query join the same form body.
+7. **Query parameter**: all other parameters default to query string values.
 
 ## Parameter markers
 
@@ -97,7 +98,7 @@ For a handler or dependency with **one body parameter**, the decoder receives th
 | `application/json` | Decodes JSON against the annotation. A single `Annotated[int, Body()]` takes a JSON number; multiple parameters take a JSON object. |
 | `application/x-www-form-urlencoded` | Decodes named fields into a model, mapping, or multiple body parameters. Form strings are coerced to the declared types. A model's `list` field takes all repeated values; a scalar field takes the last. A lone integer or list is not a form object. |
 
-A non-empty body bound to a parameter **must** have a supported `Content-Type`. Chano ignores parameters such as `; charset=utf-8`, but does not guess JSON or treat `application/vnd.example+json` as `application/json`. For a non-empty body, a missing, unregistered, or disallowed media type returns **415 Unsupported Media Type**. There is no built-in `multipart/form-data` parser. Check `requestBody.content` in the operation's OpenAPI schema for its advertised formats.
+A non-empty body bound to a parameter **must** have a supported `Content-Type`. Chano ignores parameters such as `; charset=utf-8`, but does not guess JSON or treat `application/vnd.example+json` as `application/json`. For a non-empty body, a missing, unregistered, or disallowed media type returns **415 Unsupported Media Type**. Check `requestBody.content` in the operation's OpenAPI schema for its advertised formats.
 
 An empty body with no `Content-Type` is missing input: a required parameter returns **422**; one with a default uses that default. Invalid data in a built-in format also returns **422**.
 
@@ -146,6 +147,29 @@ def POST(
 ```
 
 The form above returns `{"name":"Tea","quantity":2}`. Sending JSON to this handler returns 415, even if it has the same fields.
+
+### Multipart file uploads
+
+Install the `chano[multipart]` extra and register `MultipartBodyDecoder()` to accept `multipart/form-data`:
+
+```python
+from chano import Chano, MultipartBodyDecoder, Upload
+
+app = Chano(body_decoders=[MultipartBodyDecoder()])
+
+
+def upload(title: str, file: Upload, attachments: list[Upload]):
+    return {"title": title, "file_size": len(file.content), "attachments": len(attachments)}
+
+
+app.add_route("/upload", upload, ["POST"])
+```
+
+For file-based projects using `chano dev` and `chano build`, set `multipart = true` under `[tool.chano]` in `pyproject.toml` instead. Installing the extra alone does not enable the decoder. A route that declares an `Upload` without the decoder fails when it is loaded.
+
+An `Upload` contains `filename`, `content_type`, and `content` (the raw bytes). Never trust the client-supplied filename or media type. Use `Upload | None = None` for an optional file and `list[Upload]` for repeated fields. Uploads also work as fields of a body model. Alongside a named upload, unmarked parameters that would otherwise be query parameters become form fields; use `Query()` for actual query parameters. Text fields use the same coercion as URL-encoded forms. `Body(alias=...)` renames a field. A lone upload explicitly marked with `Body()` without an alias accepts a single file field under any name. Use `Body(media_types=("multipart/form-data",))` to restrict accepted media types.
+
+This decoder buffers the complete request. Its default limits are 20 MiB per body, 128 parts, and 16 KiB of headers per part. Override `max_body_bytes`, `max_parts`, and `max_header_bytes` when constructing the decoder. The hosting platform can impose a lower request limit. Nested multipart, invalid UTF-8 in text fields, and unsupported transfer encodings return 422. For larger or streaming uploads, read from `request.stream()` yourself.
 
 ### Custom body decoders
 

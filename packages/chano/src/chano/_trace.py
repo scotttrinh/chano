@@ -293,7 +293,14 @@ def _resolve_import_ref(
     top = target_parts[0]
     if top in sys.stdlib_module_names:
         return [], ()
-    return [], store.by_import.get(top, ())
+    distributions = store.by_import.get(top, ())
+    if (
+        target_parts in {("chano",), ("chano", "params")}
+        and "MultipartBodyDecoder" in ref.names
+        and "python-multipart" in store.distributions
+    ):
+        distributions = (*distributions, "python-multipart")
+    return [], distributions
 
 
 def _relative_display(path: Path, project_root: Path) -> str:
