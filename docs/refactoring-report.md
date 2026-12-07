@@ -635,7 +635,7 @@ recover_as(
 
 **Decided (owner).**
 
-- **Parser: no new dependency.** Chano's only runtime dependency is `msgspec`, and it stays that way. The owner's choice was the standard library `email` parser, conditional on a spike. **The spike failed, so the mechanism is reopened; see below.**
+- **Parser: an optional extra, not an in-tree parser.** `chano[multipart]` adds `python-multipart`; the decoder imports it lazily and fails with a hint naming the extra when it is missing. Chano's core keeps `msgspec` as its only runtime dependency, and apps that do not upload files install nothing new. The owner's first choice, the standard library `email` parser, failed its spike (below).
 - **Opt-in.** Apps register it with `Chano(body_decoders=[MultipartBodyDecoder()])`. A handler that declares an upload parameter without it fails at load time with an error naming the decoder. The reason: the request-body schema lists every registered decoder's media type for each body-taking operation (`openapi.py:608-623`), so registering it by default would add `multipart/form-data` to every existing app's schema.
 
 **Spike result: the `email` parser is not suitable.** Run on Python 3.14.10 with `BytesParser(policy=email.policy.HTTP).parsebytes`; the first five rows were reproduced independently for this report.
@@ -652,23 +652,30 @@ recover_as(
 
 Request bodies from `httpx`, `requests` and `curl -F` did round-trip, including all 256 byte values, so the failures are in edge cases and hostile input rather than the common path. They cannot be guarded away without replacing the parser. The spike also found that Starlette, Django and Werkzeug each avoid `email` for these reasons.
 
-**Proposed instead (needs owner confirmation).** A small in-tree parser for buffered RFC 7578 bodies, roughly 100 to 130 lines: find each `CRLF--boundary` with `bytes.find`, treat every part body as opaque bytes, and parse only `Content-Disposition` and `Content-Type`. It keeps runtime dependencies at zero and uses only the standard library, but Chano then owns a parser. It needs these guards, all returning a clean validation error:
+**Why not an in-tree parser.** With the whole body in memory, splitting on the boundary is a few lines of `bytes.find`, and that is what makes a purpose-built parser look small. The rest is not: the spike's prototype was about 30 lines and only split the body, with no `Content-Disposition` parsing, no boundary parsing, no limits and no error reporting. A complete version is closer to 150 to 250 lines of parsing for hostile input, which Chano would then own.
+
+**Why `python-multipart` is larger than that.** Version 0.0.34 is about 2,300 lines, most of it for problems a buffered decoder does not have: a 14-state streaming state machine fed arbitrary chunks (about 590 lines), spooling uploads to temporary files (about 250), a streaming URL-encoded parser (about 250), content-type dispatch and callbacks (about 320), and transfer-encoding decoders (about 185).
+
+**`msgspec` does not parse multipart.** `msgspec` 0.22.0 ships `json`, `msgpack`, `yaml` and `toml` only. Its role here is the one it already has for URL-encoded forms: converting parsed text fields to the annotated types. Litestar, the best-known framework built on `msgspec`, also uses a third-party parser (the `multipart` package) behind about 140 lines of glue.
+
+**Alternative considered.** The `multipart` package (single file, about 1,360 lines, used by Litestar) would also work. In the spike both libraries handled the edge cases that broke `email`; `python-multipart` used about half the time and memory on large parts. The two can be installed together: with both present, `import multipart` resolved to the `multipart` package and `import python_multipart` to the other (checked with `multipart` 2.0.2 and `python-multipart` 0.0.34).
+
+**Guards the decoder still owns,** each returning a clean validation error:
 
 - a body size cap, since nothing limits the body outside Vercel;
-- limits on the number of parts and on header bytes per part;
-- strict framing: a valid boundary parameter, a header/body separator, a closing boundary, and `Content-Disposition: form-data` with a `name` on every part;
+- limits on the number of parts and on header bytes per part, passed to the library where it supports them;
 - no nested multipart and no `Content-Transfer-Encoding` decoding;
 - text fields decoded as UTF-8; the filename exposed as untrusted client input.
 
-**Request body limit (spike-reported, not re-checked).** Vercel caps a function's request body at 4.5 MB by default, with an opt-in beta of 20 MiB for Python ([limits](https://vercel.com/docs/functions/limitations)). Buffering is acceptable at those sizes with the in-tree parser.
+**Request body limit (spike-reported, not re-checked).** Vercel caps a function's request body at 4.5 MB by default, with an opt-in beta of 20 MiB for Python ([limits](https://vercel.com/docs/functions/limitations)). Buffering is acceptable at those sizes.
 
 **Migration.**
-1. Confirm the parser choice with the owner.
+1. Add the `multipart` extra to `packages/chano/pyproject.toml` and the lazy import with its hint.
 2. Add observable tests in dev and built mode: a form with text fields and a file binds both, repeated files bind as a list, a malformed body is a 422, and `/openapi.json` shows the binary field. Port the spike's edge cases (the table above) as parser tests, with Hypothesis round-tripping arbitrary part bytes.
-3. Add the parser, the upload type, the decoder and the OpenAPI rule.
+3. Add the upload type, the decoder and the OpenAPI rule.
 4. Add typing cases and replace the "no built-in parser" sentence in the parameters reference.
 
-**Risks and tests.** If the spike fails, the parser choice reopens and the task may no longer be a single one; stop and report rather than widen it. Protected by `test_body_decoders.py`, `test_params_form.py`, `test_openapi.py` and `typing/`. **Size:** M. **Depends on:** R6 (`FieldsBodyDecoder`).
+**Risks and tests.** The build must include the extra's distribution in functions that use the decoder; cover that with a tree-shaking test. Protected by `test_body_decoders.py`, `test_params_form.py`, `test_openapi.py` and `typing/`. **Size:** M. **Depends on:** R6 (`FieldsBodyDecoder`).
 
 ## Follow-up features (not refactors)
 
@@ -706,4 +713,4 @@ The request-path track (R1–R5, F1–F4) and the build track (R7–R11) touch d
 | F1 | Structured representations (`shape`) | public API/openapi | M | R5, R4 | New feature |
 | F2 | Structured error recovery (`recover_as`) | public API/openapi | M | R1, R4 | New feature |
 | F3 | Build-time not-found page | request/build | M | R1 | New feature |
-| F4 | Multipart form uploads (buffered) | request/openapi | M | R6 | New feature |
+| F4 | Multipart form uploads (buffered) | request/openapi | M | R6 | New feature; new optional extra `chano[multipart]` |
