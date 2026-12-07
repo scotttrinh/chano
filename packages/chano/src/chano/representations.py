@@ -31,13 +31,12 @@ from typing import (
     overload,
 )
 
+from chano._typing import type_key, union_members, unwrap
 from chano.responses import (
     Failure,
     Outcome,
     Response,
     _is_bodyless_status,
-    _type_key,
-    _unwrap_type,
     resolve_outcome_content,
 )
 from chano.status import Accepted, NoContent, NotModified, SeeOther
@@ -293,23 +292,6 @@ def represent_json(fn: Any) -> Any:
     return _attach(fn, (_JSON_REPRESENTATION,))
 
 
-def _union_members(
-    annotation: Any,
-    _seen: frozenset[Any] = frozenset(),
-) -> tuple[Any, ...]:
-    key = _type_key(annotation)
-    if key in _seen:
-        return (annotation,)
-    next_seen = _seen | {key}
-    unwrapped = _unwrap_type(annotation)
-    if get_origin(unwrapped) in (Union, types.UnionType):
-        members: list[Any] = []
-        for arg in get_args(unwrapped):
-            members.extend(_union_members(arg, next_seen))
-        return tuple(members)
-    return (unwrapped,)
-
-
 def _success_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
     try:
         ann = inspect.signature(fn, eval_str=True).return_annotation
@@ -317,7 +299,7 @@ def _success_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
         return (Any,)
     return tuple(
         origin
-        for member in _union_members(ann)
+        for member in map(unwrap, union_members(ann))
         if not (
             isinstance(origin := get_origin(member) or member, type)
             and issubclass(origin, Failure)
@@ -559,7 +541,7 @@ def _format_type(tp: Any, _seen: frozenset[Any] = frozenset()) -> str:
         return "None"
     if isinstance(tp, TypeAliasType):
         return tp.__name__
-    key = _type_key(tp)
+    key = type_key(tp)
     if key in _seen:
         return "..."
     next_seen = _seen | {key}
@@ -601,13 +583,13 @@ def _is_assignable(
     if actual == expected:
         return True
 
-    pair = (_type_key(actual), _type_key(expected))
+    pair = (type_key(actual), type_key(expected))
     if pair in _seen:
         return True
     next_seen = _seen | {pair}
 
-    actual = _unwrap_type(actual)
-    expected = _unwrap_type(expected)
+    actual = unwrap(actual)
+    expected = unwrap(expected)
     if actual is Any or expected is Any or expected is object:
         return True
     if actual == expected:
@@ -721,7 +703,7 @@ def _handler_payload_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
     if ann is inspect.Parameter.empty or ann is None:
         return ()
     payloads: list[Any] = []
-    for member in _union_members(ann):
+    for member in map(unwrap, union_members(ann)):
         origin = get_origin(member) or member
         if isinstance(origin, type):
             if issubclass(origin, Failure):
@@ -740,12 +722,12 @@ def _handler_payload_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
                 if isinstance(raw_content, TypeAliasType) or isinstance(
                     get_origin(raw_content), TypeAliasType
                 ):
-                    expanded_members = _union_members(raw_content)
+                    expanded_members = map(unwrap, union_members(raw_content))
                     if type(None) not in expanded_members:
                         if raw_content not in payloads:
                             payloads.append(raw_content)
                         continue
-                for sub in _union_members(raw_content):
+                for sub in map(unwrap, union_members(raw_content)):
                     if (
                         sub is not None
                         and sub is not type(None)

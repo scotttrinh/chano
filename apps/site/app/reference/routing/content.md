@@ -157,7 +157,7 @@ The nearest boundary with `cross_origin` set replaces the app policy for that su
 - Selected by parameter 2's annotation: `C` matches `isinstance(error, C)`; `C[B]` where `C` is an `Outcome` and `B` is a class also requires `isinstance(error.content, B)`.
 - Executes **leaf-to-root** (nearest folder first), then list order. Handles returned and raised `Failure` outcomes, `RequestValidationError`, `405` method mismatches, and unhandled endpoint exceptions.
 - A returned `Response` is final; raising passes the exception outward to remaining candidates, then to Chano's default error mapping (`Failure` sent as-is, or `500` plain text).
-- When both parameter 2 and return annotations are fixed-status `Outcome` classes, OpenAPI replaces matching documented responses with the return type (for example `RequestValidationError -> ApiUnprocessable`).
+- When the return annotation is a fixed-status `Outcome`, OpenAPI replaces a documented failure if the fixed-status `Outcome` types in parameter 2's annotation cover that failure (for example `RequestValidationError -> ApiUnprocessable`). Parameter 2 can be a union of error types; an earlier matching hook still takes precedence.
 
 ### `wrap`
 

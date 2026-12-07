@@ -9,7 +9,6 @@ import mimetypes
 import re
 import sys
 import traceback
-import types
 import unicodedata
 from collections.abc import (
     AsyncGenerator,
@@ -22,9 +21,10 @@ from collections.abc import (
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Any, Literal
 
 from chano._primitives import handle_noop_lifespan, parse_boundary_segment
+from chano._typing import recover_matches, recover_name, recover_param
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.layouts import (
     BoundLayout,
@@ -60,7 +60,6 @@ from chano.responses import (
     Response,
     _asset_manifest_scope,
     _is_bodyless_status,
-    _unwrap_type,
 )
 from chano.security import CrossOrigin
 from chano.status import MethodNotAllowed, NotAcceptable, NotFound
@@ -245,64 +244,6 @@ def _call_sync_handler(handler: Recover, request: Request, exc: Exception) -> An
         return handler(request, exc)
 
 
-def _recover_name(fn: Recover) -> str:
-    module = getattr(fn, "__module__", type(fn).__module__)
-    return f"{module}.{getattr(fn, '__qualname__', repr(fn))}"
-
-
-def _is_recover_annotation(annotation: Any) -> bool:
-    """Whether ``_matches_recover`` can match errors against ``annotation``:
-    a class, a parameterized class, ``Any``, or a union of those."""
-    annotation = _unwrap_type(annotation)
-    if annotation is Any:
-        return True
-    origin = get_origin(annotation)
-    if origin in (types.UnionType, Union):
-        return all(_is_recover_annotation(arg) for arg in get_args(annotation))
-    return isinstance(origin or annotation, type)
-
-
-def _recover_annotation(fn: Recover) -> Any:
-    """The error type ``fn`` handles, from its second parameter's annotation
-    (``Exception`` when unannotated). Raises ``TypeError`` naming ``fn`` when
-    the annotation cannot be resolved or is not an error type."""
-    try:
-        params = list(inspect.signature(fn, eval_str=True).parameters.values())
-    except (NameError, TypeError, ValueError) as exc:
-        raise TypeError(
-            f"recover {_recover_name(fn)}: cannot resolve its signature: {exc}"
-        ) from exc
-    if len(params) < 2 or params[1].annotation is inspect.Parameter.empty:
-        return Exception
-    annotation = params[1].annotation
-    if not _is_recover_annotation(annotation):
-        raise TypeError(
-            f"recover {_recover_name(fn)}: parameter {params[1].name!r} must be "
-            "annotated with the error type it handles (an exception class, a "
-            f"union of them, or Any), got {annotation!r}"
-        )
-    return annotation
-
-
-def _matches_recover(error: Exception, annotation: Any) -> bool:
-    annotation = _unwrap_type(annotation)
-    if annotation is Any or annotation is object:
-        return True
-    origin = get_origin(annotation)
-    if origin in (types.UnionType, Union):
-        return any(_matches_recover(error, arg) for arg in get_args(annotation))
-    if isinstance(origin, type):
-        if not isinstance(error, origin):
-            return False
-        args = get_args(annotation)
-        if issubclass(origin, Outcome) and len(args) == 1:
-            content_type = _unwrap_type(args[0])
-            if content_type is not Any and isinstance(content_type, type):
-                return isinstance(error.content, content_type)
-        return True
-    return isinstance(annotation, type) and isinstance(error, annotation)
-
-
 type _RecoverRule = tuple[Recover, Any]
 """A recover function and the error annotation it was registered with."""
 
@@ -313,7 +254,7 @@ def _recover_rules(boundaries: Sequence[Boundary]) -> tuple[_RecoverRule, ...]:
     Annotations are resolved here, when the route is registered, so a bad one
     fails at startup instead of on the first error."""
     return tuple(
-        (fn, _recover_annotation(fn)) for b in reversed(boundaries) for fn in b.recover
+        (fn, recover_param(fn)) for b in reversed(boundaries) for fn in b.recover
     )
 
 
@@ -336,7 +277,7 @@ async def _run_recover(
     to ``error_response``.
     """
     for fn, annotation in candidates:
-        if not _matches_recover(exc, annotation):
+        if not recover_matches(exc, annotation):
             continue
         tb = exc.__traceback__
         try:
@@ -354,7 +295,7 @@ async def _run_recover(
                     response = await response
                 if not isinstance(response, Response):
                     raise TypeError(
-                        f"recover {_recover_name(fn)} "
+                        f"recover {recover_name(fn)} "
                         f"returned {response!r}, not a Response"
                     ) from None
                 return response, True

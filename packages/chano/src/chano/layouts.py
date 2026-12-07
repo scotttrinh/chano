@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Union, get_args, get_origin
 
+from chano._typing import union_members, unwrap
 from chano.exceptions import RequestValidationError
 from chano.params import (
     _DEFAULT_BODY_DECODERS,
@@ -29,7 +30,6 @@ from chano.representations import (
     _format_type,
     _normalize_media_type,
     _strip_annotated,
-    _union_members,
     declared_representations,
     merge_vary,
     render_view_result,
@@ -40,7 +40,6 @@ from chano.responses import (
     Response,
     StreamingResponse,
     _is_bodyless_status,
-    _unwrap_type,
 )
 
 if TYPE_CHECKING:
@@ -162,7 +161,7 @@ def _matches_meta(meta: Any, annotation: Any) -> bool:
         or annotation is inspect.Parameter.empty
     ):
         return True
-    annotation = _unwrap_type(annotation)
+    annotation = unwrap(annotation)
     if annotation is Any or annotation is object:
         return True
     origin = get_origin(annotation)
@@ -170,7 +169,7 @@ def _matches_meta(meta: Any, annotation: Any) -> bool:
         return any(
             _matches_meta(meta, arg)
             for arg in get_args(annotation)
-            if _unwrap_type(arg) not in (None, type(None))
+            if unwrap(arg) not in (None, type(None))
         )
     target = origin or annotation
     if isinstance(target, type):
@@ -526,8 +525,7 @@ def view_meta_types(view: Callable[..., Any]) -> set[Any] | None:
         ann = get_args(ann)[0]
 
     found: set[Any] = set()
-    for member in _union_members(ann):
-        member = _strip_annotated(member)
+    for member in map(unwrap, union_members(ann)):
         member_origin = get_origin(member)
         cls = member_origin or member
         if isinstance(cls, type) and issubclass(cls, Response):
@@ -568,12 +566,12 @@ def required_meta(
 
 def _normalize_meta_type(tp: Any) -> Any:
     """Normalize a metadata annotation for order-independent exact equality."""
-    tp = _unwrap_type(tp)
+    tp = unwrap(tp)
     if tp is None:
         return type(None)
     origin = get_origin(tp)
     if origin in (Union, types.UnionType):
-        members = frozenset(_normalize_meta_type(arg) for arg in _union_members(tp))
+        members = frozenset(map(unwrap, union_members(tp)))
         if len(members) == 1:
             return next(iter(members))
         return (Union, members)

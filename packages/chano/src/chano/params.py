@@ -47,9 +47,10 @@ from chano._pydantic import (
     validate_json,
     validate_python,
 )
+from chano._typing import union_members, unwrap
 from chano.exceptions import RequestValidationError
 from chano.requests import Request
-from chano.responses import Response, _unwrap_type
+from chano.responses import Response
 from chano.security import HTTPBearer
 from chano.status import UnsupportedMediaType
 
@@ -267,7 +268,7 @@ def _returns_bool(func: Callable[..., Any]) -> bool:
         annotation = inspect.signature(func, eval_str=True).return_annotation
     except (NameError, TypeError, ValueError):
         return False
-    return any(member is bool for member in _union_members(annotation))
+    return any(member is bool for member in map(unwrap, union_members(annotation)))
 
 
 def _named(func: Callable[[], Any], factory: Callable[..., Any]) -> Callable[[], Any]:
@@ -305,13 +306,11 @@ class Field:
 
 
 def _is_list_type(annotation: Any) -> bool:
-    annotation = _unwrap_type(annotation)
+    annotation = unwrap(annotation)
     origin = get_origin(annotation)
     if origin in (Union, types.UnionType):
         non_none = [
-            arg
-            for arg in get_args(annotation)
-            if _unwrap_type(arg) not in (None, type(None))
+            arg for arg in get_args(annotation) if unwrap(arg) not in (None, type(None))
         ]
         return bool(non_none) and all(_is_list_type(arg) for arg in non_none)
     return origin in (list, set, tuple, Sequence) or annotation in (
@@ -728,23 +727,12 @@ def _parse_media_type(content_type: str | None) -> str | None:
     return media_type or None
 
 
-def _union_members(annotation: Any) -> tuple[Any, ...]:
-    annotation = _unwrap_type(annotation)
-    origin = get_origin(annotation)
-    if origin in (Union, types.UnionType):
-        members: list[Any] = []
-        for arg in get_args(annotation):
-            members.extend(_union_members(arg))
-        return tuple(members)
-    return (annotation,)
-
-
 def _accepts_none(annotation: Any) -> bool:
-    return any(m in (None, type(None)) for m in _union_members(annotation))
+    return any(m in (None, type(None)) for m in map(unwrap, union_members(annotation)))
 
 
 def _accepts_str(annotation: Any) -> bool:
-    for m in _union_members(annotation):
+    for m in map(unwrap, union_members(annotation)):
         if m in (str, Any, object):
             return True
         if get_origin(m) is Literal and "" in get_args(m):
@@ -757,7 +745,9 @@ def _is_optional_non_string(annotation: Any) -> bool:
 
 
 def _is_bool_type(annotation: Any) -> bool:
-    non_none = [m for m in _union_members(annotation) if m not in (None, type(None))]
+    non_none = [
+        m for m in map(unwrap, union_members(annotation)) if m not in (None, type(None))
+    ]
     return bool(non_none) and all(m is bool for m in non_none)
 
 
@@ -783,11 +773,11 @@ def _resolved_type_hints(cls: type) -> dict[str, Any]:
 
 
 def _iter_model_fields(annotation: Any) -> Iterator[tuple[str, Any]]:
-    target = _unwrap_type(annotation)
+    target = unwrap(annotation)
     origin = get_origin(target)
     if origin in (Union, types.UnionType):
         for arg in get_args(target):
-            if _unwrap_type(arg) not in (None, type(None)):
+            if unwrap(arg) not in (None, type(None)):
                 yield from _iter_model_fields(arg)
         return
     if isinstance(target, type) and issubclass(target, msgspec.Struct):
@@ -978,7 +968,7 @@ def _convert(
 
 
 def _is_model(annotation: Any) -> bool:
-    members = [t for t in _union_members(annotation) if t is not type(None)]
+    members = [t for t in map(unwrap, union_members(annotation)) if t is not type(None)]
     return bool(members) and all(
         isinstance(t, type)
         and (

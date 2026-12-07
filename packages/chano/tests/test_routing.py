@@ -1,7 +1,7 @@
 import json
 import sys
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NewType
 
 import msgspec
 import pytest
@@ -327,6 +327,31 @@ def test_annotated_query_meta_with_default():
     assert client("GET", "/items").json() == {"limit": 10}
     assert client("GET", "/items?limit=42").json() == {"limit": 42}
     assert client("GET", "/items?limit=100").status_code == 422
+
+
+def test_newtype_list_query_binding_matches_openapi():
+    Tags = NewType("Tags", list[str])
+
+    def search(tags: Tags):
+        return {"tags": tags}
+
+    app = Chano()
+    app.add_route("/items", search, methods=["GET"])
+    client = make_client(app)
+
+    response = client("GET", "/items?tags=a&tags=b")
+    assert response.status_code == 200
+    assert response.json() == {"tags": ["a", "b"]}
+
+    operation = client("GET", "/openapi.json").json()["paths"]["/items"]["get"]
+    assert operation["parameters"] == [
+        {
+            "name": "tags",
+            "in": "query",
+            "required": True,
+            "schema": {"type": "array", "items": {"type": "string"}},
+        }
+    ]
 
 
 type _QueryTags = list[str]
