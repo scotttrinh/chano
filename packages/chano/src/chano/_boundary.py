@@ -25,8 +25,20 @@ class Bundle(_FunctionSettings):
 
 @dataclass(frozen=True)
 class Boundary:
-    """Folder-scoped guards, recover, wrap, layouts, cross-origin, bundling,
-    and optional URL segment override."""
+    """Folder-scoped route settings, combined along the folder chain.
+
+    ``guards``, ``wrap``, and ``layouts`` accumulate root to leaf. Guards run
+    in that order, wrappers nest with the root outermost, and layouts match
+    in that order and render from the inside out. ``recover`` also accumulates,
+    but tries hooks leaf to root, in declaration order within each folder.
+
+    The nearest explicit ``cross_origin`` or ``bundle`` replaces the inherited
+    setting for the subtree. Without an override, ``cross_origin`` uses the app
+    policy. ``bundle=False`` disables an ancestor bundle.
+
+    ``segment`` overrides only this folder's URL segment. That segment appears
+    in descendant paths without overriding any nested folder's own segment.
+    """
 
     guards: Sequence[Guard] = ()
     recover: Sequence[Recover] = ()

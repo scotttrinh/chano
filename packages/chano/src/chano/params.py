@@ -251,9 +251,9 @@ def _is_async(factory: Callable[..., Any]) -> bool:
 
 def is_generator_callable(func: Callable[..., Any]) -> bool:
     """A sync or async generator function, or an instance whose ``__call__``
-    is one. Calling it only creates a generator, so as a check it would
+    is one. Calling it only creates a generator, so as a guard it would
     never run. Wrappers can hide one, so ``CallPlan.call`` also refuses a
-    check whose result is a generator."""
+    guard whose result is a generator."""
     return any(
         inspect.isgeneratorfunction(target) or inspect.isasyncgenfunction(target)
         for target in (func, type(func).__call__)
@@ -388,13 +388,13 @@ def remaining_parameters(
 
 @dataclass(frozen=True)
 class CallPlan:
-    """A callable and its compiled argument bindings and inherited checks."""
+    """A callable and its compiled argument bindings and inherited guards."""
 
     func: Callable[..., Any]
     return_annotation: Any
     _fields: tuple[Field | _ExtraField, ...]
     _positional_only: tuple[str, ...]
-    _check_groups: tuple[tuple[CallPlan, ...], ...]
+    _guard_groups: tuple[tuple[CallPlan, ...], ...]
 
     @classmethod
     def compile(
@@ -403,7 +403,7 @@ class CallPlan:
         *,
         path_params: set[str] | None = None,
         leading: int = 0,
-        checks: Sequence[Sequence[Callable[..., Any]]] = (),
+        guards: Sequence[Sequence[Callable[..., Any]]] = (),
         default_source: str = "query",
         extra_kinds: Mapping[Any, Resolver] | None = None,
     ) -> CallPlan:
@@ -466,15 +466,15 @@ class CallPlan:
                 )
             ):
                 fields[index] = dataclasses.replace(field, embed=True)
-        for check in (check for group in checks for check in group):
-            if is_generator_callable(check):
+        for guard in (guard for group in guards for guard in group):
+            if is_generator_callable(guard):
                 raise TypeError(
-                    f"inherited check {check!r} is a generator function: it "
+                    f"inherited guard {guard!r} is a generator function: it "
                     "would never run; use a plain or async function"
                 )
-            if _returns_bool(check):
+            if _returns_bool(guard):
                 raise TypeError(
-                    f"guard {check!r} is annotated to return bool, but a "
+                    f"guard {guard!r} is annotated to return bool, but a "
                     "returned value never blocks a request: return or raise a "
                     "Response such as Forbidden(...) to block, and return None "
                     "(or a value for Depends to share) to continue"
@@ -485,17 +485,17 @@ class CallPlan:
             tuple(fields),
             tuple(positional_only),
             tuple(
-                tuple(cls.compile(check, path_params=path_params) for check in group)
-                for group in checks
+                tuple(cls.compile(guard, path_params=path_params) for guard in group)
+                for group in guards
             ),
         )
 
-    def _checks(self) -> Iterator[CallPlan]:
-        for group in self._check_groups:
+    def _guards(self) -> Iterator[CallPlan]:
+        for group in self._guard_groups:
             yield from group
 
     def _walk(self) -> Iterator[CallPlan | Field]:
-        """Inherited checks root to leaf, then this endpoint: each callable
+        """Inherited guards root to leaf, then this endpoint: each callable
         once, as it runs once per request, followed by its own fields in
         parameter order with each ``Depends`` walked in place. Never calls
         anything."""
@@ -512,14 +512,14 @@ class CallPlan:
                 elif _key(field.dependency.func) not in seen:
                     yield from visit(field.dependency)
 
-        for check in self._checks():
-            if _key(check.func) not in seen:
-                yield from visit(check)
+        for guard in self._guards():
+            if _key(guard.func) not in seen:
+                yield from visit(guard)
         yield from visit(self)
 
     def request_inputs(self) -> list[RequestInput]:
         """Every input read from the request, including via dependencies and
-        inherited checks, in first-use order.
+        inherited guards, in first-use order.
 
         A path, query, header, cookie or embedded body input repeated across
         callables (same source and alias, header names case-insensitively)
@@ -559,17 +559,17 @@ class CallPlan:
                 )
 
     def security_schemes(self) -> Iterator[HTTPBearer]:
-        """Every credential scheme used here, by a dependency or a check."""
+        """Every credential scheme used here, by a dependency or a guard."""
         for endpoint in self._walk():
             if isinstance(endpoint, CallPlan) and isinstance(endpoint.func, HTTPBearer):
                 yield endpoint.func
 
     def response_plans(self) -> Iterator[CallPlan]:
         """Yield this endpoint, then its direct dependencies, then its inherited
-        checks (nearest segment first), then their dependencies level by level."""
+        guards (nearest segment first), then their dependencies level by level."""
         seen: set[Any] = set()
         level: list[CallPlan] = [self]
-        checks = [check for group in reversed(self._check_groups) for check in group]
+        guards = [guard for group in reversed(self._guard_groups) for guard in group]
         while level:
             next_level: list[CallPlan] = []
             for current in level:
@@ -583,7 +583,7 @@ class CallPlan:
                     for f in current._fields
                     if isinstance(f, Field) and f.dependency is not None
                 )
-            level, checks = [*next_level, *checks], []
+            level, guards = [*next_level, *guards], []
 
     async def call(
         self,
@@ -598,15 +598,15 @@ class CallPlan:
         shared_cache = request._dependency_cache if cache is None else cache
         decoders = _DEFAULT_BODY_DECODERS if body_decoders is None else body_decoders
         try:
-            for check in self._checks():  # root to leaf, before any argument
-                result = await _depend(check, request, shared_cache, errors, decoders)
+            for guard in self._guards():  # root to leaf, before any argument
+                result = await _depend(guard, request, shared_cache, errors, decoders)
                 if errors:
                     raise RequestValidationError(errors)
                 if inspect.isgenerator(result) or inspect.isasyncgen(result):
                     # A wrapper hid a generator from is_generator_callable: its
-                    # body never ran, so the check never passed.
+                    # body never ran, so the guard never ran.
                     raise TypeError(
-                        f"inherited check {check.func!r} returned a generator "
+                        f"inherited guard {guard.func!r} returned a generator "
                         "instead of running"
                     )
                 if isinstance(result, Response):
@@ -633,7 +633,7 @@ class CallPlan:
         """Call ``func`` with resolved arguments: async callables (including
         instances with ``async def __call__``) on the loop, others in a
         worker thread. An awaitable result, such as a sync wrapper's
-        coroutine, is awaited, so a check can never be skipped unawaited."""
+        coroutine, is awaited, so a guard can never be skipped unawaited."""
         kwargs = await self._resolve(request, cache, errors, body_decoders, extra)
         if errors:
             return None
@@ -773,7 +773,7 @@ async def _depend(
     body_decoders: Mapping[str, BodyDecoder],
 ) -> Any:
     """``dependency``'s result, running it only on its first use in this
-    request: inherited checks and ``Depends`` share ``cache``."""
+    request: inherited guards and ``Depends`` share ``cache``."""
     key = _key(dependency.func)
     if key in cache:
         return cache[key]

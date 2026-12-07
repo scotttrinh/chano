@@ -383,7 +383,7 @@ class Chano:
         chain = tuple(boundaries)
         endpoint = RouteEndpoint(
             plan=CallPlan.compile(
-                handler, path_params=path_params, checks=[b.guards for b in chain]
+                handler, path_params=path_params, guards=[b.guards for b in chain]
             ),
             representations=tuple(
                 BoundRepresentation(

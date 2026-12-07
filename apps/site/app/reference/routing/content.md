@@ -124,6 +124,18 @@ Stacking `@openapi(...)` decorators lets the outermost decorator override each s
 
 A `boundary.py` placed in any folder under `app/` exports `boundary = Boundary(guards=..., recover=..., wrap=..., segment=...)` and applies to every HTTP route (`route.py`) in that folder and all nested subfolders, including inside route groups (`_group`) and dynamic segments (`param_`). Private `queue.py` and `schedule.py` functions do not inherit `boundary.py` hooks, and sibling folders are never affected. Missing or non-`Boundary` exports raise `TypeError` naming the file.
 
+Each `Boundary` field combines with ancestor boundaries differently:
+
+| Field | How it combines with ancestors |
+| --- | --- |
+| `guards` | Accumulate and run root-to-leaf. |
+| `recover` | Accumulate, but Chano tries hooks leaf-to-root, in declaration order within each folder. |
+| `wrap` | Accumulate and run root-to-leaf, with root wrappers outermost. |
+| `layouts` | Accumulate and match root-to-leaf; matching layouts render from the inside out. |
+| `cross_origin` | The nearest explicit policy replaces the ancestor or app policy for the subtree. |
+| `bundle` | The nearest explicit setting replaces the inherited bundle for the subtree. `bundle=False` disables an ancestor bundle. |
+| `segment` | Overrides only this folder's URL segment. Descendant URLs include that segment, but nested folders keep their own segment rules. |
+
 ### Cross-origin protection
 
 By default Chano checks `POST`, `PUT`, `PATCH`, and `DELETE` on matched HTTP handlers before guards or body decoding. A foreign browser `POST` is rejected with `403` and `{"detail":"Cross-origin request forbidden"}`, even when the body is JSON. `GET`, `HEAD`, and `OPTIONS` are not subject to this check.
