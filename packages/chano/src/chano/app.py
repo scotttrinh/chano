@@ -20,6 +20,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from chano._asgi import handle_noop_lifespan
 from chano._boundary import (
     Boundary as Boundary,
 )
@@ -39,7 +40,6 @@ from chano._boundary import (
     Wrap as Wrap,
 )
 from chano._paths import _compile_path, _iter_path_params
-from chano._primitives import handle_noop_lifespan
 from chano._typing import recover_matches, recover_name, recover_param
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.layouts import (

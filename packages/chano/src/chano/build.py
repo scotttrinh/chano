@@ -39,6 +39,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from chano._discovery import AppDiscoveryCache
 from chano._durations import _whole_units
 from chano._errors import (
     BuildFailedError,
@@ -46,7 +47,7 @@ from chano._errors import (
     ProjectNotFoundError,
 )
 from chano._importcheck import ImportCheckError, _check_function_imports
-from chano._primitives import AppDiscoveryCache, load_module
+from chano._loader import load_module
 from chano._report import (
     FunctionExplanation,
     FunctionReport,

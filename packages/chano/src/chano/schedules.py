@@ -16,6 +16,12 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from chano._asgi import synthetic_post_request
+from chano._discovery import (
+    AppDiscoveryCache,
+    discover_app_files,
+    resolve_app_relpath,
+)
 from chano._durations import _SettingError
 from chano._errors import (
     ProjectError,
@@ -23,13 +29,9 @@ from chano._errors import (
     ProjectTypeError,
     UserError,
 )
-from chano._primitives import (
-    AppDiscoveryCache,
-    discover_app_files,
+from chano._loader import (
     ensure_project_root_on_path,
     load_module,
-    resolve_app_relpath,
-    synthetic_post_request,
     validate_handler,
 )
 from chano.app import (

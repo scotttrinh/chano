@@ -35,21 +35,23 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, TypedDict
 
-from chano._paths import SegmentSpec
-from chano._primitives import (
+from chano._discovery import (
     AppDiscoveryCache,
     check_module_dir_collisions,
     classify_directory_name,
-    ensure_project_root_on_path,
     is_ignored_app_path,
-    load_module,
     read_boundary_segment,
     resolve_app_relpath,
     resolve_directory_segment,
-    validate_app_dir_name,
     validate_boundary_files,
     validate_root_boundary_segment,
 )
+from chano._loader import (
+    ensure_project_root_on_path,
+    load_module,
+    validate_app_dir_name,
+)
+from chano._paths import SegmentSpec
 from chano.app import AfterBackend, Boundary, Chano
 from chano.config import (
     ChanoConfig,

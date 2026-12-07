@@ -34,13 +34,10 @@ from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from chano._asgi import handle_noop_lifespan, headers_from_scope
 from chano._durations import _ZERO, _integral_duration, _whole_units
 from chano._errors import BuildFailedError, ProjectError
-from chano._primitives import (
-    handle_noop_lifespan,
-    headers_from_scope,
-    is_missing_module,
-)
+from chano._loader import is_missing_module
 from chano.app import ASGIApp
 from chano.config import WorkflowConfig
 from chano.requests import Receive, Scope, Send

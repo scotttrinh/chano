@@ -21,8 +21,8 @@ import msgspec
 if TYPE_CHECKING:
     from watchfiles import Change
 
+from chano._asgi import handle_noop_lifespan
 from chano._errors import ProjectNotFoundError, UserError
-from chano._primitives import handle_noop_lifespan
 from chano._pydantic import enc_hook as _pydantic_enc_hook
 from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, build
 from chano.config import PYPROJECT, ChanoConfig, load_config, project_base_path

@@ -26,6 +26,12 @@ from typing import Any, cast
 
 import msgspec
 
+from chano._asgi import handle_noop_lifespan, headers_from_scope, synthetic_post_request
+from chano._discovery import (
+    AppDiscoveryCache,
+    discover_app_files,
+    resolve_app_relpath,
+)
 from chano._durations import _whole_units
 from chano._errors import (
     ProjectError,
@@ -33,15 +39,9 @@ from chano._errors import (
     ProjectTypeError,
     UserError,
 )
-from chano._primitives import (
-    AppDiscoveryCache,
-    discover_app_files,
+from chano._loader import (
     ensure_project_root_on_path,
-    handle_noop_lifespan,
-    headers_from_scope,
     load_module,
-    resolve_app_relpath,
-    synthetic_post_request,
     try_import_optional,
     validate_handler,
 )
