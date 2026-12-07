@@ -10,7 +10,16 @@ from chano.module_config import (
     ScheduleConfig,
 )
 from chano.openapi import openapi
-from chano.params import Body, BodyDecoder, Cookie, Depends, Header, Query, lazy
+from chano.params import (
+    Body,
+    BodyDecoder,
+    Cookie,
+    Depends,
+    FieldsBodyDecoder,
+    Header,
+    Query,
+    lazy,
+)
 from chano.queues import invoke_queue
 from chano.representations import (
     Rendered,
@@ -59,6 +68,7 @@ __all__ = [
     "Depends",
     "ErrorDetail",
     "Failure",
+    "FieldsBodyDecoder",
     "Geo",
     "Guard",
     "HTMLResponse",

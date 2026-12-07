@@ -13,98 +13,16 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import Any, Literal
+from typing import Any
 
+from chano._boundary import Boundary
 from chano._durations import _SettingError
 from chano._errors import ProjectError, ProjectNotFoundError, ProjectTypeError
+from chano._paths import SegmentSpec, _is_valid_module_part, parse_boundary_segment
 from chano.params import is_generator_callable
 from chano.requests import Message, Receive, Request, Scope, Send
 
-SegmentKind = Literal["group", "literal", "dynamic", "catchall"]
-
-_LITERAL_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
 _BOUNDARY_FILE = "boundary.py"
-
-
-@dataclass(frozen=True)
-class SegmentSpec:
-    """Resolved routing meaning of one directory or ``Boundary(segment=...)``."""
-
-    kind: SegmentKind
-    url_segment: str | None
-    regex: str | None
-    rank: int | None
-    function_segment: str | None
-    param_name: str | None = None
-
-
-def parse_boundary_segment(segment: object) -> SegmentSpec:
-    """Validate and parse ``Boundary(segment=...)``."""
-    if not isinstance(segment, str):
-        raise ProjectTypeError(
-            f"invalid `segment` in Boundary: expected str or None, got {segment!r}"
-        )
-    if "{" in segment or "}" in segment:
-        if (
-            not segment.startswith("{")
-            or not segment.endswith("}")
-            or "{" in segment[1:-1]
-            or "}" in segment[1:-1]
-        ):
-            raise ProjectError(
-                f"invalid `segment` {segment!r}: partial-segment templates are "
-                "not supported; use '{param}', '{param:path}', or a literal segment"
-            )
-        inner = segment[1:-1]
-        if inner.endswith(":path"):
-            param = inner[:-5]
-            if not _is_valid_module_part(param):
-                raise ProjectError(
-                    f"invalid `segment` {segment!r}: parameter name {param!r} "
-                    "must be a valid non-keyword Python identifier"
-                )
-            norm_param = unicodedata.normalize("NFKC", param)
-            return SegmentSpec(
-                kind="catchall",
-                url_segment=f"{{{norm_param}:path}}",
-                regex="(.+)",
-                rank=2,
-                function_segment=f"[...{norm_param}]",
-                param_name=norm_param,
-            )
-        if ":" in inner:
-            raise ProjectError(
-                f"invalid `segment` {segment!r}: unsupported converter; "
-                "only '{param}' and '{param:path}' are supported"
-            )
-        param = inner
-        if not _is_valid_module_part(param):
-            raise ProjectError(
-                f"invalid `segment` {segment!r}: parameter name {param!r} "
-                "must be a valid non-keyword Python identifier"
-            )
-        norm_param = unicodedata.normalize("NFKC", param)
-        return SegmentSpec(
-            kind="dynamic",
-            url_segment=f"{{{norm_param}}}",
-            regex="([^/]+)",
-            rank=1,
-            function_segment=f"[{norm_param}]",
-            param_name=norm_param,
-        )
-
-    if segment in (".", "..") or not _LITERAL_SEGMENT_RE.fullmatch(segment):
-        raise ProjectError(
-            f"invalid `segment` {segment!r}: literal segments must match "
-            "[A-Za-z0-9._~-]+ and must not be '.' or '..'"
-        )
-    return SegmentSpec(
-        kind="literal",
-        url_segment=segment,
-        regex=re.escape(segment),
-        rank=0,
-        function_segment=segment,
-    )
 
 
 def validate_app_dir_name(app_dir: Path) -> None:
@@ -399,7 +317,6 @@ def read_boundary_segment(
         return None
     check_module_dir_collisions(app_dir, boundary_file, cache=discovery_cache)
     module = load_module(boundary_file, app_dir=app_dir)
-    from chano.app import Boundary
 
     boundary = getattr(module, "boundary", None)
     if not isinstance(boundary, Boundary):
@@ -521,14 +438,6 @@ def resolve_app_relpath(app_dir: Path, rel: str) -> tuple[Path, PurePosixPath]:
             f"resolved path {rel!r} must be a relative POSIX path under {app_dir}"
         )
     return app_dir.joinpath(*pure.parts), pure
-
-
-def _is_valid_module_part(part: str) -> bool:
-    return (
-        part.isidentifier()
-        and not keyword.iskeyword(part)
-        and not keyword.iskeyword(unicodedata.normalize("NFKC", part))
-    )
 
 
 def _load_flat_module(path: Path) -> ModuleType:

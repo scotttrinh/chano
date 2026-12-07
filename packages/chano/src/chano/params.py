@@ -36,6 +36,7 @@ from typing import (
     get_origin,
     get_type_hints,
     overload,
+    runtime_checkable,
 )
 from urllib.parse import parse_qs
 
@@ -610,10 +611,16 @@ class Endpoint:
                 tuple(allowed) if allowed is not None else None,
             )
             if decoder is not None:
-                if isinstance(decoder, FormBodyDecoder):
+                if isinstance(decoder, FieldsBodyDecoder):
                     strict_body = False
                     body = await _run_decoder(
-                        decoder.decode_fields(request, embedded_fields),
+                        decoder.decode_fields(
+                            request,
+                            {
+                                field.alias: field.annotation
+                                for field in embedded_fields
+                            },
+                        ),
                         errors,
                     )
                 else:
@@ -648,8 +655,17 @@ class Endpoint:
                 if body is None:
                     continue
                 raw = (
-                    body.get(field.alias, _MISSING) if isinstance(body, dict) else body
+                    body.get(field.alias, _MISSING)
+                    if isinstance(body, Mapping)
+                    else body
                 )
+                if (
+                    not strict_body
+                    and isinstance(raw, str)
+                    and not raw
+                    and _is_optional_non_string(field.annotation)
+                ):
+                    raw = None
                 kwargs[field.name] = _convert(
                     field, raw, strict=strict_body, errors=errors
                 )
@@ -718,6 +734,19 @@ class BodyDecoder(Protocol):
     def media_type(self) -> str: ...
 
     async def decode(self, request: Request, annotation: Any) -> Any: ...
+
+
+@runtime_checkable
+class FieldsBodyDecoder(BodyDecoder, Protocol):
+    """Optional text decoder for a body shared by multiple parameters.
+
+    ``fields`` maps each field's alias to its annotation. Chano converts the
+    returned field values leniently against those annotations.
+    """
+
+    async def decode_fields(
+        self, request: Request, fields: Mapping[str, Any]
+    ) -> Mapping[str, Any]: ...
 
 
 def _parse_media_type(content_type: str | None) -> str | None:
@@ -880,12 +909,10 @@ class FormBodyDecoder:
         return msgspec.convert(data, annotation, strict=False)
 
     async def decode_fields(
-        self, request: Request, fields: Sequence[Field]
+        self, request: Request, fields: Mapping[str, Any]
     ) -> dict[str, Any]:
         parsed = await self._parse_form(request)
-        return _coerce_form_data(
-            parsed, [(field.alias, field.annotation) for field in fields]
-        )
+        return _coerce_form_data(parsed, list(fields.items()))
 
 
 def default_body_decoders() -> tuple[BodyDecoder, ...]:

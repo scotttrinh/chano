@@ -14,7 +14,7 @@ The configured [[packages/chano/src/chano/config.py#normalize_base_path|base pat
 
 ## From folder to policy
 
-[[packages/chano/src/chano/routing.py#Route#segment_files|Ancestor lookup]] follows directories from the app root to the route, including groups but never siblings. Each `boundary.py` can export a [[packages/chano/src/chano/app.py#Boundary|boundary]]; it need not own a route itself.
+[[packages/chano/src/chano/routing.py#Route#segment_files|Ancestor lookup]] follows directories from the app root to the route, including groups but never siblings. Each `boundary.py` can export a [[packages/chano/src/chano/_boundary.py#Boundary|boundary]]; it need not own a route itself.
 
 [[packages/chano/src/chano/app.py#Chano#_dispatch|Wrappers]] nest with the root outermost, so they see both the request and the response, including a method rejection. The nearest explicit [[packages/chano/src/chano/security.py#CrossOrigin#check|cross-origin policy]] controls browser-origin checks on unsafe methods; it rejects requests rather than adding CORS headers. [[packages/chano/src/chano/params.py#Endpoint#call|Guards]] run root to leaf before handler arguments, and can stop dispatch only with a response; any other result is kept for dependencies, so a guard annotated to return `bool` is rejected at load.
 

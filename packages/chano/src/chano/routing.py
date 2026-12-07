@@ -35,9 +35,9 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, TypedDict
 
+from chano._paths import SegmentSpec
 from chano._primitives import (
     AppDiscoveryCache,
-    SegmentSpec,
     check_module_dir_collisions,
     classify_directory_name,
     ensure_project_root_on_path,
@@ -484,7 +484,6 @@ def _normalize_dev_trigger_result(result: Any) -> Any:
 
 def _wire_dev_queues(app: Chano, loaded_queues: Sequence[LoadedQueue]) -> None:
     queues = tuple(loaded_queues)
-    app.queues = queues
 
     async def _dispatch_queue(
         topic: str,
@@ -497,7 +496,7 @@ def _wire_dev_queues(app: Chano, loaded_queues: Sequence[LoadedQueue]) -> None:
             queues, topic, payload, consumer=consumer, headers=headers
         )
 
-    app._queue_dispatcher = _dispatch_queue
+    app.attach_queues(queues, _dispatch_queue)
 
     if not queues:
         return
@@ -528,7 +527,6 @@ def _wire_dev_queues(app: Chano, loaded_queues: Sequence[LoadedQueue]) -> None:
 
 def _wire_dev_schedules(app: Chano, loaded_schedules: Sequence[LoadedSchedule]) -> None:
     schedules = tuple(loaded_schedules)
-    app.schedules = schedules
 
     async def _run_schedule(
         target: str,
@@ -541,7 +539,7 @@ def _wire_dev_schedules(app: Chano, loaded_schedules: Sequence[LoadedSchedule]) 
             headers=headers,
         )
 
-    app._schedule_runner = _run_schedule
+    app.attach_schedules(schedules, _run_schedule)
 
     if not schedules:
         return
@@ -725,11 +723,12 @@ def create_resolved_app(
         cross_origin=cross_origin,
     )
     manifest_path = Path(app_dir).parent / ASSET_MANIFEST_FILE
-    if manifest_path.is_file():
-        app._asset_manifest = _load_manifest_file(manifest_path)
+    manifest = _load_manifest_file(manifest_path) if manifest_path.is_file() else None
+    if manifest is not None:
+        app.attach_asset_manifest(manifest)
     manifest_ctx = (
-        _asset_manifest_scope(app._asset_manifest)
-        if app._asset_manifest is not None
+        _asset_manifest_scope(manifest)
+        if manifest is not None
         else contextlib.nullcontext()
     )
     with manifest_ctx:

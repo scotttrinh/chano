@@ -24,6 +24,7 @@ from typing import (
 
 import msgspec
 
+from chano._paths import _iter_path_params
 from chano._pydantic import json_schema as pydantic_json_schema
 from chano._pydantic import pydantic_adapter
 from chano._typing import (
@@ -696,8 +697,6 @@ def _operation(
 
 
 def _path_template(path: str) -> tuple[str, tuple[str, ...]]:
-    from chano.app import _iter_path_params
-
     names, tokens = [], []
     end = 0
     for match, name, _ in _iter_path_params(path):

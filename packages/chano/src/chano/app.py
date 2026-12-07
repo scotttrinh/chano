@@ -9,31 +9,45 @@ import mimetypes
 import re
 import sys
 import traceback
-import unicodedata
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
     Callable,
-    Iterator,
     Mapping,
     Sequence,
 )
 from contextvars import ContextVar
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from chano._primitives import handle_noop_lifespan, parse_boundary_segment
+from chano._boundary import (
+    Boundary as Boundary,
+)
+from chano._boundary import (
+    Bundle as Bundle,
+)
+from chano._boundary import (
+    CallNext as CallNext,
+)
+from chano._boundary import (
+    Guard as Guard,
+)
+from chano._boundary import (
+    Recover as Recover,
+)
+from chano._boundary import (
+    Wrap as Wrap,
+)
+from chano._paths import _compile_path, _iter_path_params
+from chano._primitives import handle_noop_lifespan
 from chano._typing import recover_matches, recover_name, recover_param
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.layouts import (
     BoundLayout,
-    Layout,
     apply_layouts,
     apply_layouts_to_response,
     bind_layout,
 )
-from chano.module_config import _FunctionSettings
 from chano.openapi import openapi_info, openapi_schema, swagger_html
 from chano.params import (
     BodyDecoder,
@@ -64,48 +78,14 @@ from chano.responses import (
 from chano.security import CrossOrigin
 from chano.status import MethodNotAllowed, NotAcceptable, NotFound
 
-_PATH_PARAM = re.compile(r"\{([^{}:]+)(?::(path))?\}")
+if TYPE_CHECKING:
+    from chano.queues import LoadedQueue
+    from chano.schedules import LoadedSchedule
 
-type CallNext = Callable[[Request], Awaitable[Response]]
-type Guard = Callable[..., object]
-type Recover = Callable[[Request, Any], Response | Awaitable[Response]]
-type Wrap = Callable[[Request, CallNext], Awaitable[Response]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 AfterBackend = Literal["local", "wait_until"]
 
 _AFTER_BACKENDS = ("local", "wait_until")
-
-
-@dataclass(frozen=True, init=False)
-class Bundle(_FunctionSettings):
-    """Shared resources for bundled routes; duration takes seconds or a timedelta."""
-
-
-@dataclass(frozen=True)
-class Boundary:
-    """Folder-scoped guards, recover, wrap, layouts, cross-origin, bundling,
-    and optional URL segment override."""
-
-    guards: Sequence[Guard] = ()
-    recover: Sequence[Recover] = ()
-    wrap: Sequence[Wrap] = ()
-    layouts: Sequence[Layout] = ()
-    cross_origin: CrossOrigin | None = None
-    bundle: bool | Bundle | None = None
-    segment: str | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "guards", tuple(self.guards))
-        object.__setattr__(self, "recover", tuple(self.recover))
-        object.__setattr__(self, "wrap", tuple(self.wrap))
-        object.__setattr__(self, "layouts", tuple(self.layouts))
-        if self.bundle is not None and not isinstance(self.bundle, (bool, Bundle)):
-            raise TypeError(
-                "invalid `bundle` in Boundary: expected bool, Bundle, or None, "
-                f"got {self.bundle!r}"
-            )
-        if self.segment is not None:
-            parse_boundary_segment(self.segment)
 
 
 class _AfterState:
@@ -317,23 +297,26 @@ def _wrap(wrapper: Wrap, call_next: CallNext) -> CallNext:
     return call
 
 
-def _iter_path_params(path: str) -> Iterator[tuple[re.Match[str], str, bool]]:
-    for match in _PATH_PARAM.finditer(path):
-        raw_name = match[1]
-        if not raw_name.isidentifier():
-            continue
-        name = unicodedata.normalize("NFKC", raw_name)
-        yield match, name, match[2] is not None
+class _QueueDispatcher(Protocol):
+    def __call__(
+        self,
+        topic: str,
+        payload: Any,
+        /,
+        *,
+        consumer: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Awaitable[Any]: ...
 
 
-def _compile_path(path: str) -> re.Pattern[str]:
-    """``/items/{item_id}`` -> regex; ``{name:path}`` also matches slashes."""
-    regex, position = "", 0
-    for match, name, is_catchall in _iter_path_params(path):
-        regex += re.escape(path[position : match.start()])
-        regex += f"(?P<{name}>{'.+' if is_catchall else '[^/]+'})"
-        position = match.end()
-    return re.compile(regex + re.escape(path[position:]))
+class _ScheduleRunner(Protocol):
+    def __call__(
+        self,
+        target: str,
+        /,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Awaitable[Any]: ...
 
 
 class Chano:
@@ -378,17 +361,35 @@ class Chano:
         """Each path's compiled layouts, root to leaf."""
         self._mounted_apps: dict[str, ASGIApp] = {}
         """Internal ASGI sub-apps mounted by exact path (excluded from OpenAPI)."""
-        self.queues: tuple[Any, ...] = ()
+        self.queues: tuple[LoadedQueue, ...] = ()
         """Discovered queue consumers attached by ``create_app``."""
-        self.schedules: tuple[Any, ...] = ()
+        self.schedules: tuple[LoadedSchedule, ...] = ()
         """Discovered schedule jobs attached by ``create_app``."""
         self.workflows: tuple[WorkflowConfig, ...] = ()
         """Configured workflow entrypoints from ``[[tool.vercel.workflows]]``."""
-        self._queue_dispatcher: Callable[..., Awaitable[Any]] | None = None
-        self._schedule_runner: Callable[..., Awaitable[Any]] | None = None
+        self._queue_dispatcher: _QueueDispatcher | None = None
+        self._schedule_runner: _ScheduleRunner | None = None
         self._startup_hooks: list[Callable[[], Awaitable[None]]] = []
         self._shutdown_hooks: list[Callable[[], Awaitable[None]]] = []
         self._asset_manifest: Mapping[str, str] | None = None
+
+    def attach_queues(
+        self, queues: Sequence[LoadedQueue], dispatcher: _QueueDispatcher
+    ) -> None:
+        """Attach discovered queue consumers and their local dispatcher."""
+        self.queues = tuple(queues)
+        self._queue_dispatcher = dispatcher
+
+    def attach_schedules(
+        self, schedules: Sequence[LoadedSchedule], runner: _ScheduleRunner
+    ) -> None:
+        """Attach discovered schedule jobs and their local runner."""
+        self.schedules = tuple(schedules)
+        self._schedule_runner = runner
+
+    def attach_asset_manifest(self, manifest: Mapping[str, str]) -> None:
+        """Set the deployed asset manifest used when serving requests."""
+        self._asset_manifest = manifest
 
     def on_startup(self, hook: Callable[[], Awaitable[None]]) -> None:
         """Register an async hook invoked on ASGI ``lifespan.startup``."""

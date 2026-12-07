@@ -43,7 +43,7 @@ from chano.responses import (
 )
 
 if TYPE_CHECKING:
-    from chano.app import Boundary
+    from chano._boundary import Boundary
 
 _ERROR_VIEW_ATTR = "__chano_error_view__"
 _ERROR_MEDIA_TYPE_ATTR = "__chano_error_media_type__"

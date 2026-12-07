@@ -174,6 +174,8 @@ app = Chano(body_decoders=[BytesDecoder()])
 app.add_route("/upload", upload, ["POST"])
 ```
 
+For bodies shared by multiple parameters, a text-based decoder can also implement `FieldsBodyDecoder` from `chano`. Its async `decode_fields(request, fields)` method receives a mapping from each body field name or alias to its annotation and returns a mapping keyed by those names. Implementing this method tells Chano the values arrive as text: it converts them leniently, such as `"42"` to an `int`, `"true"` to a `bool`, and lists of strings to lists of the annotated element type. A blank string becomes `None` for optional fields that do not accept strings. Single body parameters still use `decode(request, annotation)`.
+
 ### Other input sources
 
 - **Path, query, header, and cookie parameters**: values arrive as strings and are coerced leniently (`strict=False`, for example `"42"` to `int`, `"true"` to `bool`).
