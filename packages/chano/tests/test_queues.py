@@ -523,13 +523,14 @@ def test_local_queue_dispatch_selects_one_consumer_of_a_shared_topic(
         asyncio.run(app.dispatch_queue("orders", {}, consumer="billing"))
 
 
+@pytest.mark.parametrize("file", [None, "billing/queue.py"], ids=["discovery", "file"])
 def test_deployed_consumer_accepts_plain_posts_but_requires_sdk_for_push(
-    shared_topic_app_dir, monkeypatch
+    shared_topic_app_dir, monkeypatch, file: str | None
 ):
     # Deployed single-consumer ASGI app (simulating vercel-queue absent):
     # plain local POST works, but platform CloudEvent delivery refuses to fake 200.
     simulate_missing_packages(monkeypatch, "vercel.queue")
-    q_app = create_queue_app(shared_topic_app_dir, "_queues/billing")
+    q_app = create_queue_app(shared_topic_app_dir, "_queues/billing", file=file)
     q_client = make_client(q_app)
     assert q_client("POST", "/_queues/billing", json={"id": "o4"}).json() == {
         "billed": "o4"

@@ -197,8 +197,11 @@ def test_build_keeps_schedule_and_http_dependencies_separate(built_schedules):
         assert not (functions / "v1/health.func/_vendor" / package).exists()
 
 
+@pytest.mark.parametrize(
+    "file", [None, "cleanup/schedule.py"], ids=["discovery", "file"]
+)
 def test_schedule_runs_the_same_job_locally_and_as_a_deployed_function(
-    tmp_path: Path, isolated_project_imports: Any
+    tmp_path: Path, isolated_project_imports: Any, file: str | None
 ):
     project = write_project(
         tmp_path,
@@ -236,7 +239,7 @@ def test_schedule_runs_the_same_job_locally_and_as_a_deployed_function(
     assert sync_res == {"sync": True}
 
     # Deployed single-schedule ASGI app accepts POST and GET, rejects DELETE.
-    s_app = create_schedule_app(project / "app", "_schedules/cleanup")
+    s_app = create_schedule_app(project / "app", "_schedules/cleanup", file=file)
     s_client = make_client(s_app)
     assert s_client("POST", "/_schedules/cleanup").json() == {
         "deleted": 25,

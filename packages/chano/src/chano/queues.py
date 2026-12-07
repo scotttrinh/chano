@@ -27,31 +27,21 @@ from typing import Any, cast
 import msgspec
 
 from chano._asgi import handle_noop_lifespan, headers_from_scope, synthetic_post_request
-from chano._discovery import (
-    AppDiscoveryCache,
-    discover_app_files,
-    resolve_app_relpath,
-)
+from chano._discovery import AppDiscoveryCache
 from chano._durations import _whole_units
-from chano._errors import (
-    ProjectError,
-    ProjectNotFoundError,
-    ProjectTypeError,
-    UserError,
-)
-from chano._loader import (
-    ensure_project_root_on_path,
-    load_module,
-    try_import_optional,
-    validate_handler,
-)
+from chano._errors import ProjectError, UserError
+from chano._loader import load_module, try_import_optional
 from chano._pydantic import enc_hook as _pydantic_enc_hook
-from chano.app import (
-    AfterBackend,
-    ASGIApp,
+from chano._triggers import (
     EndpointASGIApp,
-    _after_scope,
+    TriggerKind,
+    create_trigger_app,
+    discover_triggers,
+    invoke_trigger,
+    load_all_triggers,
+    load_trigger,
 )
+from chano.app import AfterBackend, ASGIApp, _after_scope
 from chano.module_config import QueueConfig
 from chano.params import CallPlan
 from chano.requests import Receive, Request, Scope, Send
@@ -112,17 +102,7 @@ def discover_queues(
     app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
 ) -> list[QueueConsumer]:
     """Find all ``queue.py`` consumers under ``app_dir``, sorted deterministically."""
-    resolved_app = Path(app_dir).resolve()
-    return [
-        QueueConsumer(
-            file=file,
-            function=f"{QUEUE_FUNCTION_PREFIX}/{suffix}",
-            app_dir=resolved_app,
-        )
-        for suffix, file in discover_app_files(
-            resolved_app, QUEUE_FILE, label="queue", _cache=_cache
-        )
-    ]
+    return discover_triggers(_QUEUE_KIND, app_dir, cache=_cache)
 
 
 def sanitize_queue_name(name: str) -> str:
@@ -146,29 +126,9 @@ def sanitize_queue_name(name: str) -> str:
 
 
 # @lat: [[platform#Queue delivery]]
-def _read_queue_config(module: ModuleType, file: Path) -> QueueConfig:
-    config = vars(module).get("queue")
-    if not isinstance(config, QueueConfig):
-        raise ProjectTypeError(
-            f"invalid `queue` in {file}: expected QueueConfig, got {config!r}"
-        )
-    return config
-
-
 def load_queue(queue: QueueConsumer) -> LoadedQueue:
     """Import ``queue`` and validate its ``CONSUME`` handler and trigger config."""
-    module = queue.load()
-    handler = validate_handler(
-        module, "CONSUME", queue.file, kind_plural="queue consumers"
-    )
-    config = _read_queue_config(module, queue.file)
-    endpoint = CallPlan.compile(handler, default_source="body")
-    return LoadedQueue(
-        spec=queue,
-        config=config,
-        consumer=sanitize_queue_name(config.consumer),
-        endpoint=endpoint,
-    )
+    return load_trigger(_QUEUE_KIND, queue)
 
 
 def _topic_matches_pattern(pattern: str, topic: str) -> bool:
@@ -199,26 +159,7 @@ def load_all_queues(
 ) -> list[LoadedQueue]:
     """Discover and load every ``queue.py`` under ``app_dir``, rejecting
     duplicate or overlapping topic registrations for the same consumer group."""
-    loaded: list[LoadedQueue] = []
-    by_consumer: dict[str, list[LoadedQueue]] = {}
-    for queue in discover_queues(app_dir, _cache=_cache):
-        item = load_queue(queue)
-        consumer = item.consumer
-        for existing in by_consumer.get(consumer, ()):
-            if existing.config.topic == item.config.topic:
-                raise ProjectError(
-                    f"duplicate queue consumer for topic {item.config.topic!r} "
-                    f"and consumer {consumer!r}: {existing.spec.file} and {queue.file}"
-                )
-            if _topics_overlap(existing.config.topic, item.config.topic):
-                raise ProjectError(
-                    f"overlapping queue topics {existing.config.topic!r} and "
-                    f"{item.config.topic!r} for consumer {consumer!r}: "
-                    f"{existing.spec.file} and {queue.file}"
-                )
-        by_consumer.setdefault(consumer, []).append(item)
-        loaded.append(item)
-    return loaded
+    return load_all_triggers(_QUEUE_KIND, app_dir, cache=_cache)
 
 
 def resolve_queues(
@@ -298,8 +239,7 @@ async def invoke_loaded_queue(
     """Invoke a ``LoadedQueue`` with ``payload`` and local ``after()`` support."""
     body = _encode_payload(payload)
     request = _synthetic_queue_request(loaded, body, headers, topic=topic)
-    async with _after_scope("local"):
-        return await loaded.endpoint.call(request=request)
+    return await invoke_trigger(loaded.endpoint, request)
 
 
 async def invoke_resolved_queues(
@@ -586,8 +526,7 @@ class _BoundQueueASGIApp:
         await self._inner(scope, receive, send)
 
 
-def _build_queue_asgi_app(queue: QueueConsumer, after_backend: AfterBackend) -> ASGIApp:
-    loaded = load_queue(queue)
+def _build_queue_asgi_app(loaded: LoadedQueue, after_backend: AfterBackend) -> ASGIApp:
     queue_module = try_import_optional("vercel.queue")
     if queue_module is not None and hasattr(queue_module, "subscribe"):
         subscriber = _register_vercel_queue_subscriber(
@@ -614,6 +553,63 @@ def _build_queue_asgi_app(queue: QueueConsumer, after_backend: AfterBackend) -> 
     )
 
 
+class _QueueKind:
+    label = "queue"
+    file_name = QUEUE_FILE
+    function_prefix = QUEUE_FUNCTION_PREFIX
+    handler_name = "CONSUME"
+    handler_group = "queue consumers"
+    target = "queue consumer"
+    not_found = QueueNotFoundError
+    config_type = QueueConfig
+    unique_paths = False
+
+    def make_spec(
+        self, name: str, file: Path, function: str, app_dir: Path
+    ) -> QueueConsumer:
+        return QueueConsumer(file=file, function=function, app_dir=app_dir)
+
+    def load(
+        self, spec: QueueConsumer, config: QueueConfig, handler: Callable[..., Any]
+    ) -> LoadedQueue:
+        endpoint = CallPlan.compile(handler, default_source="body")
+        return LoadedQueue(
+            spec=spec,
+            config=config,
+            consumer=sanitize_queue_name(config.consumer),
+            endpoint=endpoint,
+        )
+
+    def validation_group(self, loaded: LoadedQueue) -> str:
+        return loaded.consumer
+
+    def validate_all(
+        self, loaded: LoadedQueue, previous: Sequence[LoadedQueue]
+    ) -> None:
+        topic = loaded.config.topic
+        for existing in previous:
+            other_topic = existing.config.topic
+            if other_topic == topic:
+                raise ProjectError(
+                    f"duplicate queue consumer for topic {topic!r} "
+                    f"and consumer {loaded.consumer!r}: "
+                    f"{existing.spec.file} and {loaded.spec.file}"
+                )
+            if _topics_overlap(other_topic, topic):
+                raise ProjectError(
+                    f"overlapping queue topics {other_topic!r} and "
+                    f"{topic!r} for consumer {loaded.consumer!r}: "
+                    f"{existing.spec.file} and {loaded.spec.file}"
+                )
+
+    asgi_app = staticmethod(_build_queue_asgi_app)
+
+
+_QUEUE_KIND: TriggerKind[QueueConsumer, QueueConfig, LoadedQueue, ASGIApp] = (
+    _QueueKind()
+)
+
+
 def create_queue_app(
     app_dir: str | Path,
     function: str,
@@ -633,24 +629,6 @@ def create_queue_app(
     an ``accept_and_handle`` adapter) so deliveries are accepted, leases are
     renewed, successes are acknowledged, and failures trigger retries.
     """
-    if file is not None:
-        resolved_app = Path(app_dir).resolve()
-        if not resolved_app.is_dir():
-            raise ProjectNotFoundError(f"app directory not found: {resolved_app}")
-        ensure_project_root_on_path(resolved_app)
-        queue_file, _ = resolve_app_relpath(resolved_app, file)
-        return _build_queue_asgi_app(
-            QueueConsumer(
-                file=queue_file,
-                function=function,
-                app_dir=resolved_app,
-            ),
-            after_backend,
-        )
-
-    for queue in discover_queues(app_dir):
-        if queue.function == function:
-            return _build_queue_asgi_app(queue, after_backend)
-    raise QueueNotFoundError(
-        f"no queue consumer for function {function!r} in {app_dir}"
+    return create_trigger_app(
+        _QUEUE_KIND, app_dir, function, file=file, after_backend=after_backend
     )

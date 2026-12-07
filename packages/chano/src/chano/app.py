@@ -20,7 +20,6 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from chano._asgi import handle_noop_lifespan
 from chano._boundary import (
     Boundary as Boundary,
 )
@@ -41,11 +40,10 @@ from chano._boundary import (
 )
 from chano._paths import _compile_path, _iter_path_params
 from chano._pipeline import CompiledRoute, RouteEndpoint, _ErrorScope, serve
-from chano._recovery import ErrorContext, render_not_found, to_response
+from chano._recovery import render_not_found, to_response
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.openapi import openapi_info, openapi_schema, swagger_html
 from chano.params import (
-    _DEFAULT_BODY_DECODERS,
     BodyDecoder,
     CallPlan,
     _is_async,
@@ -59,7 +57,6 @@ from chano.representations import (
 )
 from chano.requests import Receive, Request, Scope, Send
 from chano.responses import (
-    Failure,
     HTMLResponse,
     JSONResponse,
     Response,
@@ -578,60 +575,3 @@ class Chano:
             raise MethodNotAllowed("Method Not Allowed", headers={"allow": "GET, HEAD"})
         media_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
         return Response(file.read_bytes(), media_type=media_type)
-
-
-class EndpointASGIApp:
-    """Single-endpoint ASGI app for private Vercel functions (queues, schedules).
-
-    Accepts any path on ``methods``, runs the ``CallPlan`` with Chano's
-    ``after()`` context, maps raised exceptions with ``to_response()``, and
-    serializes non-``Response`` return values as JSON (or empty 200 for
-    ``None``).
-    """
-
-    def __init__(
-        self,
-        endpoint: CallPlan,
-        *,
-        methods: Sequence[str] = ("POST",),
-        after_backend: AfterBackend = "local",
-    ) -> None:
-        self.after_backend: AfterBackend = _validate_after_backend(after_backend)
-        self.endpoint = endpoint
-        self.methods = tuple(dict.fromkeys(m.upper() for m in methods))
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "lifespan":
-            await handle_noop_lifespan(receive, send)
-            return
-        if scope["type"] != "http":
-            return
-
-        request = Request(scope, receive)
-        async with _after_scope(self.after_backend):
-            try:
-                if request.method not in self.methods:
-                    headers = {"allow": ", ".join(sorted(self.methods))}
-                    raise MethodNotAllowed("Method Not Allowed", headers=headers)
-                result = await self.endpoint.call(request=request)
-                if isinstance(result, Failure):
-                    raise result
-                if isinstance(result, Response):
-                    response = result
-                elif result is None:
-                    response = Response(status_code=200)
-                else:
-                    response = JSONResponse(result)
-            except Exception as exc:
-                response = await to_response(
-                    exc,
-                    ErrorContext(
-                        request=request,
-                        recover=(),
-                        layouts=(),
-                        body_decoders=_DEFAULT_BODY_DECODERS,
-                    ),
-                )
-            await response(
-                request._response_receive, send, include_body=request.method != "HEAD"
-            )

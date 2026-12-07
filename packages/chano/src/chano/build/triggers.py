@@ -30,66 +30,44 @@ from chano.workflows import (
 )
 
 
-def _plan_queue_function(
-    loaded: LoadedQueue, python: str, app_path: Path
+def _plan_trigger_function(
+    loaded: LoadedQueue | LoadedSchedule, python: str, app_path: Path
 ) -> FunctionSpec:
-    config = base_vc_config(python) | function_settings(loaded.config)
-    config["experimentalTriggers"] = [loaded.to_vc_trigger()]
-    user_include = loaded.config.include
-    vercel_queue = normalize_dist_name("vercel-queue")
-    include = tuple(dict.fromkeys((*user_include, vercel_queue)))
-    assert loaded.spec.app_dir is not None
-    rel_file = loaded.spec.file.relative_to(loaded.spec.app_dir).as_posix()
-    return FunctionSpec(
-        name=loaded.spec.function,
-        route=None,
-        entrypoint=QUEUE_ENTRYPOINT_SOURCE.format(
-            function=loaded.spec.function,
+    spec = loaded.spec
+    assert spec.app_dir is not None
+    rel_file = spec.file.relative_to(spec.app_dir).as_posix()
+    app_path_source = app_path_literal(app_path)
+    include = loaded.config.include
+    if isinstance(loaded, LoadedQueue):
+        entrypoint = QUEUE_ENTRYPOINT_SOURCE.format(
+            function=spec.function, file=rel_file, app_path=app_path_source
+        )
+        trigger = loaded.to_vc_trigger()
+        required = (normalize_dist_name("vercel-queue"),)
+        include = tuple(dict.fromkeys((*include, *required)))
+    else:
+        entrypoint = SCHEDULE_ENTRYPOINT_SOURCE.format(
+            function=spec.function,
             file=rel_file,
-            app_path=app_path_literal(app_path),
-        ),
+            app_path=app_path_source,
+            name=loaded.spec.name,
+        )
+        trigger = {"type": SCHEDULE_TRIGGER_TYPE}
+        required = ()
+
+    config = base_vc_config(python) | function_settings(loaded.config)
+    config["experimentalTriggers"] = [trigger]
+    return FunctionSpec(
+        name=spec.function,
+        route=None,
+        entrypoint=entrypoint,
         vc_config=config,
         trace_roots=tuple(
-            dict.fromkeys(
-                (
-                    loaded.spec.file,
-                    *package_init_files(loaded.spec.file, loaded.spec.app_dir),
-                )
-            )
+            dict.fromkeys((spec.file, *package_init_files(spec.file, spec.app_dir)))
         ),
         include=include,
-        required_distributions=(vercel_queue,),
-        source_file=loaded.spec.file,
-    )
-
-
-def _plan_schedule_function(
-    loaded: LoadedSchedule, python: str, app_path: Path
-) -> FunctionSpec:
-    config = base_vc_config(python) | function_settings(loaded.config)
-    config["experimentalTriggers"] = [{"type": SCHEDULE_TRIGGER_TYPE}]
-    assert loaded.spec.app_dir is not None
-    rel_file = loaded.spec.file.relative_to(loaded.spec.app_dir).as_posix()
-    return FunctionSpec(
-        name=loaded.spec.function,
-        route=None,
-        entrypoint=SCHEDULE_ENTRYPOINT_SOURCE.format(
-            function=loaded.spec.function,
-            file=rel_file,
-            app_path=app_path_literal(app_path),
-            name=loaded.spec.name,
-        ),
-        vc_config=config,
-        trace_roots=tuple(
-            dict.fromkeys(
-                (
-                    loaded.spec.file,
-                    *package_init_files(loaded.spec.file, loaded.spec.app_dir),
-                )
-            )
-        ),
-        include=loaded.config.include,
-        source_file=loaded.spec.file,
+        required_distributions=required,
+        source_file=spec.file,
     )
 
 
@@ -110,42 +88,29 @@ def _plan_workflow_functions(
         normalize_dist_name("vercel-queue"),
     )
 
+    entrypoint = WORKFLOW_ENTRYPOINT_SOURCE.format(
+        imports=imports, entrypoints=entrypoints
+    )
     specs: list[FunctionSpec] = []
-    if flow_triggers:
-        flow_config = base_vc_config(python)
-        flow_config["maxDuration"] = _whole_units(
-            WORKFLOW_FLOW_MAX_DURATION, "max_duration"
+    for name, max_duration, triggers in (
+        (WORKFLOW_FLOW_FUNCTION, WORKFLOW_FLOW_MAX_DURATION, flow_triggers),
+        (WORKFLOW_STEP_FUNCTION, WORKFLOW_STEP_MAX_DURATION, step_triggers),
+    ):
+        if not triggers:
+            continue
+        config = base_vc_config(python)
+        config["maxDuration"] = (
+            max_duration
+            if isinstance(max_duration, str)
+            else _whole_units(max_duration, "max_duration")
         )
-        flow_config["experimentalTriggers"] = flow_triggers
+        config["experimentalTriggers"] = triggers
         specs.append(
             FunctionSpec(
-                name=WORKFLOW_FLOW_FUNCTION,
+                name=name,
                 route=None,
-                entrypoint=WORKFLOW_ENTRYPOINT_SOURCE.format(
-                    imports=imports,
-                    entrypoints=entrypoints,
-                ),
-                vc_config=flow_config,
-                trace_roots=trace_roots,
-                include=required,
-                required_distributions=required,
-                source_file=primary_source,
-            )
-        )
-
-    if step_triggers:
-        step_config = base_vc_config(python)
-        step_config["maxDuration"] = WORKFLOW_STEP_MAX_DURATION
-        step_config["experimentalTriggers"] = step_triggers
-        specs.append(
-            FunctionSpec(
-                name=WORKFLOW_STEP_FUNCTION,
-                route=None,
-                entrypoint=WORKFLOW_ENTRYPOINT_SOURCE.format(
-                    imports=imports,
-                    entrypoints=entrypoints,
-                ),
-                vc_config=step_config,
+                entrypoint=entrypoint,
+                vc_config=config,
                 trace_roots=trace_roots,
                 include=required,
                 required_distributions=required,
@@ -173,8 +138,10 @@ def plan_triggers(
     queues = tuple(load_all_queues(layout.app_dir, _cache=discovery_cache))
     schedules = tuple(load_all_schedules(layout.app_dir, _cache=discovery_cache))
     functions = (
-        *(_plan_queue_function(queue, python, layout.app_path) for queue in queues),
-        *(_plan_schedule_function(job, python, layout.app_path) for job in schedules),
+        *(
+            _plan_trigger_function(trigger, python, layout.app_path)
+            for trigger in (*queues, *schedules)
+        ),
         *_plan_workflow_functions(workflows, layout.project_dir, python),
     )
     schedules_config = tuple(
