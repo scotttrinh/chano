@@ -11,6 +11,7 @@ from chano import (
     Bundle,
     CallNext,
     Depends,
+    GenericRepresentation,
     HTTPBearer,
     MultipartBodyDecoder,
     Prerender,
@@ -364,3 +365,30 @@ def invalid_upload(file: Upload) -> str:
 
 invalid_uploads: list[Upload] = [b"not an Upload"]  # type-error
 invalid_decoder = MultipartBodyDecoder(max_parts="many")  # type-error
+
+
+def shape_other(data: OtherModel) -> dict[str, OtherModel]:
+    return {"data": data}
+
+
+Representation("application/json", other_page, shape=shape_other)  # type-error
+
+
+@Representation("application/json", shape=shape_other)  # type-error
+async def neg_shape_payload() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+def to_document[X](data: X) -> dict[str, X]:
+    return {"data": data}
+
+
+represent_document = GenericRepresentation(
+    "application/vnd.document+json", shape=to_document
+)
+
+
+@represent_html(other_page)  # type-error
+@represent_document
+async def neg_envelope_masks_nothing() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import inspect
+import operator
 import re
 import types
 from collections.abc import (
@@ -31,7 +33,7 @@ from typing import (
     overload,
 )
 
-from chano._typing import type_key, union_members, unwrap
+from chano._typing import substitute_typevars, type_key, union_members, unwrap
 from chano.responses import (
     Failure,
     Outcome,
@@ -101,6 +103,14 @@ class View[T](Protocol):
     ) -> Renderable | Awaitable[Renderable]: ...
 
 
+class Shape[T, U](Protocol):
+    """A sync or async transform of a handler's success payload into JSON data."""
+
+    def __call__(
+        self, payload: T, /, *args: Any, **kwargs: Any
+    ) -> U | Awaitable[U]: ...
+
+
 type _SuccessOrFailure[T] = (
     Outcome[T] | Accepted[None] | NoContent | NotModified | SeeOther | Failure[Any]
 )
@@ -120,16 +130,39 @@ class Representation[T]:
     media_type: str
     name: str
     view: View[T] | None
+    shape: Shape[T, Any] | None
 
+    @overload
     def __init__(
         self,
         media_type: str,
         view: View[T],
         *,
         name: str | None = None,
+    ) -> None: ...
+
+    @overload
+    def __init__[U](
+        self,
+        media_type: str,
+        *,
+        shape: Shape[T, U],
+        name: str | None = None,
+    ) -> None: ...
+
+    def __init__(
+        self,
+        media_type: str,
+        view: View[T] | None = None,
+        *,
+        shape: Shape[T, Any] | None = None,
+        name: str | None = None,
     ) -> None:
+        if (view is None) == (shape is None):
+            raise TypeError("Representation requires exactly one of view and shape")
         self.media_type = _normalize_media_type(media_type)
         self.view = view
+        self.shape = shape
         self.name = name if name is not None else _default_name(self.media_type)
 
     @overload
@@ -152,12 +185,60 @@ class Representation[T]:
         return SelectedRepresentation(media_type=self.media_type, name=self.name)
 
 
+class GenericRepresentation(Representation[Any]):
+    """Base for reusable polymorphic representations, such as generic envelopes.
+
+    The callable must accept every payload type the decorator is used with. The
+    handler binds the payload type at decoration, not at construction.
+    """
+
+    @overload
+    def __call__[**P, T](
+        self,
+        fn: Callable[P, Coroutine[Any, Any, _SuccessOrFailure[T]]],
+    ) -> Callable[P, Coroutine[Any, Any, _SuccessOrFailure[T]]]: ...
+
+    @overload
+    def __call__[**P, T](
+        self,
+        fn: Callable[P, _SuccessOrFailure[T]],
+    ) -> Callable[P, _SuccessOrFailure[T]]: ...
+
+    def __call__(self, fn: Any) -> Any:
+        return super().__call__(fn)
+
+
 @dataclass(frozen=True, slots=True)
 class BoundRepresentation:
-    """A declared representation with its compiled view ``Endpoint`` (if any)."""
+    """A declared representation with its compiled renderer (if any)."""
 
     declared: Representation[Any]
     view_endpoint: Endpoint | None = None
+    shape_endpoint: Endpoint | None = None
+
+    @property
+    def renderer(self) -> Endpoint | None:
+        return self.view_endpoint or self.shape_endpoint
+
+    def serialized_type(self, payload_type: Any) -> Any:
+        """Return the wire type for this payload, including generic envelopes."""
+        if self.view_endpoint is not None:
+            return str
+        if self.shape_endpoint is None:
+            return payload_type
+        sig = inspect.signature(self.shape_endpoint.func, eval_str=True)
+        parameters = iter(sig.parameters.values())
+        mapping: dict[Any, Any] = {}
+        if (first := next(parameters, None)) is not None:
+            _bind_shape_typevars(first.annotation, payload_type, mapping)
+        options = tuple(
+            member
+            for member in _shape_return_members(
+                substitute_typevars(sig.return_annotation, mapping)
+            )
+            if not _is_failure_type(member)
+        )
+        return functools.reduce(operator.or_, options) if options else Any
 
     @property
     def media_type(self) -> str:
@@ -240,6 +321,7 @@ class _ViewlessRepresentation(Representation[Any]):
         self.media_type = media_type
         self.name = name
         self.view = None
+        self.shape = None
 
 
 represent_html = representation("text/html")
@@ -719,51 +801,133 @@ def _handler_payload_types(fn: Callable[..., Any]) -> tuple[Any, ...]:
     return tuple(payloads)
 
 
+def _bind_shape_typevars(
+    pattern: Any,
+    actual: Any,
+    mapping: dict[Any, Any],
+    seen: frozenset[tuple[Any, Any]] = frozenset(),
+) -> None:
+    """Bind variables in a shape's input against the actual payload type."""
+    pattern = unwrap(pattern)
+    if isinstance(pattern, TypeVar):
+        # Keep the payload's metadata when it fills a generic slot.
+        previous = mapping.get(pattern)
+        mapping[pattern] = previous | actual if previous is not None else actual
+        return
+    actual = unwrap(actual)
+    if not get_args(pattern):
+        return
+    key = (type_key(pattern), type_key(actual))
+    if key in seen:
+        return
+    seen = seen | {key}
+    pattern_origin, actual_origin = get_origin(pattern), get_origin(actual)
+    if actual_origin in (Union, types.UnionType):
+        for member in get_args(actual):
+            _bind_shape_typevars(pattern, member, mapping, seen)
+    elif pattern_origin in (Union, types.UnionType):
+        candidates = get_args(pattern)
+        # Prefer the matching structure over a bare type variable or broader type.
+        match = next(
+            (
+                p
+                for p in candidates
+                if (get_origin(p) or p) == (actual_origin or actual)
+            ),
+            None,
+        )
+        if match is None:
+            match = next((p for p in candidates if _is_assignable(actual, p)), None)
+        if match is not None:
+            _bind_shape_typevars(match, actual, mapping, seen)
+    elif _is_assignable(actual, pattern):
+        actual_args = get_args(actual)
+        pattern_args = get_args(pattern)
+        if len(actual_args) == len(pattern_args):
+            for p, a in zip(pattern_args, actual_args, strict=True):
+                _bind_shape_typevars(p, a, mapping, seen)
+
+
+def _shape_return_members(annotation: Any) -> Iterator[Any]:
+    if annotation is inspect.Signature.empty:
+        yield Any
+        return
+    for member in union_members(annotation):
+        # A synchronous shape can return an awaitable, too.
+        inner = unwrap(member)
+        if get_origin(inner) in (Awaitable, Coroutine):
+            yield from _shape_return_members(get_args(inner)[-1])
+        else:
+            yield type(None) if member is None else member
+
+
+def _is_failure_type(annotation: Any) -> bool:
+    inner = unwrap(annotation)
+    cls = get_origin(inner) or inner
+    return isinstance(cls, type) and issubclass(cls, Failure)
+
+
+def _is_markup_type(annotation: Any) -> bool:
+    inner = unwrap(annotation)
+    cls = get_origin(inner) or inner
+    return (
+        isinstance(cls, type)
+        and cls is not Any
+        and not _is_failure_type(cls)
+        and (issubclass(cls, (Rendered, Response)) or hasattr(cls, "__html__"))
+    )
+
+
 def check_route_representations(
     fn: Callable[..., Any],
     *,
     route_file: Path | str,
     method: str,
 ) -> None:
-    """Verify each representation view's first parameter accepts the handler's
-    annotated success payload type(s)."""
+    """Validate representations against their renderer and handler annotations."""
     reps = declared_representations(fn)
-    if not any(rep.view is not None for rep in reps):
+    if not any(rep.view is not None or rep.shape is not None for rep in reps):
         return
     payload_types = _handler_payload_types(fn)
-    if not payload_types:
-        return
-    payload_desc = " | ".join(_format_type(tp) for tp in payload_types)
     for rep in reps:
-        if rep.view is None:
+        renderer = rep.shape if rep.shape is not None else rep.view
+        if renderer is None:
             continue
         try:
-            sig = inspect.signature(rep.view, eval_str=True)
+            sig = inspect.signature(renderer, eval_str=True)
         except (NameError, TypeError, ValueError):
             continue
-        params = list(sig.parameters.values())
-        if not params:
-            continue
-        first = params[0]
-        if first.kind not in (
-            inspect.Parameter.POSITIONAL_ONLY,
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            inspect.Parameter.VAR_POSITIONAL,
+        label = "shape" if rep.shape is not None else "view"
+        module = getattr(renderer, "__module__", type(renderer).__module__)
+        qualname = getattr(renderer, "__qualname__", repr(renderer))
+        context = (
+            f"route {route_file} ({method}): representation {rep.media_type!r} "
+            f"{label} {f'{module}.{qualname}'!r}"
+        )
+        if rep.shape is not None and any(
+            _is_markup_type(member)
+            for member in _shape_return_members(sig.return_annotation)
         ):
-            continue
-        if first.annotation is inspect.Parameter.empty:
+            raise TypeError(
+                f"{context} must return JSON data, not markup or a Response; "
+                "use view= for markup"
+            )
+        first = next(iter(sig.parameters.values()), None)
+        if (
+            first is None
+            or first.kind
+            not in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.VAR_POSITIONAL,
+            )
+            or first.annotation is inspect.Parameter.empty
+        ):
             continue
         expected = _strip_annotated(first.annotation)
         if any(not _is_assignable(actual, expected) for actual in payload_types):
-            view_module = getattr(rep.view, "__module__", type(rep.view).__module__)
-            view_qualname = getattr(
-                rep.view,
-                "__qualname__",
-                getattr(rep.view, "__name__", repr(rep.view)),
-            )
-            view_name = f"{view_module}.{view_qualname}"
+            payload_desc = " | ".join(_format_type(tp) for tp in payload_types)
             raise TypeError(
-                f"route {route_file} ({method}): representation {rep.media_type!r} "
-                f"view {view_name!r} expects {_format_type(expected)}, "
+                f"{context} expects {_format_type(expected)}, "
                 f"but handler returns {payload_desc}"
             )

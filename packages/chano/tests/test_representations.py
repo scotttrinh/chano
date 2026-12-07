@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import httpx
 import msgspec
 import pytest
 from hypothesis import example, given
@@ -32,6 +35,7 @@ from chano import (
     represent_markdown,
     representation,
 )
+from chano.build import build
 from chano.status import (
     OK,
     Accepted,
@@ -41,7 +45,7 @@ from chano.status import (
     NotModified,
     SeeOther,
 )
-from tests.helpers import make_client
+from tests.helpers import HOST_PYTHON, REPO_ROOT, invoke, make_client, project
 
 BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
@@ -626,3 +630,294 @@ def test_mixed_return_negotiates_the_value_and_passes_raw_responses_through():
     )
     rejected = client("GET", "/mixed", headers={"accept": "text/plain"})
     assert (rejected.status_code, rejected.headers["vary"]) == (406, "Accept")
+
+
+_SHAPED_MEDIA_TYPE = "application/vnd.example+json"
+
+
+@pytest.fixture
+def shaped_project(tmp_path, isolated_project_imports):
+    return project(
+        tmp_path,
+        {
+            "pyproject.toml": f"""
+                [project]
+                name = "shaped-fixture"
+                version = "0"
+                requires-python = ">=3.13"
+                dependencies = ["chano"]
+
+                [tool.uv.sources]
+                chano = {{path = {json.dumps(str(REPO_ROOT / "packages/chano"))}}}
+            """,
+            "app/boundary.py": """
+                from chano import Boundary, Layout
+
+                def shell(content: str) -> str:
+                    raise AssertionError("a layout must not run for JSON data")
+
+                boundary = Boundary(layouts=(
+                    Layout(shell, media_type="application/vnd.example+json"),
+                ))
+            """,
+            "app/items/route.py": """
+                from __future__ import annotations
+
+                from typing import Annotated
+                from msgspec import Struct
+                from chano import Depends, GenericRepresentation, Query, Request
+                from chano.status import Created, NoContent, NotFound
+
+                class Item(Struct):
+                    id: int
+
+                class ItemCreated(Created[Item]):
+                    media_type = "application/vnd.original+json"
+
+                class Document[T](Struct):
+                    data: T
+                    label: str
+
+                def ticket(request: Request) -> int:
+                    request.scope["ticket"] = request.scope.get("ticket", 0) + 1
+                    return request.scope["ticket"]
+
+                async def to_document[X](
+                    data: X,
+                    request: Request,
+                    number: int = Depends(ticket),
+                    label: Annotated[str, Query(alias="client-label")] = "default",
+                ) -> Document[X] | NotFound:
+                    if not label:
+                        return NotFound("empty label")
+                    return Document(data, f"{request.path}:{label}:{number}")
+
+                represent_document = GenericRepresentation(
+                    "application/vnd.example+json", shape=to_document,
+                )
+
+                @represent_document
+                def GET(empty: bool = False, number: int = Depends(ticket)) -> (
+                    ItemCreated | NoContent
+                ):
+                    if empty:
+                        return NoContent()
+                    result = ItemCreated(Item(number), headers={
+                        "location": "/items/1", "content-type": "text/plain",
+                    })
+                    result.set_cookie("first", "1")
+                    result.set_cookie("second", "2")
+                    return result
+            """,
+            "app/plain/route.py": """
+                from chano.status import NotFound
+                from app.items.route import Item, represent_document
+
+                @represent_document
+                def GET(missing: bool = False) -> Item | NotFound:
+                    return NotFound("gone") if missing else Item(3)
+            """,
+            "app/list/route.py": """
+                from __future__ import annotations
+
+                from typing import TypeVar
+                from chano import GenericRepresentation
+                from chano.status import OK
+                from app.items.route import Document, Item
+
+                X = TypeVar("X")
+
+                def to_document(data: list[X]) -> Document[list[X]]:
+                    return Document(data, "list")
+
+                @GenericRepresentation(
+                    "application/vnd.example+json", shape=to_document,
+                )
+                def GET() -> OK[list[Item]]:
+                    return OK([Item(5)])
+            """,
+            "app/string/item_id_/route.py": """
+                from chano import Representation
+                from chano.status import OK
+
+                def to_string(data: int, item_id: int) -> str:
+                    return f"Item {item_id}: {data}"
+
+                @Representation("application/vnd.example+json", shape=to_string)
+                def GET() -> OK[int]:
+                    return OK(3)
+            """,
+        },
+    )
+
+
+@pytest.mark.parametrize("mode", ["dev", pytest.param("built", marks=pytest.mark.slow)])
+def test_structured_representations(shaped_project, mode):
+    headers = {"accept": _SHAPED_MEDIA_TYPE}
+    if mode == "dev":
+        client = make_client(create_app(shaped_project / "app"))
+        schema = client("GET", "/openapi.json").json()
+
+        def request(path, *, function=None):
+            return client("GET", path, headers=headers)
+    else:
+        subprocess.run(["uv", "lock"], cwd=shaped_project, check=True)
+        output = build(shaped_project, python=HOST_PYTHON, platform=None)
+        schema = json.loads((output / "static/openapi.json").read_bytes())
+
+        def request(path, *, function=None):
+            route = function or path.partition("?")[0].lstrip("/")
+            result = invoke(output, route, path, headers=headers)
+            return httpx.Response(
+                result["statusCode"],
+                headers=[
+                    (k, v) for k, values in result["headers"].items() for v in values
+                ],
+                content=result["body"],
+            )
+
+    created = request("/items?client-label=web")
+    assert created.status_code == 201
+    assert created.json() == {"data": {"id": 1}, "label": "/items:web:1"}
+    assert created.headers["content-type"] == _SHAPED_MEDIA_TYPE
+    assert created.headers["location"] == "/items/1"
+    assert int(created.headers["content-length"]) == len(created.content)
+    assert created.headers.get_list("set-cookie") == [
+        "first=1; HttpOnly; Path=/; SameSite=Lax; Secure",
+        "second=2; HttpOnly; Path=/; SameSite=Lax; Secure",
+    ]
+
+    empty = request("/items?empty=true&client-label=")
+    assert (empty.status_code, empty.content) == (204, b"")
+    failed_shape = request("/items?client-label=")
+    assert (failed_shape.status_code, failed_shape.json()) == (
+        404,
+        {"detail": "empty label"},
+    )
+    assert request("/plain").json() == {"data": {"id": 3}, "label": "/plain:default:1"}
+    failed_handler = request("/plain?missing=true")
+    assert (failed_handler.status_code, failed_handler.json()) == (
+        404,
+        {"detail": "gone"},
+    )
+    assert request("/list").json() == {"data": [{"id": 5}], "label": "list"}
+    string = request("/string/42?item_id=99", function="string/[item_id]")
+    assert string.status_code == 200
+    assert (string.headers["content-type"], string.content) == (
+        _SHAPED_MEDIA_TYPE,
+        b'"Item 42: 3"',
+    )
+    invalid = request("/string/not-an-int?item_id=99", function="string/[item_id]")
+    assert invalid.status_code == 422
+
+    def responses(path):
+        return schema["paths"][path]["get"]["responses"]
+
+    def shaped_schema(path, status):
+        content = responses(path)[status]["content"]
+        assert list(content) == [_SHAPED_MEDIA_TYPE]
+        return content[_SHAPED_MEDIA_TYPE]["schema"]
+
+    def component(ref):
+        return schema["components"]["schemas"][ref["$ref"].rsplit("/", 1)[-1]]
+
+    item_document = shaped_schema("/items", "201")
+    assert shaped_schema("/plain", "200") == item_document
+    item = component(item_document)["properties"]["data"]
+    assert component(item)["properties"]["id"] == {"type": "integer"}
+    assert component(shaped_schema("/list", "200"))["properties"]["data"] == {
+        "type": "array",
+        "items": item,
+    }
+    path = "/string/{item_id}"
+    assert shaped_schema(path, "200") == {"type": "string"}
+    assert schema["paths"][path]["get"]["parameters"] == [
+        {
+            "name": "item_id",
+            "in": "path",
+            "required": True,
+            "schema": {"type": "integer"},
+        }
+    ]
+    assert "422" in responses(path)
+    assert "content" not in responses("/items")["204"]
+    assert list(responses("/plain")["404"]["content"]) == ["application/json"]
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "Rendered",
+        "SupportsHtml",
+        "Markup",
+        "Response",
+        "str | Rendered",
+        "Awaitable[Response]",
+    ],
+)
+def test_shape_rejects_markup_annotation_at_load(
+    tmp_path, isolated_project_imports, annotation
+):
+    project(
+        tmp_path,
+        {
+            "app/route.py": f"""
+            from collections.abc import Awaitable
+            from chano import Rendered, Representation, Response, SupportsHtml
+            from chano.status import NoContent
+
+            class Markup(str):
+                def __html__(self) -> str:
+                    return self
+
+            def shape(data: int) -> {annotation}:
+                raise AssertionError("validated without running the shape")
+
+            @Representation("application/json", shape=shape)
+            def GET() -> NoContent:
+                return NoContent()
+        """
+        },
+    )
+    with pytest.raises(
+        TypeError,
+        match=r"representation 'application/json' shape .*must return JSON data",
+    ):
+        create_app(tmp_path / "app")
+
+
+def test_shape_accepts_any_annotation():
+    def shape(data: Item) -> Any:
+        return {"id": data.id}
+
+    @Representation("application/json", shape=shape)
+    def handler() -> OK[Item]:
+        return OK(Item(7, "widget"))
+
+    app = Chano()
+    app.add_route("/", handler, ["GET"])
+    assert make_client(app)("GET", "/").json() == {"id": 7}
+
+
+def test_shape_rejects_mismatched_payload_at_registration():
+    def shape(data: str) -> list[str]:
+        return [data]
+
+    @Representation("application/json", shape=shape)  # ty: ignore[no-matching-overload]
+    def handler() -> OK[int]:
+        return OK(7)
+
+    with pytest.raises(
+        TypeError, match=r"shape .*expects str, but handler returns int"
+    ):
+        Chano().add_route("/", handler, ["GET"])
+
+
+def test_representation_requires_exactly_one_renderer():
+    def shape(data: Item) -> dict[str, int]:
+        return {"id": data.id}
+
+    with pytest.raises(TypeError, match="exactly one of view and shape"):
+        Representation("application/json")  # ty: ignore[no-matching-overload]
+    with pytest.raises(TypeError, match="exactly one of view and shape"):
+        Representation("application/json", item_html, shape=shape)  # ty: ignore[no-matching-overload]

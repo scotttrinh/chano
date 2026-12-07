@@ -231,6 +231,7 @@
       "h1": "Representations and layouts",
       "headings": [
         "h2#serve-html-and-json-at-the-same-url",
+        "h2#shape-json-with-a-reusable-envelope",
         "h2#wrap-a-full-page-omit-the-shell-for-a-partial-request",
         "h2#build-and-link-static-assets",
         "h2#cache-a-single-public-representation"
@@ -249,10 +250,11 @@
           "/guides/deploying-to-vercel"
         ]
       ],
-      "prose_sha256": "d70b51b310671aaaff3105563b1210c17d006d91607f371e585e0644975e7176",
+      "prose_sha256": "2f302ac58a19baffd2feac911b2784f03913dd03af35096f335814cb7b88b590",
       "code_sha256": [
         "00f096f1aef9858a9ff8995caf43ef53fd8ee1faa9957c8eefb70b45301109a9",
         "2c0c5fdb5408534097669d0c1d6aed547da111e27fb670089af78a48700a5dff",
+        "e7daaacb4b227f2403caa0e7a35d9b822666ebafd79bf9f344c8ac1f11d8f6c9",
         "fe6aa7fa8c2dc556659dea514e3690f8c98d7d658f85be72ac3057acfa3021a9",
         "e66f7cafaf7f92de405d0c20ab12da59d9507ae088d99ae4478c994cd99f9813",
         "3fc2d0057996b99eab0940d71b3ebbce07a33a31b59f8bbae12c346b5cf6a84e"

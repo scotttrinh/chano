@@ -42,6 +42,40 @@ Use `@represent_markdown(view)` for Markdown or `representation("text/csv")(view
 
 For an error page, import `recover_view` from `chano` and register `Boundary(recover=[recover_view("text/html", error_view)])`. The error view receives the `Failure`, shares dependencies with the handler, and can supply layout metadata. The hook runs only for the selected media type and preserves the failure’s status and cookies. `chano_htmx.html_error_recover(error_view)` is the HTML shorthand.
 
+## Shape JSON with a reusable envelope
+
+Use `Representation(media_type, shape=...)` when a client needs a different JSON structure, not pre-rendered text. A shape receives the successful payload and can be sync or async. It can take a `Request` or use `Depends` and `Query` like a handler. Chano encodes the returned value, preserves the outcome’s status, headers, and cookies, and uses the representation’s media type. Layouts never wrap shaped responses. A returned `Failure` goes through error recovery instead.
+
+Pass exactly one of `view` and `shape`. A `str` returned by a shape becomes a JSON string, while a `str` returned by a view is sent as text. Shapes must return data, not `Rendered`, HTML-safe objects, or a `Response`.
+
+For a package that supplies an envelope for any payload, build the decorator with `GenericRepresentation`. It binds the payload type when applied to a handler, so type checking still catches a mismatched view stacked above it:
+
+```python
+from chano import GenericRepresentation
+from chano.status import OK
+from msgspec import Struct
+
+
+class Document[T](Struct):
+    data: T
+
+
+def to_document[T](data: T) -> Document[T]:
+    return Document(data)
+
+
+represent_document = GenericRepresentation(
+    "application/vnd.example+json", shape=to_document
+)
+
+
+@represent_document
+def GET() -> OK[str]:
+    return OK("Ada")
+```
+
+This route returns `{"data":"Ada"}`; `/openapi.json` documents the schema for `Document[str]` under `application/vnd.example+json`. If the shape only accepts one payload type, use `Representation` instead so the type checker can enforce that constraint.
+
 ## Wrap a full page; omit the shell for a partial request
 
 A `boundary.py` applies to the routes below it. For ordinary HTML, `Boundary(layouts=(Layout(shell),))` wraps the HTML view; nested shells wrap from the innermost boundary out. JSON is unaffected. With the optional `chano-htmx` package, use its `layout()` helper instead to let HTMX 4 request headers choose a document or fragment:

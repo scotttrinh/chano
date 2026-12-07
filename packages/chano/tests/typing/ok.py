@@ -17,6 +17,7 @@ from chano import (
     Depends,
     ErrorDetail,
     FieldsBodyDecoder,
+    GenericRepresentation,
     HTTPBearer,
     Layout,
     LayoutMatch,
@@ -32,6 +33,7 @@ from chano import (
     RouteConfig,
     ScheduleConfig,
     ServerSentEvent,
+    Shape,
     SSEResponse,
     StreamingResponse,
     SupportsHtml,
@@ -477,3 +479,32 @@ multipart_decoder: FieldsBodyDecoder = MultipartBodyDecoder(max_parts=4)
 body_decoder: BodyDecoder = multipart_decoder
 multipart_app = Chano(body_decoders=[body_decoder])
 multipart_app.add_route("/upload", upload_files, ["POST"])
+
+
+async def shape_incidents(data: IncidentList) -> Document[IncidentList]:
+    return Document(data)
+
+
+incident_shape: Shape[IncidentList, Document[IncidentList]] = shape_incidents
+
+
+def to_document[X](data: X) -> Document[X]:
+    return Document(data)
+
+
+represent_document = GenericRepresentation(
+    "application/vnd.document+json", shape=to_document
+)
+
+
+@Representation("application/vnd.incidents+json", shape=incident_shape)
+@represent_document
+@represent_html(incidents_page)
+def shaped_incidents(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_document
+async def async_shaped_incidents(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))

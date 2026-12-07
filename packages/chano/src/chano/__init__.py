@@ -25,9 +25,11 @@ from chano.params import (
 )
 from chano.queues import invoke_queue
 from chano.representations import (
+    GenericRepresentation,
     Rendered,
     Representation,
     SelectedRepresentation,
+    Shape,
     SupportsHtml,
     View,
     represent_html,
@@ -71,6 +73,7 @@ __all__ = [
     "ErrorDetail",
     "Failure",
     "FieldsBodyDecoder",
+    "GenericRepresentation",
     "Geo",
     "Guard",
     "HTMLResponse",
@@ -99,6 +102,7 @@ __all__ = [
     "ScheduleConfig",
     "SelectedRepresentation",
     "ServerSentEvent",
+    "Shape",
     "StreamingResponse",
     "SupportsHtml",
     "UnsupportedMediaType",

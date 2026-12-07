@@ -6,13 +6,21 @@ A representation chooses how to encode the handler’s result; a layout chooses 
 
 [[packages/chano/src/chano/representations.py#declared_representations|Undecorated handlers]] offer JSON unless their success annotation is raw-response-only. Explicit declarations replace that default: a route offering HTML and JSON must declare both.
 
-A [[packages/chano/src/chano/representations.py#Representation|representation]] pairs a media type with a view and is itself a handler decorator. [[packages/chano/src/chano/representations.py#representation|Factories]] let apps reuse a media type across views. Stack decorators to offer multiple formats, with the most preferred at the top.
+A [[packages/chano/src/chano/representations.py#Representation|representation]] pairs a media type with either a view or a shape and is itself a handler decorator. [[packages/chano/src/chano/representations.py#representation|Factories]] let apps reuse a media type across views. Stack decorators to offer multiple formats, with the most preferred at the top.
 
 [[packages/chano/src/chano/representations.py#select_representation|Negotiation]] uses the most specific matching `Accept` range for each candidate, then quality and declaration order. Media parameters must match; a requested `charset` is compatible when the candidate has no charset of its own, but cannot override a conflicting one.
 
 If nothing matches, Chano sends 406 before guards, body decoding, or handler side effects. Only a return annotation that explicitly includes a raw `Response` type allows the handler to run on a mismatch. A raw result then bypasses rendering; a value still requires an acceptable representation. Missing annotations, `Any`, and `object` do not opt out.
 
-[[packages/chano/src/chano/app.py#Chano#_render_view_and_layouts|The selected view]] receives the successful payload and can use request dependencies. It changes the body, not the outcome’s status. A [[packages/chano/src/chano/representations.py#Rendered|rendered result]] can add headers and typed metadata for layouts. [[packages/chano/src/chano/routing.py#_add_route|Registration]] checks compatibility between handler payloads, views and ancestor layouts. Failures, bodyless outcomes and raw responses do not pass through success views. Negotiating routes [[packages/chano/src/chano/representations.py#merge_vary|merge `Accept` into `Vary`]] even with a single media type, because the same URL can return either that representation or 406.
+[[packages/chano/src/chano/app.py#Chano#_render_representation|The selected view]] receives the successful payload and can use request dependencies. It changes the body, not the outcome’s status. A [[packages/chano/src/chano/representations.py#Rendered|rendered result]] can add headers and typed metadata for layouts. [[packages/chano/src/chano/representations.py#check_route_representations|Registration]] checks compatibility between handler payloads and their representations; [[packages/chano/src/chano/layouts.py#check_route_layouts|layout checks]] validate view metadata against ancestor layouts. Failures, bodyless outcomes and raw responses do not pass through success views. Negotiating routes [[packages/chano/src/chano/representations.py#merge_vary|merge `Accept` into `Vary`]] even with a single media type, because the same URL can return either that representation or 406.
+
+## Structured response bodies
+
+A [[packages/chano/src/chano/representations.py#Shape|shape]] transforms the successful payload into JSON data. It shares request dependencies with the handler but never invokes layouts.
+
+Markup and raw response annotations are invalid on shapes. A shape returning `str` encodes a JSON string; a view returning `str` sends pre-rendered text. A returned failure enters recovery, and bodyless outcomes bypass the shape.
+
+[[packages/chano/src/chano/representations.py#BoundRepresentation#serialized_type|OpenAPI’s wire type]] comes from the shape’s return annotation, with generic variables bound to the handler’s payload type. [[packages/chano/src/chano/representations.py#GenericRepresentation|The generic decorator base]] lets reusable envelopes bind the payload at decoration time so stacked views stay type-checked.
 
 ## Full document or fragment
 

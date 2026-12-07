@@ -279,21 +279,24 @@ def _add_outcome(
     ):
         return
     fixed_media_type = cls.media_type
-    if (
-        representations
-        and not issubclass(cls, Failure)
-        and (fixed_media_type is None or fixed_media_type == "application/json")
-    ):
+    if representations and not issubclass(cls, Failure):
+        fallback = False
         for rep in representations:
-            if rep.view_endpoint is None:
-                _add_schema(
-                    entry,
-                    rep.media_type,
-                    _schema(content_type, components, mode="serialization"),
-                )
-            else:
-                _add_schema(entry, rep.media_type, {"type": "string"})
-        return
+            if (
+                fixed_media_type not in (None, "application/json")
+                and rep.shape_endpoint is None
+            ):
+                fallback = True
+                continue
+            _add_schema(
+                entry,
+                rep.media_type,
+                _schema(
+                    rep.serialized_type(content_type), components, mode="serialization"
+                ),
+            )
+        if not fallback:
+            return
     media_type = fixed_media_type or "application/json"
     schema = (
         _schema(content_type, components, mode="serialization")
@@ -753,15 +756,16 @@ def _add_handler_returns(
         if not (len(plain) == 1 and plain[0] is type(None)):
             if representations:
                 for rep in representations:
-                    if rep.view_endpoint is None:
-                        for member in plain:
-                            _add_schema(
-                                entry,
-                                rep.media_type,
-                                _schema(member, components, mode="serialization"),
-                            )
-                    else:
-                        _add_schema(entry, rep.media_type, {"type": "string"})
+                    for member in plain:
+                        _add_schema(
+                            entry,
+                            rep.media_type,
+                            _schema(
+                                rep.serialized_type(member),
+                                components,
+                                mode="serialization",
+                            ),
+                        )
             else:
                 for member in plain:
                     _add_schema(
@@ -838,6 +842,14 @@ def _operation(
     operation = _operation_metadata(method, path, info, doc)
 
     fields = endpoint.request_inputs()
+    if path_names:
+        fields.extend(
+            field
+            for rep in endpoint.representations
+            if (shape := rep.shape_endpoint) is not None
+            for field in shape.request_inputs()
+            if field.source == "path"
+        )
     if parameters := _operation_parameters(fields, components, path_names):
         operation["parameters"] = parameters
     if (

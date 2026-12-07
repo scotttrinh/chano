@@ -71,7 +71,6 @@ from chano.queues import (
     load_all_queues,
     resolve_queues,
 )
-from chano.representations import check_route_representations
 from chano.requests import Request
 from chano.responses import (
     ASSET_MANIFEST_FILE,
@@ -457,7 +456,6 @@ def _add_route(
     for method in HTTP_METHODS:
         handler = getattr(module, method, None)
         if callable(handler):
-            check_route_representations(handler, route_file=file, method=method)
             check_route_layouts(
                 handler,
                 boundaries=boundaries,
@@ -473,6 +471,7 @@ def _add_route(
                 boundaries=boundaries,
                 cached=is_cached,
                 skip_accept=production and is_cached,
+                _route_file=file,
             )
 
 

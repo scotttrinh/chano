@@ -65,6 +65,7 @@ from chano.params import (
 )
 from chano.representations import (
     BoundRepresentation,
+    check_route_representations,
     declared_representations,
     extract_view_result,
     may_return_raw,
@@ -412,6 +413,7 @@ class Chano:
         boundaries: Sequence[Boundary] = (),
         cached: bool = False,
         skip_accept: bool = False,
+        _route_file: Path | None = None,
     ) -> None:
         """Register ``handler`` for ``path``; ``include_in_schema=False``
         (or ``@openapi(include_in_schema=False)`` on ``handler``) serves it
@@ -444,6 +446,9 @@ class Chano:
                 f"route path {path!r} repeats path parameter "
                 f"{', '.join(map(repr, repeated))}: each name can appear once"
             )
+        check_route_representations(
+            handler, route_file=_route_file or path, method=", ".join(methods)
+        )
         chain = tuple(boundaries)
         endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
         endpoint.require_body_decoders(self.body_decoders)
@@ -453,15 +458,18 @@ class Chano:
         endpoint.representations = tuple(
             BoundRepresentation(
                 rep,
-                Endpoint(rep.view, path_params, leading_params=1)
+                view_endpoint=Endpoint(rep.view, path_params, leading_params=1)
                 if rep.view is not None
+                else None,
+                shape_endpoint=Endpoint(rep.shape, path_params, leading_params=1)
+                if rep.shape is not None
                 else None,
             )
             for rep in declared_representations(handler)
         )
         for representation in endpoint.representations:
-            if representation.view_endpoint is not None:
-                representation.view_endpoint.require_body_decoders(self.body_decoders)
+            if (renderer := representation.renderer) is not None:
+                renderer.require_body_decoders(self.body_decoders)
         endpoints = next((e for p, _, e in self.routes if p == path), None)
         if endpoints is None:
             endpoints = {}
@@ -619,7 +627,7 @@ class Chano:
         return None
 
     @staticmethod
-    async def _render_view_and_layouts(
+    async def _render_representation(
         payload: Any,
         *,
         selected: BoundRepresentation,
@@ -632,23 +640,33 @@ class Chano:
         body_decoders: Mapping[str, BodyDecoder],
         force_full: bool = False,
     ) -> Response:
-        assert selected.view_endpoint is not None
-        view_out = await selected.view_endpoint.call_with(
+        renderer = selected.renderer
+        assert renderer is not None
+        rendered = await renderer.call_with(
             payload,
             request=request,
             cache=cache,
             body_decoders=body_decoders,
         )
-        if isinstance(view_out, Failure):
-            raise view_out
-        if isinstance(view_out, Response):
-            return view_out
-        view_fn = selected.view_endpoint.func
+        if isinstance(rendered, Failure):
+            raise rendered
+        if isinstance(rendered, Response):
+            return rendered
+        if selected.shape_endpoint is not None:
+            response = JSONResponse(
+                rendered,
+                status_code=status_code,
+                headers=headers,
+                media_type=selected.media_type,
+            )
+            response._appended_headers = appended_headers
+            return response
+        view_fn = renderer.func
         view_name = (
             f"{view_fn.__module__}.{getattr(view_fn, '__qualname__', repr(view_fn))}"
         )
         body_text, meta, merged_headers = extract_view_result(
-            view_out, headers=headers, view_name=view_name
+            rendered, headers=headers, view_name=view_name
         )
         # 8. Layouts for that media type
         vary_headers: tuple[str, ...] = ()
@@ -742,19 +760,19 @@ class Chano:
                     not isinstance(result, Response) or isinstance(result, Outcome)
                 ):
                     raise rejection
-                # 7-8. View for the selected representation + layouts
+                # 7-8. Render the selected representation; layouts wrap views only.
                 if isinstance(result, Outcome):
                     bodyless = (
                         _is_bodyless_status(result.status_code)
                         or result.content is None
                     )
-                    if bodyless or selected is None or selected.view_endpoint is None:
+                    if bodyless or selected is None or selected.renderer is None:
                         response: Response = result
                     else:
                         headers = dict(result.headers)
                         headers.pop("content-type", None)
                         headers.pop("content-length", None)
-                        response = await Chano._render_view_and_layouts(
+                        response = await Chano._render_representation(
                             result.content,
                             selected=selected,
                             layouts=errors.layouts,
@@ -768,8 +786,8 @@ class Chano:
                         )
                 elif isinstance(result, Response):
                     response = result
-                elif selected is not None and selected.view_endpoint is not None:
-                    response = await Chano._render_view_and_layouts(
+                elif selected is not None and selected.renderer is not None:
+                    response = await Chano._render_representation(
                         result,
                         selected=selected,
                         layouts=errors.layouts,
