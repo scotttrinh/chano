@@ -36,6 +36,7 @@ from chano import (
     representation,
 )
 from chano.build import build
+from chano.routing import create_resolved_app, discover_routes, route_to_resolved
 from chano.status import (
     OK,
     Accepted,
@@ -158,7 +159,7 @@ def test_duplicate_media_type_raises_at_load(
     app_dir.mkdir()
     (app_dir / "route.py").write_text(
         "from chano import represent_html\n"
-        "from chano.status import OK\n"
+        "from chano.status import NotFound, OK\n"
         "def v1(x: str) -> str:\n"
         "    return x\n"
         "def v2(x: str) -> str:\n"
@@ -525,10 +526,110 @@ def test_vary_accept_on_negotiated_responses_and_rejections():
         ("GET", "/multi?missing=true", {}, 404),
         ("GET", "/multi", {"accept": "application/xml"}, 406),
         ("POST", "/multi", {}, 405),
-        ("GET", "/multi", {"x-short": "1"}, 202),
     ]:
         res = client(method, path, headers=headers)
         assert (res.status_code, res.headers["vary"]) == (status, "Accept")
+
+    short_circuit_response = client("GET", "/multi", headers={"x-short": "1"})
+    assert short_circuit_response.status_code == 202
+    assert "vary" not in short_circuit_response.headers
+
+
+@pytest.fixture(scope="module")
+def vary_apps(tmp_path_factory: pytest.TempPathFactory) -> tuple[Chano, Chano]:
+    files = {
+        "app/boundary.py": """
+            from chano import Boundary, CallNext, Request, Response
+
+            async def observe_vary(request: Request, call_next: CallNext) -> Response:
+                response = await call_next(request)
+                vary = response.headers.get("vary", "absent")
+                response.headers["x-wrapper-vary"] = vary
+                return response
+
+            boundary = Boundary(wrap=(observe_vary,))
+        """,
+    }
+    for count in (0, 1, 2):
+        for cached in (False, True):
+            name = f"vary{count}{int(cached)}"
+            decorators = (
+                "",
+                "@represent_html(view)\n",
+                "@represent_json\n@represent_html(view)\n",
+            )[count]
+            response = "OK" if count else "JSONResponse"
+            annotation = "OK[int]" if count else "JSONResponse"
+            config = "route = RouteConfig(cache=Prerender())\n" if cached else ""
+            files[f"app/{name}/route.py"] = (
+                "from chano import JSONResponse, Prerender, RouteConfig, "
+                "represent_html, represent_json\n"
+                "from chano.status import NotFound, OK\n"
+                f"{config}"
+                "def view(value: int) -> str:\n"
+                "    return f'<p>{value}</p>'\n"
+                f"{decorators}"
+                "def GET(value: int, missing: bool = False) "
+                f"-> {annotation} | NotFound:\n"
+                "    if missing:\n"
+                "        return NotFound('missing')\n"
+                f"    return {response}(value)\n"
+                "PUT = GET\n"
+            )
+    app_dir = project(tmp_path_factory.mktemp("pipeline-vary"), files) / "app"
+    entries = [route_to_resolved(route) for route in discover_routes(app_dir)]
+    return create_app(app_dir), create_resolved_app(app_dir, entries)
+
+
+@given(
+    count=st.integers(min_value=0, max_value=2),
+    cached=st.booleans(),
+    method=st.sampled_from(("GET", "HEAD", "POST", "OPTIONS", "PUT")),
+    outcome=st.sampled_from(
+        ("success", "cross-origin", "bad-accept", "validation", "failure")
+    ),
+)
+@example(count=1, cached=False, method="GET", outcome="success")
+@example(count=1, cached=True, method="HEAD", outcome="bad-accept")
+@example(count=1, cached=False, method="PUT", outcome="cross-origin")
+@example(count=1, cached=True, method="POST", outcome="bad-accept")
+def test_vary_accept_is_visible_to_wrappers_and_clients(
+    vary_apps: tuple[Chano, Chano], count: int, cached: bool, method: str, outcome: str
+):
+    headers = {
+        "accept": "application/xml"
+        if outcome in ("bad-accept", "cross-origin")
+        else "text/html",
+    }
+    if outcome == "cross-origin":
+        headers["sec-fetch-site"] = "cross-site"
+    path = (
+        f"/vary{count}{int(cached)}?value={'bad' if outcome == 'validation' else '1'}"
+    )
+    if outcome == "failure":
+        path += "&missing=true"
+
+    for production, app in enumerate(vary_apps):
+        skips_accept = bool(
+            production and cached and method in ("GET", "HEAD") and count == 1
+        )
+        consults_accept = count > 0 and method != "OPTIONS" and not skips_accept
+        if method == "OPTIONS":
+            status = 204
+        elif method == "POST":
+            status = 405
+        elif method == "PUT" and outcome == "cross-origin":
+            status = 403
+        elif consults_accept and outcome in ("bad-accept", "cross-origin"):
+            status = 406
+        else:
+            status = {"validation": 422, "failure": 404}.get(outcome, 200)
+        response = make_client(app)(method, path, headers=headers)
+        assert response.status_code == status
+        assert response.headers.get("vary") == ("Accept" if consults_accept else None)
+        assert response.headers["x-wrapper-vary"] == (
+            "Accept" if consults_accept else "absent"
+        )
 
 
 @pytest.mark.parametrize(

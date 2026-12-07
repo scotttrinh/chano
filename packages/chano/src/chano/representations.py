@@ -501,6 +501,20 @@ def merge_vary(response: Response, *header_names: str) -> None:
         response.headers["vary"] = ", ".join(tokens)
 
 
+def to_markup(value: object, *, who: str) -> str:
+    if isinstance(value, str):
+        return value
+    html_fn = getattr(value, "__html__", None)
+    if not callable(html_fn):
+        raise TypeError(f"{who} returned {value!r}, expected str or SupportsHtml")
+    html_result = html_fn()
+    if not isinstance(html_result, str):
+        raise TypeError(
+            f"{who} returned object whose __html__() returned {html_result!r}, not str"
+        )
+    return html_result
+
+
 def extract_view_result(
     result: Any,
     *,
@@ -536,25 +550,7 @@ def extract_view_result(
     else:
         content = result
 
-    if isinstance(content, str):
-        body = content
-    else:
-        html_fn = getattr(content, "__html__", None)
-        if callable(html_fn):
-            html_result = html_fn()
-            if not isinstance(html_result, str):
-                raise TypeError(
-                    f"view {view_name} returned object whose __html__() returned "
-                    f"{html_result!r}, not str"
-                )
-            body = html_result
-        else:
-            raise TypeError(
-                f"view {view_name} returned {result!r}, expected str, "
-                "SupportsHtml, or Rendered"
-            )
-
-    return body, meta, merged
+    return to_markup(content, who=f"view {view_name}"), meta, merged
 
 
 def render_view_result(

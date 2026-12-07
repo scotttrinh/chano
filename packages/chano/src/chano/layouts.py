@@ -33,6 +33,7 @@ from chano.representations import (
     _strip_annotated,
     declared_representations,
     merge_vary,
+    to_markup,
 )
 from chano.requests import Request
 from chano.responses import (
@@ -93,23 +94,6 @@ def _fn_name(fn: Any) -> str:
     module = getattr(fn, "__module__", type(fn).__module__)
     qualname = getattr(fn, "__qualname__", getattr(fn, "__name__", repr(fn)))
     return f"{module}.{qualname}"
-
-
-def _render_markup(result: Any, fn_name: str) -> str:
-    if isinstance(result, str):
-        return result
-    html_fn = getattr(result, "__html__", None)
-    if callable(html_fn):
-        html_result = html_fn()
-        if not isinstance(html_result, str):
-            raise TypeError(
-                f"layout {fn_name} returned object whose __html__() returned "
-                f"{html_result!r}, not str"
-            )
-        return html_result
-    raise TypeError(
-        f"layout {fn_name} returned {result!r}, expected str or SupportsHtml"
-    )
 
 
 def _matches_meta(meta: Any, annotation: Any) -> bool:
@@ -274,7 +258,7 @@ class _CompiledLayoutFn:
             result = await asyncio.to_thread(self.func, *pos_args, **kwargs)
         if inspect.isawaitable(result):
             result = await result
-        return _render_markup(result, fn_name)
+        return to_markup(result, who=f"layout {fn_name}")
 
     @staticmethod
     def _resolve_meta(param: _LayoutParam, meta: Any, fn_name: str) -> Any:
@@ -407,7 +391,7 @@ async def apply_layouts_to_response(
     body_decoders: Mapping[str, BodyDecoder] | None = None,
     force_full: bool = False,
 ) -> Response:
-    """Apply matching layouts to a ``Response`` produced by ``Boundary.recover``."""
+    """Apply matching layouts to a response produced by a view."""
     if not layouts:
         return response
     if isinstance(response, StreamingResponse):
@@ -416,7 +400,7 @@ async def apply_layouts_to_response(
         return response
     content_type = response.headers.get("content-type", "")
     media_type = content_type.split(";", 1)[0].strip().lower()
-    if not media_type or media_type == "application/json":
+    if not media_type:
         return response
     if not any(bl.layout.media_type == media_type for bl in layouts):
         return response
