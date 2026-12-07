@@ -247,7 +247,7 @@
           "/guides/deploying-to-vercel"
         ]
       ],
-      "prose_sha256": "917d57182a1a4b2ad7b9b261021a983381ed1206f54b83cde40da36291d34b32",
+      "prose_sha256": "d70b51b310671aaaff3105563b1210c17d006d91607f371e585e0644975e7176",
       "code_sha256": [
         "00f096f1aef9858a9ff8995caf43ef53fd8ee1faa9957c8eefb70b45301109a9",
         "2c0c5fdb5408534097669d0c1d6aed547da111e27fb670089af78a48700a5dff",
@@ -344,7 +344,7 @@
         "h3#schedule-py-vercel-schedules"
       ],
       "links": [],
-      "prose_sha256": "9c95ee89038c0d67320912cac01dc514168713504e147c6f35b1c605714b1115",
+      "prose_sha256": "b19ec5561995b621f880aaed79c5d6e0f9db685bfb74a08e2da0f3ae804b844a",
       "code_sha256": [
         "e8a8a9210f12019212e48c67435a94fc3d66584fe9c15fd3a0ce16f12e4954ef",
         "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",

@@ -615,6 +615,14 @@ def _assemble_app(
         body_decoders=body_decoders,
         cross_origin=cross_origin,
     )
+    resolved_app = Path(app_dir).resolve()
+    root_file = resolved_app / BOUNDARY_FILE
+    root_boundary = (
+        load_segment_boundaries((load_module(root_file, app_dir=resolved_app),))[0]
+        if root_file.is_file()
+        else None
+    )
+    app._set_root_boundary(root_boundary)
     for route in routes:
         _add_route(
             app,
@@ -726,6 +734,7 @@ def create_resolved_app(
         body_decoders=body_decoders,
         cross_origin=cross_origin,
     )
+    app._set_root_boundary(None)
     manifest_path = Path(app_dir).parent / ASSET_MANIFEST_FILE
     manifest = _load_manifest_file(manifest_path) if manifest_path.is_file() else None
     if manifest is not None:

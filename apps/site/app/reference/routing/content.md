@@ -155,16 +155,19 @@ The nearest boundary with `cross_origin` set replaces the app policy for that su
 
 - Sequence of sync or async callables `(request: Request, error: ...) -> Response`.
 - Selected by parameter 2's annotation: `C` matches `isinstance(error, C)`; `C[B]` where `C` is an `Outcome` and `B` is a class also requires `isinstance(error.content, B)`.
-- Executes **leaf-to-root** (nearest folder first), then list order. Handles returned and raised `Failure` outcomes, `RequestValidationError`, `405` method mismatches, and unhandled endpoint exceptions.
-- A returned `Response` is final; raising passes the exception outward to remaining candidates, then to Chano's default error mapping (`Failure` sent as-is, or `500` plain text).
+- Tries the **nearest folder first**, then list order within that folder, not the most specific exception type. Handles endpoint `Failure` outcomes (returned or raised), validation and other endpoint exceptions, and matched-route `403`, `405`, and `406` errors.
+- A `405` negotiates `Accept` against all representations on that route, with `GET`'s first. A cross-origin `403` takes precedence over a `406`, but can use an already selected representation. A `406` has no selected representation, so `recover_view` does not handle it; use a plain `recover` hook instead.
+- In dev, unmatched `404`s and errors from built-in docs or public files use the root boundary's recovery and layouts, without running wrappers.
+- A returned `Response` stops recovery, though matching layouts can still render it. Raising passes the exception to remaining candidates, then to Chano's default error mapping (`Failure` sent as-is, or `500` plain text).
 - When the return annotation is a fixed-status `Outcome`, OpenAPI replaces a documented failure if the fixed-status `Outcome` types in parameter 2's annotation cover that failure (for example `RequestValidationError -> ApiUnprocessable`). Parameter 2 can be a union of error types; an earlier matching hook still takes precedence.
 
 ### `wrap`
 
 - Sequence of async callables `async def wrap(request: Request, call_next: CallNext) -> Response`.
 - Executes **root-to-leaf** (outermost first) for HTTP routes only, after a route matches (including `405` responses; never for `404`, `/docs`, `public/` files, queues, or schedules).
-- `call_next(request)` always returns a `Response`, because endpoint errors pass through `recover` before returning to wrappers.
-- Returning without calling `call_next` short-circuits inner wrappers and the handler. Exceptions raised by a wrapper skip `recover` and use Chano's default error mapping.
+- `call_next(request)` returns a `Response` before streaming begins. Endpoint errors pass through the route's `recover` hooks before returning to wrappers. Errors raised after the response starts streaming cannot be recovered.
+- An exception raised by a wrapper uses the recovery hooks and layouts of its own folder and ancestors, not those of deeper folders. Outer wrappers still receive and can decorate the recovered response.
+- Returning without calling `call_next` short-circuits inner wrappers and the handler. A `Failure` returned by a wrapper is sent onward as a response, not recovered again.
 
 ## Private Vercel primitive files
 

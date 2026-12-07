@@ -203,7 +203,7 @@ def test_custom_media_type_renders_with_factory_and_object_declarations():
         assert res.text == expected
 
 
-def test_negotiation_rejects_invalid_body_before_guard_handler_or_recovery():
+def test_recovery_handles_negotiation_rejection_before_decoding_or_guards():
     events: list[str] = []
 
     def guard(request: Request) -> None:
@@ -230,7 +230,7 @@ def test_negotiation_rejects_invalid_body_before_guard_handler_or_recovery():
         content=b"not-json",
         headers={"content-type": "application/json", "accept": "application/json"},
     )
-    assert res.status_code == 406 and res.json()["detail"]
+    assert (res.status_code, res.text) == (400, "recovered")
     assert events == []
 
 
@@ -503,7 +503,8 @@ def test_vary_accept_on_negotiated_responses_and_rejections():
     client = make_client(app)
 
     assert client("GET", "/json-only").headers["vary"] == "Accept"
-    assert "vary" not in client("POST", "/json-only").headers
+    assert client("POST", "/json-only").headers["vary"] == "Accept"
+    assert "vary" not in client("OPTIONS", "/json-only").headers
     for accept, status in [("text/html", 200), ("application/json", 406)]:
         res = client("GET", "/html-only", headers={"accept": accept})
         assert (res.status_code, res.headers["vary"]) == (status, "Accept")

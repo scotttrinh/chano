@@ -53,7 +53,8 @@ from chano.responses import (
 )
 
 if TYPE_CHECKING:
-    from chano.app import Chano, _RecoverRule
+    from chano._recovery import _RecoverRule
+    from chano.app import Chano
     from chano.representations import BoundRepresentation
 
 _REF = "#/components/schemas/{name}"
@@ -831,7 +832,7 @@ def openapi_schema(app: Chano) -> dict[str, Any]:
                 endpoint,
                 components,
                 security_schemes,
-                app._recover.get(path, ()),
+                app._route_errors[path].recover,
                 app.body_decoders,
                 names,
             )

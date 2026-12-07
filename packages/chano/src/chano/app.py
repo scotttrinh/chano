@@ -17,6 +17,7 @@ from collections.abc import (
     Sequence,
 )
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -40,16 +41,16 @@ from chano._boundary import (
     Wrap as Wrap,
 )
 from chano._paths import _compile_path, _iter_path_params
-from chano._typing import recover_matches, recover_name, recover_param
+from chano._recovery import ErrorContext, _recover_rules, _RecoverRule, to_response
 from chano.config import WorkflowConfig, normalize_base_path
 from chano.layouts import (
     BoundLayout,
     apply_layouts,
-    apply_layouts_to_response,
     bind_layout,
 )
 from chano.openapi import openapi_info, openapi_schema, swagger_html
 from chano.params import (
+    _DEFAULT_BODY_DECODERS,
     BodyDecoder,
     Endpoint,
     _is_async,
@@ -70,7 +71,6 @@ from chano.responses import (
     HTMLResponse,
     JSONResponse,
     Outcome,
-    PlainTextResponse,
     Response,
     _asset_manifest_scope,
     _is_bodyless_status,
@@ -205,39 +205,6 @@ def _make_after_task(
     return run
 
 
-def error_response(exc: Exception) -> Response:
-    """The default mapping: ``Failure`` is sent as-is, anything else is logged
-    and becomes a plain-text 500."""
-    if isinstance(exc, Failure):
-        return exc
-    traceback.print_exception(exc, file=sys.stderr)
-    return PlainTextResponse("Internal Server Error", 500)
-
-
-def _call_sync_handler(handler: Recover, request: Request, exc: Exception) -> Any:
-    """Run a sync recover function with ``exc`` active so a bare ``raise`` works."""
-    tb = exc.__traceback__
-    try:
-        raise exc
-    except Exception:
-        exc.__traceback__ = tb
-        return handler(request, exc)
-
-
-type _RecoverRule = tuple[Recover, Any]
-"""A recover function and the error annotation it was registered with."""
-
-
-def _recover_rules(boundaries: Sequence[Boundary]) -> tuple[_RecoverRule, ...]:
-    """Each recover function with its error annotation, nearest folder first.
-
-    Annotations are resolved here, when the route is registered, so a bad one
-    fails at startup instead of on the first error."""
-    return tuple(
-        (fn, recover_param(fn)) for b in reversed(boundaries) for fn in b.recover
-    )
-
-
 def _effective_cross_origin(
     boundaries: Sequence[Boundary], default: CrossOrigin
 ) -> CrossOrigin:
@@ -247,52 +214,51 @@ def _effective_cross_origin(
     return default
 
 
-async def _run_recover(
-    candidates: Sequence[_RecoverRule], request: Request, exc: Exception
-) -> tuple[Response, bool]:
-    """Run matching recover functions (nearest folder first, list order).
+@dataclass(frozen=True)
+class _ErrorScope:
+    recover: tuple[_RecoverRule, ...] = ()
+    layouts: tuple[BoundLayout, ...] = ()
 
-    Returns ``(response, from_recover)`` where ``from_recover`` is ``True``
-    when a recover hook produced the response and ``False`` when it fell back
-    to ``error_response``.
-    """
-    for fn, annotation in candidates:
-        if not recover_matches(exc, annotation):
-            continue
-        tb = exc.__traceback__
-        try:
-            try:
-                raise exc
-            except Exception:
-                exc.__traceback__ = tb
-                if _is_async(fn):
-                    response = fn(request, exc)
-                else:
-                    response = await asyncio.to_thread(
-                        _call_sync_handler, fn, request, exc
-                    )
-                if inspect.isawaitable(response):
-                    response = await response
-                if not isinstance(response, Response):
-                    raise TypeError(
-                        f"recover {recover_name(fn)} "
-                        f"returned {response!r}, not a Response"
-                    ) from None
-                return response, True
-        except Exception as raised:
-            exc = raised
-    return error_response(exc), False
+    def extend(self, boundary: Boundary, path_params: set[str]) -> _ErrorScope:
+        return _ErrorScope(
+            _recover_rules(boundary) + self.recover,
+            self.layouts
+            + tuple(bind_layout(layout, path_params) for layout in boundary.layouts),
+        )
+
+    def context(
+        self,
+        request: Request,
+        body_decoders: Mapping[str, BodyDecoder],
+        *,
+        force_full: bool = False,
+    ) -> ErrorContext:
+        return ErrorContext(
+            request, self.recover, self.layouts, body_decoders, force_full
+        )
 
 
-def _wrap(wrapper: Wrap, call_next: CallNext) -> CallNext:
+def _wrap(
+    wrapper: Wrap,
+    call_next: CallNext,
+    errors: _ErrorScope,
+    body_decoders: Mapping[str, BodyDecoder],
+    *,
+    force_full: bool,
+) -> CallNext:
     async def call(request: Request) -> Response:
-        response = await wrapper(request, call_next)
-        if not isinstance(response, Response):
-            raise TypeError(
-                f"wrap {wrapper.__module__}.{wrapper.__qualname__} "
-                f"returned {response!r}, not a Response"
+        try:
+            response = await wrapper(request, call_next)
+            if not isinstance(response, Response):
+                raise TypeError(
+                    f"wrap {wrapper.__module__}.{wrapper.__qualname__} "
+                    f"returned {response!r}, not a Response"
+                )
+            return response
+        except Exception as exc:
+            return await to_response(
+                exc, errors.context(request, body_decoders, force_full=force_full)
             )
-        return response
 
     return call
 
@@ -355,10 +321,9 @@ class Chano:
         """``(path, method)`` pairs served but left out of the OpenAPI schema."""
         self.boundaries: dict[str, tuple[Boundary, ...]] = {}
         """Each path's ancestor boundaries, root to leaf."""
-        self._recover: dict[str, tuple[_RecoverRule, ...]] = {}
-        """Each path's recover functions with their error annotations."""
-        self._layouts: dict[str, tuple[BoundLayout, ...]] = {}
-        """Each path's compiled layouts, root to leaf."""
+        self._route_errors: dict[str, _ErrorScope] = {}
+        self._wrappers: dict[str, tuple[tuple[Wrap, _ErrorScope], ...]] = {}
+        self._root_errors: _ErrorScope | None = None
         self._mounted_apps: dict[str, ASGIApp] = {}
         """Internal ASGI sub-apps mounted by exact path (excluded from OpenAPI)."""
         self.queues: tuple[LoadedQueue, ...] = ()
@@ -496,10 +461,15 @@ class Chano:
             endpoints = {}
             self.routes.append((path, _compile_path(path), endpoints))
             self.boundaries[path] = chain
-            self._recover[path] = _recover_rules(chain)
-            self._layouts[path] = tuple(
-                bind_layout(layout, path_params) for b in chain for layout in b.layouts
-            )
+            errors = _ErrorScope()
+            wrappers: list[tuple[Wrap, _ErrorScope]] = []
+            for boundary in chain:
+                errors = errors.extend(boundary, path_params)
+                wrappers.extend((wrapper, errors) for wrapper in boundary.wrap)
+            self._route_errors[path] = errors
+            self._wrappers[path] = tuple(wrappers)
+            if self._root_errors is None and path == (self.base_path or "/"):
+                self._set_root_boundary(chain[0] if chain else None)
         elif self.boundaries[path] != chain:
             raise ValueError(f"conflicting boundaries for route {path!r}")
         for method in map(str.upper, methods):
@@ -508,6 +478,11 @@ class Chano:
                 self.hidden_operations.discard((path, method))
             else:
                 self.hidden_operations.add((path, method))
+
+    def _set_root_boundary(self, boundary: Boundary | None) -> None:
+        self._root_errors = _ErrorScope()
+        if boundary is not None:
+            self._root_errors = self._root_errors.extend(boundary, set())
 
     def openapi(self) -> dict[str, Any]:
         """The OpenAPI 3.1 document for every registered route not hidden with
@@ -555,8 +530,11 @@ class Chano:
             async with _after_scope(self.after_backend):
                 try:
                     response = await self._handle(request)
-                except Exception as exc:  # unmatched paths and middleware errors
-                    response = error_response(exc)
+                except Exception as exc:
+                    errors = self._root_errors or _ErrorScope()
+                    response = await to_response(
+                        exc, errors.context(request, self.body_decoders)
+                    )
                 await response(
                     request._response_receive,
                     send,
@@ -593,26 +571,31 @@ class Chano:
             if match := pattern.fullmatch(request.path):
                 request.path_params = match.groupdict()
                 boundaries = self.boundaries.get(path, ())
-                layouts = self._layouts.get(path, ())
+                method = "GET" if request.method == "HEAD" else request.method
+                endpoint = endpoints.get(request.method) or endpoints.get(method)
                 call = self._endpoint_call(
                     endpoints,
-                    self._recover.get(path, ()),
-                    layouts,
+                    self._route_errors[path],
                     self.body_decoders,
                     _effective_cross_origin(boundaries, self.cross_origin),
                 )
-                for wrapper in reversed([w for b in boundaries for w in b.wrap]):
-                    call = _wrap(wrapper, call)
+                for wrapper, errors in reversed(self._wrappers[path]):
+                    call = _wrap(
+                        wrapper,
+                        call,
+                        errors,
+                        self.body_decoders,
+                        force_full=endpoint is not None and endpoint.cached,
+                    )
                 response = await call(request)
-                method = "GET" if request.method == "HEAD" else request.method
-                endpoint = endpoints.get(request.method) or endpoints.get(method)
                 varies_by_accept = (
                     bool(endpoint.representations)
                     and not (
                         endpoint.skip_accept and len(endpoint.representations) == 1
                     )
                     if endpoint is not None
-                    else any(len(ep.representations) > 1 for ep in endpoints.values())
+                    else request.method != "OPTIONS"
+                    and any(ep.representations for ep in endpoints.values())
                 )
                 if varies_by_accept:
                     merge_vary(response, "Accept")
@@ -683,55 +666,40 @@ class Chano:
     @staticmethod
     def _endpoint_call(
         endpoints: dict[str, Endpoint],
-        recover: Sequence[_RecoverRule],
-        layouts: Sequence[BoundLayout],
+        errors: _ErrorScope,
         body_decoders: Mapping[str, BodyDecoder],
         cross_origin: CrossOrigin,
     ) -> CallNext:
-        async def recover_with_layouts(
-            request: Request, exc: Exception, *, force_full: bool = False
-        ) -> Response:
-            response, from_recover = await _run_recover(recover, request, exc)
-            if not from_recover or not layouts:
-                return response
-            try:
-                return await apply_layouts_to_response(
-                    response,
-                    layouts,
-                    request=request,
-                    cache=request._dependency_cache,
-                    body_decoders=body_decoders,
-                    force_full=force_full,
-                )
-            except Exception as layout_error:
-                fallback, _ = await _run_recover(recover, request, layout_error)
-                return fallback
-
         async def call(request: Request) -> Response:
             method = "GET" if request.method == "HEAD" else request.method
             endpoint = endpoints.get(request.method) or endpoints.get(method)
-            # 1. Method check and automatic OPTIONS
-            if endpoint is None:
-                allowed = {*endpoints, "OPTIONS"}
-                if "GET" in endpoints:
-                    allowed.add("HEAD")
-                headers = {"allow": ", ".join(sorted(allowed))}
-                if request.method == "OPTIONS":
-                    return Response(status_code=204, headers=headers)
-                return await recover_with_layouts(
-                    request, MethodNotAllowed("Method Not Allowed", headers=headers)
-                )
-            # 2. Cross-origin check (403)
-            if (failure := cross_origin.check(request)) is not None:
-                if len(endpoint.representations) > 1:
-                    merge_vary(failure, "Accept")
-                return failure
             selected: BoundRepresentation | None = None
             rejection: NotAcceptable | None = None
+            varies_by_accept = False
+            force_full = endpoint is not None and endpoint.cached
             cache = request._dependency_cache
             try:
-                # 3. Representation selection before guards, decoding, and handler (406)
+                if endpoint is None:
+                    allowed = {*endpoints, "OPTIONS"}
+                    if "GET" in endpoints:
+                        allowed.add("HEAD")
+                    headers = {"allow": ", ".join(sorted(allowed))}
+                    if request.method == "OPTIONS":
+                        return Response(status_code=204, headers=headers)
+                    candidates: dict[str, BoundRepresentation] = {}
+                    for method in sorted(endpoints, key=lambda method: method != "GET"):
+                        for rep in endpoints[method].representations:
+                            candidates.setdefault(rep.media_type, rep)
+                    varies_by_accept = bool(candidates)
+                    selected = select_representation(
+                        ", ".join(request.header_values("accept")),
+                        tuple(candidates.values()),
+                    )
+                    request.representation = selected.selected if selected else None
+                    raise MethodNotAllowed("Method Not Allowed", headers=headers)
+
                 if endpoint.representations:
+                    varies_by_accept = len(endpoint.representations) > 1
                     if endpoint.skip_accept and len(endpoint.representations) == 1:
                         selected = endpoint.representations[0]
                     else:
@@ -743,10 +711,11 @@ class Chano:
                             rejection = NotAcceptable(
                                 f"Cannot satisfy Accept header {accept!r}"
                             )
-                            if not endpoint.may_return_raw:
-                                return rejection
-                    if selected is not None:
-                        request.representation = selected.selected
+                request.representation = selected.selected if selected else None
+                if (failure := cross_origin.check(request)) is not None:
+                    raise failure
+                if rejection is not None and not endpoint.may_return_raw:
+                    raise rejection
                 # 4-6. Guards, decoding, and handler (shared Depends cache)
                 result = await endpoint.call(
                     request, cache=cache, body_decoders=body_decoders
@@ -756,7 +725,7 @@ class Chano:
                 if rejection is not None and (
                     not isinstance(result, Response) or isinstance(result, Outcome)
                 ):
-                    return rejection
+                    raise rejection
                 # 7-8. View for the selected representation + layouts
                 if isinstance(result, Outcome):
                     bodyless = (
@@ -772,7 +741,7 @@ class Chano:
                         response = await Chano._render_view_and_layouts(
                             result.content,
                             selected=selected,
-                            layouts=layouts,
+                            layouts=errors.layouts,
                             status_code=result.status_code,
                             headers=headers,
                             appended_headers=list(result._appended_headers),
@@ -787,7 +756,7 @@ class Chano:
                     response = await Chano._render_view_and_layouts(
                         result,
                         selected=selected,
-                        layouts=layouts,
+                        layouts=errors.layouts,
                         status_code=200,
                         headers={},
                         appended_headers=[],
@@ -799,10 +768,10 @@ class Chano:
                 else:
                     response = JSONResponse(result)
             except Exception as exc:
-                response = await recover_with_layouts(
-                    request, exc, force_full=endpoint.cached
+                response = await to_response(
+                    exc, errors.context(request, body_decoders, force_full=force_full)
                 )
-            if endpoint is not None and len(endpoint.representations) > 1:
+            if varies_by_accept:
                 merge_vary(response, "Accept")
             return response
 
@@ -860,7 +829,7 @@ class EndpointASGIApp:
     """Single-endpoint ASGI app for private Vercel functions (queues, schedules).
 
     Accepts any path on ``methods``, runs the ``Endpoint`` with Chano's
-    ``after()`` context, maps raised exceptions with ``error_response()``, and
+    ``after()`` context, maps raised exceptions with ``to_response()``, and
     serializes non-``Response`` return values as JSON (or empty 200 for
     ``None``).
     """
@@ -899,7 +868,15 @@ class EndpointASGIApp:
                 else:
                     response = JSONResponse(result)
             except Exception as exc:
-                response = error_response(exc)
+                response = await to_response(
+                    exc,
+                    ErrorContext(
+                        request=request,
+                        recover=(),
+                        layouts=(),
+                        body_decoders=_DEFAULT_BODY_DECODERS,
+                    ),
+                )
             await response(
                 request._response_receive, send, include_body=request.method != "HEAD"
             )

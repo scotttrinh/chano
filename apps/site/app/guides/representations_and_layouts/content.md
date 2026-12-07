@@ -36,7 +36,7 @@ curl -H 'Accept: text/html' 'http://127.0.0.1:8000/greeting?name=Ada'
 curl -H 'Accept: application/json' 'http://127.0.0.1:8000/greeting?name=Ada'
 ```
 
-The first response is `<h1>Hello, Ada!</h1>`; the second is the JSON string `"Ada"`. Explicit declarations **replace** implicit JSON, so keep `@represent_json` if API clients need it. The top decorator wins when the client has no preference. For a weighted `Accept` header, the most specific matching range sets each candidate’s quality; `q=0` excludes it. If none is acceptable, this route returns 406. Negotiated responses vary on `Accept`.
+The first response is `<h1>Hello, Ada!</h1>`; the second is the JSON string `"Ada"`. Explicit declarations **replace** implicit JSON, so keep `@represent_json` if API clients need it. The top decorator wins when the client has no preference. For a weighted `Accept` header, the most specific matching range sets each candidate’s quality; `q=0` excludes it. If none is acceptable, this route returns 406. If a handler's return type also allows a raw `Response`, the handler still runs: a raw response passes through, while a negotiated result is rejected with 406. Negotiated responses vary on `Accept`.
 
 Use `@represent_markdown(view)` for Markdown or `representation("text/csv")(view)` for another media type. A view may return a string, an HTML-safe object, or `Rendered(content, headers=..., meta=...)` to pass headers and layout metadata. String views are markup: escape user data or use an HTML builder that does so. Raw responses, failures, and bodyless outcomes do not pass through success views.
 
