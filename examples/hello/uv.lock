@@ -36,10 +36,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "msgspec", specifier = ">=0.22.0" },
+    { name = "python-multipart", marker = "extra == 'multipart'", specifier = ">=0.0.20" },
     { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.30" },
     { name = "watchfiles", marker = "extra == 'dev'", specifier = ">=0.13" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "multipart"]
 
 [[package]]
 name = "click"
