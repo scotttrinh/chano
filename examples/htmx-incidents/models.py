@@ -16,6 +16,35 @@ from typing import Annotated, Literal
 from msgspec import Meta, Struct
 from sqlstruct import Field, SQLStruct
 
+from chano import GenericRepresentation
+
+
+class ProblemError(Struct, frozen=True):
+    loc: list[str | int]
+    msg: str
+
+
+class Problem(Struct, frozen=True, omit_defaults=True, kw_only=True):
+    type: str
+    title: str
+    status: int
+    detail: str
+    errors: list[ProblemError] | None = None
+
+
+class PulseEnvelope[T](Struct, frozen=True):
+    service: str
+    data: T
+
+
+def to_pulse_envelope[T](data: T) -> PulseEnvelope[T]:
+    return PulseEnvelope(service="pulse", data=data)
+
+
+pulse_envelope = GenericRepresentation(
+    "application/vnd.pulse+json", shape=to_pulse_envelope
+)
+
 
 class Severity(enum.StrEnum):
     SEV1 = "sev1"

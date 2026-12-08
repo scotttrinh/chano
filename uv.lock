@@ -463,7 +463,7 @@ name = "htmx-incidents"
 version = "0.1.0"
 source = { virtual = "examples/htmx-incidents" }
 dependencies = [
-    { name = "chano" },
+    { name = "chano", extra = ["multipart"] },
     { name = "chano-htmx" },
     { name = "htpy" },
     { name = "markupsafe" },
@@ -473,7 +473,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "chano", editable = "packages/chano" },
+    { name = "chano", extras = ["multipart"], editable = "packages/chano" },
     { name = "chano-htmx", editable = "packages/chano-htmx" },
     { name = "htpy", specifier = ">=25.1" },
     { name = "markupsafe" },

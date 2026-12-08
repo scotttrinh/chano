@@ -5,7 +5,13 @@ Route: ``/incidents/{incident_id}``.
 
 from __future__ import annotations
 
-from models import DeletedIncident, Incident, IncidentDetail, PatchIncidentForm
+from models import (
+    DeletedIncident,
+    Incident,
+    IncidentDetail,
+    PatchIncidentForm,
+    pulse_envelope,
+)
 from store import store
 from ui.components import open_incident_badge, toast
 from ui.meta import PageMeta
@@ -99,6 +105,7 @@ async def _deleted_incident_view(deleted: DeletedIncident) -> Rendered[PageMeta]
 
 @represent_html(_incident_detail_html_view)
 @represent_json
+@pulse_envelope
 @represent_markdown(incident_detail_markdown)
 async def GET(incident_id: str) -> OK[IncidentDetail] | NotFound:
     detail = await store.get_incident(incident_id)

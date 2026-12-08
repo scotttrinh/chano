@@ -112,6 +112,53 @@ def incident_header_card(inc: Incident, svc: Service) -> h.Element:
     ]
 
 
+def attachment_form(incident_id: str) -> h.Element:
+    path = f"/incidents/{incident_id}/attachments"
+    return h.div(class_="border-t border-base-300 pt-4 space-y-3")[
+        h.h3(class_="font-semibold")["Attach Evidence"],
+        h.div(id="attachment-form-errors"),
+        h.form(
+            {
+                "action": path,
+                "method": "post",
+                "enctype": "multipart/form-data",
+                "hx-post": path,
+                "hx-target": "#timeline-list",
+                "hx-swap": "beforeend",
+                "hx-status:422": "target:#attachment-form-errors swap:innerHTML",
+                "_": (
+                    "on htmx:after:request "
+                    "if event.detail.ctx.response.ok "
+                    "call me.reset() then put '' into #attachment-form-errors"
+                ),
+                "class": "space-y-3",
+            }
+        )[
+            h.label(class_="form-control w-full space-y-1")[
+                h.span(class_="label-text text-xs")["File"],
+                h.input(
+                    type="file",
+                    name="file",
+                    required=True,
+                    class_="file-input file-input-sm w-full",
+                ),
+            ],
+            h.label(class_="form-control w-full space-y-1")[
+                h.span(class_="label-text text-xs")["Caption (optional)"],
+                h.input(
+                    type="text",
+                    name="caption",
+                    maxlength=240,
+                    class_="input input-sm w-full",
+                ),
+            ],
+            h.button(type="submit", class_="btn btn-outline btn-sm w-full")[
+                "Upload Evidence"
+            ],
+        ],
+    ]
+
+
 def incident_detail_view(detail: IncidentDetail) -> h.Element:
     inc = detail.incident
     return h.div(class_="space-y-6")[
@@ -223,6 +270,7 @@ def incident_detail_view(detail: IncidentDetail) -> h.Element:
                         ),
                     ],
                 ],
+                attachment_form(inc.id),
             ],
         ],
     ]
