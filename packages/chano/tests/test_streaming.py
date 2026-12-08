@@ -16,10 +16,10 @@ from chano import (
     StreamingResponse,
 )
 from tests.helpers import (
+    asgi,
     body_messages,
-    call_asgi,
+    http_scope,
     stream_app,
-    stream_scope,
     wait_for_disconnect,
 )
 
@@ -87,7 +87,7 @@ def test_upload_echo_is_full_duplex(handler, expected):
         if sent[-1].get("body") == expected[0]:
             first_echo.set()
 
-    sent = call_asgi(post_app(handler), receive, "POST", on_send)
+    sent = asgi(post_app(handler)).post("/s", receive=receive, on_send=on_send)
     assert sent[0]["status"] == 200
     assert frames(sent) == [(body, True) for body in expected] + [(b"", False)]
 
@@ -119,7 +119,7 @@ def test_event_feed_keeps_idle_connection_alive_then_resumes():
             },
         )
     )
-    sent = call_asgi(app, wait_for_disconnect, on_send=on_send)
+    sent = asgi(app).get("/s", receive=wait_for_disconnect, on_send=on_send)
     headers = dict(sent[0]["headers"])
     assert headers[b"content-type"] == b"text/event-stream"
     assert headers[b"cache-control"] == b"no-cache"
@@ -134,7 +134,7 @@ def test_event_feed_keeps_idle_connection_alive_then_resumes():
 
 @given(st.lists(st.binary(max_size=32) | st.text(max_size=32), max_size=8))
 def test_streamed_chunks_preserve_boundaries_and_utf8(chunks):
-    sent = call_asgi(
+    sent = asgi(
         stream_app(
             lambda: StreamingResponse(
                 iter(chunks),
@@ -142,9 +142,8 @@ def test_streamed_chunks_preserve_boundaries_and_utf8(chunks):
                 media_type="text/plain",
                 headers={"Content-Length": "99", "X-Trace": "t"},
             )
-        ),
-        wait_for_disconnect,
-    )
+        )
+    ).get("/s", receive=wait_for_disconnect)
     assert sent[0]["status"] == 201
     headers = dict(sent[0]["headers"])
     assert b"content-length" not in headers
@@ -161,14 +160,14 @@ async def unexpected_receive():
 
 @given(st.lists(st.binary(max_size=32), min_size=1, max_size=8))
 def test_raw_upload_preserves_only_nonempty_chunks(chunks):
-    request = Request(stream_scope("POST"), upload(chunks, unexpected_receive))
+    request = Request(http_scope("POST", "/s"), upload(chunks, unexpected_receive))
     assert asyncio.run(read_stream(request)) == [c for c in chunks if c]
 
 
 @given(st.lists(st.binary(max_size=32), min_size=1, max_size=8))
 def test_buffered_upload_replays_as_one_chunk(chunks):
     async def read():
-        request = Request(stream_scope("POST"), upload(chunks, unexpected_receive))
+        request = Request(http_scope("POST", "/s"), upload(chunks, unexpected_receive))
         payload = b"".join(chunks)
         assert await request.body() == payload
         for _ in range(2):
@@ -209,7 +208,9 @@ def test_sync_event_feed_distinguishes_json_null_from_absent_data():
         ServerSentEvent(event="tick"),
         ServerSentEvent(),
     ]
-    sent = call_asgi(stream_app(lambda: SSEResponse(events)), wait_for_disconnect)
+    sent = asgi(stream_app(lambda: SSEResponse(events))).get(
+        "/s", receive=wait_for_disconnect
+    )
     assert [m["body"] for m in body_messages(sent)] == [
         b'data: {"x":1}\n\n',
         b"data: null\n\n",
@@ -247,11 +248,9 @@ class NeverAsyncIterate:
 @pytest.mark.parametrize("response", [StreamingResponse, SSEResponse])
 @pytest.mark.parametrize("producer", [NeverIterate, NeverAsyncIterate])
 def test_head_skips_producer(response, producer):
-    sent = call_asgi(
-        stream_app(lambda: response(producer(), headers={"X-Trace": "t"})),
-        wait_for_disconnect,
-        "HEAD",
-    )
+    sent = asgi(
+        stream_app(lambda: response(producer(), headers={"X-Trace": "t"}))
+    ).request("HEAD", "/s", receive=wait_for_disconnect)
     assert sent[0]["status"] == 200
     assert dict(sent[0]["headers"])[b"x-trace"] == b"t"
     assert frames(sent) == [(b"", False)]
@@ -264,7 +263,9 @@ async def read_stream(request):
 @pytest.mark.parametrize("reader", [read_stream, Request.body])
 def test_unbuffered_upload_has_one_reader(reader):
     async def read():
-        request = Request(stream_scope("POST"), upload([b"abc"], unexpected_receive))
+        request = Request(
+            http_scope("POST", "/s"), upload([b"abc"], unexpected_receive)
+        )
         assert await read_stream(request) == [b"abc"]
         with pytest.raises(RuntimeError, match="Stream consumed"):
             await reader(request)
@@ -290,13 +291,13 @@ def partial_upload():
 def test_partial_upload_signals_disconnect(reader):
     async def read():
         with pytest.raises(ClientDisconnect):
-            await reader(Request(stream_scope("POST"), partial_upload()))
+            await reader(Request(http_scope("POST", "/s"), partial_upload()))
 
     asyncio.run(read())
 
 
 def test_interrupted_echo_exits_cleanly():
-    sent = call_asgi(post_app(echo), partial_upload(), "POST")
+    sent = asgi(post_app(echo)).post("/s", receive=partial_upload())
     assert frames(sent) == [(b"first", True)]
 
 
@@ -316,7 +317,7 @@ def test_disconnect_reaches_response_even_if_producer_catches_it():
 
         return StreamingResponse(produce())
 
-    sent = call_asgi(post_app(handler), partial_upload(), "POST")
+    sent = asgi(post_app(handler)).post("/s", receive=partial_upload())
     assert frames(sent) == [(b"first", True)]
     assert closed.is_set()
 
@@ -352,7 +353,9 @@ def test_disconnect_after_last_upload_chunk_stops_response(produce, expected):
         if sent[-1].get("body") == expected[-1]:
             disconnect.set()
 
-    sent = call_asgi(post_app(handler), upload([b"only"], after), "POST", on_send)
+    sent = asgi(post_app(handler)).post(
+        "/s", receive=upload([b"only"], after), on_send=on_send
+    )
     assert frames(sent) == [(part, True) for part in expected]
 
 
@@ -377,14 +380,9 @@ def test_disconnect_waits_for_blocked_sync_producer_to_close():
             loop.call_soon(release.set)
             return {"type": "http.disconnect"}
 
-        sent: list[dict] = []
-
-        async def send(message):
-            sent.append(message)
-
         producer = produce()
         app = stream_app(lambda: StreamingResponse(producer))
-        await app(stream_scope(), receive, send)
+        sent = await asgi(app).request_async("GET", "/s", receive=receive)
         assert frames(sent) == [(b"first", True)]
         assert closed.is_set()
 
@@ -410,16 +408,16 @@ def test_disconnect_interrupts_fast_async_producer():
             await first_chunk.wait()
             return {"type": "http.disconnect"}
 
-        async def send(msg):
+        def observe(sent):
             nonlocal count
+            msg = sent[-1]
             if msg["type"] == "http.response.body":
                 assert msg["more_body"]
                 count += 1
                 first_chunk.set()
 
-        await stream_app(lambda: StreamingResponse(producer))(
-            stream_scope(), receive, send
-        )
+        app = stream_app(lambda: StreamingResponse(producer))
+        await asgi(app).request_async("GET", "/s", receive=receive, on_send=observe)
         assert 0 < count < 1000
         assert closed.is_set()
 
@@ -443,7 +441,9 @@ def test_receive_failure_closes_suspended_producer_and_propagates():
         raise RuntimeError("receive failed")
 
     with pytest.raises(RuntimeError, match="receive failed"):
-        call_asgi(stream_app(lambda: StreamingResponse(produce())), receive)
+        asgi(stream_app(lambda: StreamingResponse(produce()))).get(
+            "/s", receive=receive
+        )
     assert closed.is_set()
 
 
@@ -467,15 +467,17 @@ def test_streaming_response_cancel_during_disconnect_cleanup():
             await disconnect.wait()
             return {"type": "http.disconnect"}
 
-        async def send(message):
-            if message.get("body") == b"first":
+        def observe(sent):
+            if sent[-1].get("body") == b"first":
                 disconnect.set()
 
         app = stream_app(lambda: StreamingResponse(producer()))
 
         async def serve():
             try:
-                await app(stream_scope(), receive, send)
+                await asgi(app).request_async(
+                    "GET", "/s", receive=receive, on_send=observe
+                )
             finally:
                 assert cleaned == [True], "request exited before producer cleanup"
 
@@ -496,7 +498,6 @@ def test_streaming_response_request_stream_backpressure():
         chunks = [b"first", b"last"]
         incoming = upload(chunks)
         first_sent = asyncio.Event()
-        sent: list[dict] = []
 
         async def receive():
             message = await incoming()
@@ -504,15 +505,16 @@ def test_streaming_response_request_stream_backpressure():
                 assert first_sent.is_set(), "read ahead while first send was blocked"
             return message
 
-        async def send(message):
-            if message.get("body") == b"first":
+        async def observe(sent):
+            if sent[-1].get("body") == b"first":
                 release = asyncio.Event()
                 asyncio.get_running_loop().call_soon(release.set)
                 await release.wait()
                 first_sent.set()
-            sent.append(message)
 
-        await post_app(echo)(stream_scope("POST"), receive, send)
+        sent = await asgi(post_app(echo)).request_async(
+            "POST", "/s", receive=receive, on_send=observe
+        )
         assert frames(sent) == [(b"first", True), (b"last", True), (b"", False)]
 
     asyncio.run(asyncio.wait_for(run(), timeout=5))

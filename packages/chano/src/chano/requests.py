@@ -4,7 +4,8 @@ import asyncio
 import json
 import re
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, MutableMapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, MutableMapping
+from contextlib import aclosing
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, unquote
 
@@ -57,6 +58,7 @@ class Request:
         self._receive = receive
         self._dependency_cache: dict[Any, Any] = {}
         self._body: bytes | None = None
+        self._body_limit_exceeded: int | None = None
         self._stream_consumed = False
         self._receive_lock = asyncio.Lock()
         self._pending_message: Message | None = None
@@ -65,6 +67,7 @@ class Request:
         self.path_params: dict[str, str] = {}
         self.base_path: str = (scope.get("root_path") or "").rstrip("/")
         self.representation: SelectedRepresentation | None = None
+        self._plain_json_route = False
         # Generated eagerly so concurrent first reads of ``id`` agree.
         self._generated_id = uuid.uuid4().hex
 
@@ -176,7 +179,7 @@ class Request:
         query = self.scope.get("query_string", b"").decode("latin-1")
         return parse_qs(query, keep_blank_values=True)
 
-    def stream(self) -> AsyncIterator[bytes]:
+    def stream(self) -> AsyncGenerator[bytes]:
         """Iterate over the request body in chunks as they arrive.
 
         The body can be streamed once; a second call raises ``RuntimeError``
@@ -190,11 +193,11 @@ class Request:
         self._stream_consumed = True
         return self._stream_body()
 
-    async def _cached_stream(self) -> AsyncIterator[bytes]:
+    async def _cached_stream(self) -> AsyncGenerator[bytes]:
         if self._body:
             yield self._body
 
-    async def _stream_body(self) -> AsyncIterator[bytes]:
+    async def _stream_body(self) -> AsyncGenerator[bytes]:
         try:
             while True:
                 if self._pending_message is not None:
@@ -229,10 +232,33 @@ class Request:
         finally:
             self._body_done.set()
 
-    async def body(self) -> bytes:
-        """The whole request body, read once and cached for later calls."""
-        if self._body is None:
-            self._body = b"".join([chunk async for chunk in self.stream()])
+    async def body(self, *, max_bytes: int | None = None) -> bytes:
+        """The whole body, cached for later calls. A byte limit returns 422
+        if exceeded; an oversized stream is stopped instead of buffered.
+        """
+
+        def too_large(limit: int) -> RequestValidationError:
+            return RequestValidationError(
+                [{"loc": ["body"], "msg": f"Request body exceeds {limit} bytes"}]
+            )
+
+        if self._body_limit_exceeded is not None:
+            raise too_large(self._body_limit_exceeded)
+        if self._body is not None:
+            if max_bytes is not None and len(self._body) > max_bytes:
+                raise too_large(max_bytes)
+            return self._body
+
+        chunks: list[bytes] = []
+        size = 0
+        async with aclosing(self.stream()) as stream:
+            async for chunk in stream:
+                size += len(chunk)
+                if max_bytes is not None and size > max_bytes:
+                    self._body_limit_exceeded = max_bytes
+                    raise too_large(max_bytes)
+                chunks.append(chunk)
+        self._body = b"".join(chunks)
         return self._body
 
     async def _response_receive(self) -> Message:

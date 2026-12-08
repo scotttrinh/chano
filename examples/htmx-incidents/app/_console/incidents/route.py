@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from auth import current_user
-from models import CreateIncidentForm, Incident, IncidentListPage, User
+from models import CreateIncidentForm, Incident, IncidentListPage, User, pulse_envelope
 from store import store
 from ui.components import open_incident_badge, toast
 from ui.meta import PageMeta
@@ -65,6 +65,7 @@ async def _created_incident_view(inc: Incident) -> Rendered[PageMeta]:
 
 @represent_html(_incidents_html_view)
 @represent_json
+@pulse_envelope
 @represent_markdown(incidents_markdown)
 async def GET(
     q: str = "",
@@ -78,6 +79,7 @@ async def GET(
     - ``Accept: text/html`` -> ``incidents_page`` (or bare ``incidents_table``
       when ``HX-Target`` matches ``#incidents-table``)
     - ``Accept: application/json`` -> ``IncidentListPage`` JSON
+    - ``Accept: application/vnd.pulse+json`` -> wrapped ``IncidentListPage`` JSON
     - ``Accept: text/markdown`` -> Markdown summary and incident table
     """
     data = await store.list_incidents(

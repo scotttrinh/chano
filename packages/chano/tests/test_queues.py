@@ -18,38 +18,47 @@ from chano import (
     create_app,
     invoke_queue,
 )
-from chano.build import build, emit_build, plan_build
-from chano.queues import QueueNotFoundError, create_queue_app, discover_queues
+from chano.build import build
+from chano.queues import QueueNotFoundError, create_queue_app
 from chano.status import ServiceUnavailable
 from tests.helpers import (
+    asgi,
     make_client,
     make_dist,
     simulate_missing_packages,
     stub_importable_module,
     write_project,
 )
+from tests.helpers import (
+    project as make_project,
+)
 
 
 def test_deployed_queue_worker_retries_the_same_cloudevent(
     tmp_path, isolated_project_imports, worker_broker
 ):
-    write_project(
+    deliveries = tmp_path / "deliveries.jsonl"
+    make_project(
         tmp_path,
         {
-            "app/orders/queue.py": """from chano import Request
-from chano.status import ServiceUnavailable
+            "app/orders/queue.py": f"""
+                import json
+                from pathlib import Path
 
-from chano import QueueConfig
+                from chano import QueueConfig, Request
+                from chano.status import ServiceUnavailable
 
-queue = QueueConfig(topic='worker-orders')
-seen = []
+                queue = QueueConfig(topic="worker-orders")
 
-def CONSUME(order: dict, request: Request):
-    attempt = int(request.headers['ce-vqsdeliverycount'])
-    seen.append((order['id'], request.headers['ce-vqsmessageid'], attempt))
-    if attempt == 1:
-        return ServiceUnavailable('try again')
-"""
+                def CONSUME(order: dict, request: Request):
+                    attempt = int(request.headers["ce-vqsdeliverycount"])
+                    message_id = request.headers["ce-vqsmessageid"]
+                    delivered = [order["id"], message_id, attempt]
+                    with Path({str(deliveries)!r}).open("a") as journal:
+                        print(json.dumps(delivered), file=journal)
+                    if attempt == 1:
+                        return ServiceUnavailable("try again")
+            """
         },
     )
     client = make_client(create_queue_app(tmp_path / "app", "_queues/orders"))
@@ -70,12 +79,110 @@ def CONSUME(order: dict, request: Request):
     assert deliver().status_code == 500
     worker_broker.server.shift(3600)
     assert deliver().status_code == 204
-    module = discover_queues(tmp_path / "app")[0].load()
-    assert module.seen == [("order-42", message_id, 1), ("order-42", message_id, 2)]
+    assert [json.loads(line) for line in deliveries.read_text().splitlines()] == [
+        ["order-42", message_id, 1],
+        ["order-42", message_id, 2],
+    ]
     worker_broker.server.shift(3600)
     assert (
         next(worker_broker.iter_push_deliveries("worker-orders", "default"), None)
         is None
+    )
+
+
+def test_queue_callback_rejects_disconnect_before_upload_completes(
+    tmp_path, isolated_project_imports, monkeypatch, worker_broker
+):
+    processed = tmp_path / "processed.txt"
+    make_project(
+        tmp_path,
+        {
+            "app/orders/queue.py": f"""
+                from pathlib import Path
+
+                from chano import QueueConfig
+
+                queue = QueueConfig(topic="upload-orders")
+
+                def CONSUME(order: dict):
+                    Path({str(processed)!r}).write_text(order["id"])
+            """,
+        },
+    )
+    simulate_missing_packages(monkeypatch, "vercel_runtime.workers")
+    client = asgi(create_queue_app(tmp_path / "app", "_queues/orders"))
+    asyncio.run(worker_broker.get_async_client().send("upload-orders", {"id": "42"}))
+    push = next(worker_broker.iter_push_deliveries("upload-orders", "default"))
+    headers = [(k.lower().encode(), v.encode()) for k, v in push.headers.items()]
+    messages = iter(
+        [
+            {"type": "http.request", "body": push.body, "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+    )
+
+    async def receive():
+        return next(messages)
+
+    rejected = client.post("/_queues/orders", headers=headers, receive=receive)
+    assert rejected[0]["status"] == 400
+    assert not processed.exists()
+
+    successful = client.post("/_queues/orders", headers=headers, body=push.body)
+    assert successful[0]["status"] == 204
+    assert processed.read_text() == "42"
+
+
+def _sdk_queue_project(
+    tmp_path: Path, topic: str, retry_source: str, delay_source: str
+) -> Path:
+    return make_project(
+        tmp_path,
+        {
+            "pyproject.toml": """
+                [project]
+                name = "realq"
+                version = "0.1.0"
+            """,
+            "app/orders/queue.py": f"""
+                import json
+                from datetime import timedelta
+                from pathlib import Path
+
+                import msgspec
+
+                from chano import QueueConfig, Request, Response
+                from chano.status import ServiceUnavailable
+
+                queue = QueueConfig(
+                    topic={topic!r},
+                    consumer="order_worker.v1",
+                    retry_after={retry_source},
+                    initial_delay={delay_source},
+                    max_concurrency=4,
+                )
+
+                class Order(msgspec.Struct):
+                    id: str
+
+                async def CONSUME(order: Order, request: Request):
+                    if order.id == "raised":
+                        raise ServiceUnavailable("busy")
+                    if order.id == "returned":
+                        return ServiceUnavailable("busy")
+                    if order.id == "unavailable":
+                        return Response(status_code=503)
+
+                    received = [
+                        order.id,
+                        request.headers.get("ce-vqsmessageid"),
+                        request.headers.get("ce-vqsconsumergroup"),
+                        request.headers.get("ce-vqsdeliverycount"),
+                    ]
+                    receipt = Path({str(tmp_path / "delivery.json")!r})
+                    receipt.write_text(json.dumps(received))
+            """,
+        },
     )
 
 
@@ -104,7 +211,7 @@ def CONSUME(order: dict, request: Request):
         ),
     ],
 )
-def test_built_trigger_matches_the_subscription_the_sdk_delivers_to(
+def test_built_trigger_matches_sdk_subscription_settings(
     tmp_path: Path,
     isolated_project_imports: Any,
     monkeypatch: pytest.MonkeyPatch,
@@ -115,47 +222,9 @@ def test_built_trigger_matches_the_subscription_the_sdk_delivers_to(
     retry_seconds: int,
     delay_seconds: int,
 ):
-    """End-to-end test with the real vercel-queue SDK: Message[bytes] metadata,
-    SanitizedName consumer normalization matching .vc-config.json, and real
-    embedded queue delivery."""
     import vercel.queue as vq
-    from vercel.queue.embedded import embedded_queue_service
 
-    project = write_project(
-        tmp_path,
-        {
-            "pyproject.toml": '[project]\nname = "realq"\nversion = "0.1.0"\n',
-            "app/orders/queue.py": (
-                "from datetime import timedelta\n"
-                "import msgspec\n"
-                "from chano import QueueConfig, Request, Response\n"
-                "from chano.status import ServiceUnavailable\n"
-                "queue = QueueConfig(\n"
-                f"    topic={topic!r},\n"
-                '    consumer="order_worker.v1",\n'
-                f"    retry_after={retry_source},\n"
-                f"    initial_delay={delay_source},\n"
-                "    max_concurrency=4,\n"
-                ")\n"
-                "seen = []\n"
-                "class Order(msgspec.Struct):\n"
-                "    id: str\n"
-                "async def CONSUME(order: Order, request: Request):\n"
-                '    if order.id == "raised": raise ServiceUnavailable("busy")\n'
-                '    if order.id == "returned": return ServiceUnavailable("busy")\n'
-                '    if order.id == "unavailable": return Response(status_code=503)\n'
-                "    seen.append(\n"
-                "        (\n"
-                "            order.id,\n"
-                '            request.headers.get("ce-vqsmessageid"),\n'
-                '            request.headers.get("ce-vqsconsumergroup"),\n'
-                '            request.headers.get("ce-vqsdeliverycount"),\n'
-                "        )\n"
-                "    )\n"
-            ),
-        },
-    )
-
+    project = _sdk_queue_project(tmp_path, topic, retry_source, delay_source)
     offline = offline_build(
         {
             **make_dist("chano", "chano"),
@@ -178,41 +247,56 @@ def test_built_trigger_matches_the_subscription_the_sdk_delivers_to(
     }
 
     simulate_missing_packages(monkeypatch, "vercel_runtime.workers")
-    app = create_queue_app(project / "app", "_queues/orders")
-    subs = [s for s in vq.get_subscriptions() if s.topic == topic]
-    assert len(subs) == 1
-    assert subs[0].consumer_group == emitted_trigger["consumer"]
-    assert subs[0].retry_after_seconds == emitted_trigger["retryAfterSeconds"]
-    assert subs[0].initial_delay_seconds == emitted_trigger["initialDelaySeconds"]
-    assert subs[0].max_concurrency == 4
+    _app = create_queue_app(project / "app", "_queues/orders")
+    [subscription] = [s for s in vq.get_subscriptions() if s.topic == topic]
+    assert subscription.consumer_group == emitted_trigger["consumer"]
+    assert subscription.retry_after_seconds == emitted_trigger["retryAfterSeconds"]
+    assert subscription.initial_delay_seconds == emitted_trigger["initialDelaySeconds"]
+    assert subscription.max_concurrency == emitted_trigger["maxConcurrency"]
 
+
+def test_sdk_queue_subscription_delivers_payload_metadata_and_surfaces_errors(
+    tmp_path, isolated_project_imports, monkeypatch
+):
+    import vercel.queue as vq
+    from vercel.queue.embedded import embedded_queue_service
+
+    topic = "sdk-orders"
+    project = _sdk_queue_project(tmp_path, topic, "20", "0")
+    simulate_missing_packages(monkeypatch, "vercel_runtime.workers")
+    app = create_queue_app(project / "app", "_queues/orders")
+    [subscription] = [s for s in vq.get_subscriptions() if s.topic == topic]
     with pytest.raises(RequestValidationError):
-        asyncio.run(subs[0].func(b'{"other": true}'))
+        asyncio.run(subscription.func(b'{"other": true}'))
 
     for mode in ("raised", "returned"):
         with pytest.raises(ServiceUnavailable):
-            asyncio.run(subs[0].func(json.dumps({"id": mode}).encode()))
+            asyncio.run(subscription.func(json.dumps({"id": mode}).encode()))
     with pytest.raises(RuntimeError, match="503"):
-        asyncio.run(subs[0].func(b'{"id": "unavailable"}'))
+        asyncio.run(subscription.func(b'{"id": "unavailable"}'))
 
     client = make_client(app)
     assert client("POST", "/_queues/orders", json={}).status_code == 400
     assert client("GET", "/_queues/orders").status_code == 405
 
-    async def deliver() -> tuple[str | None, list[Any]]:
+    receipt = project / "delivery.json"
+
+    async def deliver() -> str | None:
         async with embedded_queue_service(manual_clock=True) as svc:
-            svc.server.shift(delay_seconds)
             client = svc.get_async_client()
             msg_id = await client.send(topic, {"id": "ord-99"})
-            mod = discover_queues(project / "app")[0].load()
-            for _ in range(100):
-                if mod.seen:
-                    break
-                await asyncio.sleep(0.02)
-            return msg_id, list(mod.seen)
+            async with asyncio.timeout(2):
+                while not receipt.is_file():
+                    await asyncio.sleep(0.02)
+            return msg_id
 
-    msg_id, seen = asyncio.run(deliver())
-    assert seen == [("ord-99", msg_id, "order__worker_Dv1", "1")]
+    msg_id = asyncio.run(deliver())
+    assert json.loads(receipt.read_text()) == [
+        "ord-99",
+        msg_id,
+        "order__worker_Dv1",
+        "1",
+    ]
 
 
 def test_build_emits_a_queue_function_with_only_its_own_dependencies(
@@ -382,9 +466,8 @@ def test_consumer_receives_validated_payload_with_delivery_headers(
     assert exc_info.value.errors[0]["loc"] == ["body", "amount"]
 
 
-def test_one_consumer_of_a_shared_topic_can_be_triggered_locally_or_deployed(
-    tmp_path: Path, monkeypatch: Any, isolated_project_imports: Any
-):
+@pytest.fixture
+def shared_topic_app_dir(tmp_path: Path, isolated_project_imports: Any) -> Path:
     project = write_project(
         tmp_path,
         {
@@ -411,7 +494,13 @@ def test_one_consumer_of_a_shared_topic_can_be_triggered_locally_or_deployed(
             ),
         },
     )
-    app = create_app(project / "app")
+    return project / "app"
+
+
+def test_local_queue_dispatch_selects_one_consumer_of_a_shared_topic(
+    shared_topic_app_dir,
+):
+    app = create_app(shared_topic_app_dir)
     dev_client = make_client(app)
     assert dev_client("GET", "/openapi.json").json()["paths"] == {}
     resp = dev_client(
@@ -433,10 +522,15 @@ def test_one_consumer_of_a_shared_topic_can_be_triggered_locally_or_deployed(
     with pytest.raises(KeyError, match="'id'"):
         asyncio.run(app.dispatch_queue("orders", {}, consumer="billing"))
 
+
+@pytest.mark.parametrize("file", [None, "billing/queue.py"], ids=["discovery", "file"])
+def test_deployed_consumer_accepts_plain_posts_but_requires_sdk_for_push(
+    shared_topic_app_dir, monkeypatch, file: str | None
+):
     # Deployed single-consumer ASGI app (simulating vercel-queue absent):
     # plain local POST works, but platform CloudEvent delivery refuses to fake 200.
     simulate_missing_packages(monkeypatch, "vercel.queue")
-    q_app = create_queue_app(project / "app", "_queues/billing")
+    q_app = create_queue_app(shared_topic_app_dir, "_queues/billing", file=file)
     q_client = make_client(q_app)
     assert q_client("POST", "/_queues/billing", json={"id": "o4"}).json() == {
         "billed": "o4"
@@ -554,7 +648,7 @@ def test_queue_consumer_lookup_strips_whitespace(tmp_path: Path):
 
 
 def test_queue_duplicate_topic_consumer_rejected(
-    tmp_path: Path, isolated_project_imports: Any
+    tmp_path: Path, isolated_project_imports: Any, offline_build
 ):
     project = write_project(
         tmp_path,
@@ -570,13 +664,14 @@ def test_queue_duplicate_topic_consumer_rejected(
             ),
         },
     )
+    offline = offline_build()
     with pytest.raises(ValueError, match="duplicate queue consumer"):
-        plan_build(project)
+        build(project, platform=None, **offline)
 
 
 @pytest.mark.parametrize("other_topic", ["orders-placed", "orders-v1-*"])
 def test_overlapping_topics_cannot_deliver_twice_to_one_group(
-    tmp_path, isolated_project_imports, other_topic
+    tmp_path, isolated_project_imports, offline_build, other_topic
 ):
     write_project(
         tmp_path,
@@ -592,8 +687,9 @@ def test_overlapping_topics_cannot_deliver_twice_to_one_group(
             ),
         },
     )
+    offline = offline_build()
     with pytest.raises(ValueError, match="overlapping queue topics"):
-        plan_build(tmp_path)
+        build(tmp_path, platform=None, **offline)
 
 
 def test_queue_build_fails_when_vercel_queue_missing_from_store(
@@ -618,9 +714,8 @@ def test_queue_build_fails_when_vercel_queue_missing_from_store(
         }
     )
 
-    plan = plan_build(project, python="3.12", platform=None, **offline)
     with pytest.raises(RuntimeError, match="requires 'vercel-queue'"):
-        emit_build(plan)
+        build(project, python="3.12", platform=None, **offline)
 
 
 @pytest.mark.parametrize(
@@ -641,7 +736,7 @@ def test_queue_build_fails_when_vercel_queue_missing_from_store(
     ],
 )
 def test_build_rejects_invalid_queue_trigger(
-    tmp_path, isolated_project_imports, declaration, field
+    tmp_path, isolated_project_imports, offline_build, declaration, field
 ):
     write_project(
         tmp_path,
@@ -653,5 +748,6 @@ def test_build_rejects_invalid_queue_trigger(
             ),
         },
     )
+    offline = offline_build()
     with pytest.raises(ValueError, match=f"invalid `{field}`"):
-        plan_build(tmp_path)
+        build(tmp_path, platform=None, **offline)

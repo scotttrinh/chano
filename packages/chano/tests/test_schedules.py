@@ -14,7 +14,7 @@ from chano import (
     create_app,
     invoke_schedule,
 )
-from chano.build import build, plan_build
+from chano.build import build
 from chano.cli import main as cli_main
 from chano.schedules import ScheduleNotFoundError, create_schedule_app
 from tests.helpers import (
@@ -74,11 +74,11 @@ def test_local_schedule_can_be_run_by_name_or_path(
     assert json.loads(capsys.readouterr().out) == {"job": "daily-report"}
 
 
-def test_build_emits_schedule_functions_with_only_their_own_dependencies(
+@pytest.fixture
+def schedule_build_project(
     tmp_path: Path,
     monkeypatch: Any,
     isolated_project_imports: Any,
-    offline_build: Any,
 ):
     project = write_project(
         tmp_path,
@@ -127,6 +127,11 @@ def test_build_emits_schedule_functions_with_only_their_own_dependencies(
 
     stub_importable_module(monkeypatch, "boundary_only_pkg")
     stub_importable_module(monkeypatch, "sched_only_pkg")
+    return project
+
+
+@pytest.fixture
+def built_schedules(schedule_build_project, offline_build):
     offline = offline_build(
         {
             **make_dist("chano", "chano"),
@@ -142,13 +147,21 @@ def test_build_emits_schedule_functions_with_only_their_own_dependencies(
         }
     )
 
-    app = create_app(project / "app")
+    return build(schedule_build_project, platform=None, **offline)
+
+
+def test_local_schedule_is_separate_from_http_guards_and_queue_dispatch(
+    schedule_build_project,
+):
+    app = create_app(schedule_build_project / "app")
     assert make_client(app)("GET", "/v1/health").status_code == 403
     assert asyncio.run(app.dispatch_queue("tasks", {})) == "received"
     assert asyncio.run(app.run_schedule("reports-nightly")) is None
-    out = build(project, platform=None, **offline)
-    functions = out / "functions"
-    config = json.loads((out / "config.json").read_text())
+
+
+def test_build_emits_named_schedule_functions_and_triggers(built_schedules):
+    functions = built_schedules / "functions"
+    config = json.loads((built_schedules / "config.json").read_text())
     assert "crons" not in config
     assert config["schedules"] == {
         "cleanup": {
@@ -170,6 +183,10 @@ def test_build_emits_schedule_functions_with_only_their_own_dependencies(
         assert json.loads((function / ".vc-config.json").read_text())[
             "experimentalTriggers"
         ] == [{"type": "schedule/v1beta"}]
+
+
+def test_build_keeps_schedule_and_http_dependencies_separate(built_schedules):
+    functions = built_schedules / "functions"
     assert (functions / "v1/health.func/_vendor/boundary_only_pkg").is_dir()
     assert not (functions / "_queues/job.func/_vendor/boundary_only_pkg").exists()
     assert not (
@@ -180,8 +197,11 @@ def test_build_emits_schedule_functions_with_only_their_own_dependencies(
         assert not (functions / "v1/health.func/_vendor" / package).exists()
 
 
+@pytest.mark.parametrize(
+    "file", [None, "cleanup/schedule.py"], ids=["discovery", "file"]
+)
 def test_schedule_runs_the_same_job_locally_and_as_a_deployed_function(
-    tmp_path: Path, isolated_project_imports: Any
+    tmp_path: Path, isolated_project_imports: Any, file: str | None
 ):
     project = write_project(
         tmp_path,
@@ -219,7 +239,7 @@ def test_schedule_runs_the_same_job_locally_and_as_a_deployed_function(
     assert sync_res == {"sync": True}
 
     # Deployed single-schedule ASGI app accepts POST and GET, rejects DELETE.
-    s_app = create_schedule_app(project / "app", "_schedules/cleanup")
+    s_app = create_schedule_app(project / "app", "_schedules/cleanup", file=file)
     s_client = make_client(s_app)
     assert s_client("POST", "/_schedules/cleanup").json() == {
         "deleted": 25,
@@ -283,7 +303,7 @@ def test_schedule_handler_keyerror_returns_500_and_runs_once(
     ],
 )
 def test_build_rejects_invalid_schedule(
-    tmp_path, isolated_project_imports, declaration, reason
+    tmp_path, isolated_project_imports, offline_build, declaration, reason
 ):
     write_project(
         tmp_path,
@@ -295,12 +315,13 @@ def test_build_rejects_invalid_schedule(
             ),
         },
     )
+    offline = offline_build()
     with pytest.raises(ValueError, match=reason):
-        plan_build(tmp_path)
+        build(tmp_path, platform=None, **offline)
 
 
 def test_schedule_name_collision_rejected(
-    tmp_path: Path, isolated_project_imports: Any
+    tmp_path: Path, isolated_project_imports: Any, offline_build
 ):
     project = write_project(
         tmp_path,
@@ -318,5 +339,6 @@ def test_schedule_name_collision_rejected(
             ),
         },
     )
+    offline = offline_build()
     with pytest.raises(ValueError, match="duplicate schedule name 'a-b'"):
-        plan_build(project)
+        build(project, platform=None, **offline)

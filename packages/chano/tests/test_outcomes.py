@@ -7,10 +7,12 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, NewType
 
 import msgspec
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from chano import (
     Boundary,
@@ -24,6 +26,7 @@ from chano import (
     RequestValidationError,
     create_app,
     openapi,
+    recover_as,
 )
 from chano.status import (
     OK,
@@ -654,6 +657,8 @@ def test_boundary_openapi_recover_replaces_422():
     }
     assert "ValidationErrorDetail" not in schema["components"]["schemas"]
 
+
+def test_boundary_openapi_recover_respects_catch_all_precedence():
     # Earlier non-documentable catch-all stops later NotFound -> Created rewrite,
     # and non-Failure Outcomes (OK[str]) are never rewritten by recover.
     def catch_all(request: Request, error: Exception) -> Forbidden:
@@ -662,65 +667,156 @@ def test_boundary_openapi_recover_replaces_422():
     def not_found_to_created(request: Request, error: NotFound) -> Created[Item]:
         return Created(Item(id=0, name="fallback"))
 
+    def to_problem(error: Failure[Any]) -> Problem:
+        return Problem(title="recovered", status=error.status_code)
+
     def ok_to_forbidden(request: Request, error: OK[str]) -> Forbidden:
         return Forbidden("never")
 
     def ok_or_missing() -> OK[str] | NotFound:
         return OK("hi")
 
-    app2 = Chano()
-    app2.add_route(
+    app = Chano()
+    app.add_route(
         "/prec",
         ok_or_missing,
         ["GET"],
         boundaries=[
-            Boundary(recover=[catch_all, not_found_to_created, ok_to_forbidden])
+            Boundary(
+                recover=[
+                    catch_all,
+                    recover_as(to_problem, media_type="application/problem+json"),
+                    not_found_to_created,
+                    ok_to_forbidden,
+                ]
+            )
         ],
     )
-    prec_res = app2.openapi()["paths"]["/prec"]["get"]["responses"]
+    prec_res = app.openapi()["paths"]["/prec"]["get"]["responses"]
     assert list(prec_res) == ["200", "404"]
+    assert set(prec_res["404"]["content"]) == {"application/json"}
     assert prec_res["200"]["content"]["application/json"]["schema"] == {
         "type": "string"
     }
 
-    # PEP 695 aliases on recover parameter/return and union payloads
-    # (NotFound[str | None] matching NotFound[object]) rewrite OpenAPI.
+
+def test_boundary_openapi_recover_rewrites_aliased_failure():
     def recover_aliased(request: Request, error: MissingAlias) -> ReplacementAlias:
         return Created("recovered")
 
     def missing_handler() -> NotFound:
         return NotFound("gone")
 
-    app3 = Chano()
-    app3.add_route(
+    app = Chano()
+    app.add_route(
         "/aliased",
         missing_handler,
         ["GET"],
         boundaries=[Boundary(recover=[recover_aliased])],
     )
-    aliased_res = app3.openapi()["paths"]["/aliased"]["get"]["responses"]
+    aliased_res = app.openapi()["paths"]["/aliased"]["get"]["responses"]
     assert list(aliased_res) == ["201"]
     assert aliased_res["201"]["content"]["application/json"]["schema"] == {
         "type": "string"
     }
 
+
+def test_boundary_openapi_recover_matches_union_payload_to_object():
     def recover_obj_payload(request: Request, error: NotFound[object]) -> Created[str]:
         return Created("obj")
 
     def union_payload_handler() -> NotFound[str | None]:
         return NotFound[str | None]("gone")
 
-    app4 = Chano()
-    app4.add_route(
+    app = Chano()
+    app.add_route(
         "/union-payload",
         union_payload_handler,
         ["GET"],
         boundaries=[Boundary(recover=[recover_obj_payload])],
     )
-    union_res = app4.openapi()["paths"]["/union-payload"]["get"]["responses"]
+    union_res = app.openapi()["paths"]["/union-payload"]["get"]["responses"]
     assert list(union_res) == ["201"]
     assert union_res["201"]["content"]["application/json"]["schema"] == {
         "type": "string"
+    }
+
+
+TicketNumber = NewType("TicketNumber", int)
+
+
+@given(
+    failure_cls=st.sampled_from([NotFound, Forbidden]),
+    payload=st.one_of(
+        st.tuples(st.just(int), st.integers()),
+        st.tuples(st.just(bool), st.booleans()),
+        st.tuples(st.just(str), st.text()),
+        st.just((Literal[7], 7)),
+        st.just((type(None), None)),
+    ),
+    recover_cls=st.sampled_from([NotFound, Forbidden]),
+    expected_payload=st.sampled_from(
+        [(int, int), (str, str), (object, object), (TicketNumber, int)]
+    ),
+)
+def test_runtime_and_openapi_agree_on_recover_union(
+    failure_cls: Any, payload, recover_cls: Any, expected_payload
+):
+    payload_annotation, value = payload
+    recover_annotation, runtime_type = expected_payload
+    failure_annotation = failure_cls[payload_annotation]
+
+    def handler():
+        return failure_annotation(value)
+
+    def recover(request: Request, error) -> Created[str]:
+        return Created("recovered")
+
+    handler.__annotations__["return"] = OK[str] | failure_annotation
+    recover.__annotations__["error"] = (
+        Outcome[bytes]
+        | Failure[bytes]
+        | Annotated[recover_cls[recover_annotation], "recoverable"]
+    )
+
+    app = Chano()
+    app.add_route("/item", handler, ["GET"], boundaries=[Boundary(recover=[recover])])
+    response = make_client(app)("GET", "/item")
+    statuses = app.openapi()["paths"]["/item"]["get"]["responses"].keys()
+    matches = issubclass(failure_cls, recover_cls) and isinstance(value, runtime_type)
+    expected_status = 201 if matches else failure_cls.status
+    assert response.status_code == expected_status
+    assert statuses == {"200", str(response.status_code)}
+
+
+def test_recover_union_covers_all_failure_payload_members():
+    def handler(text: bool = False) -> NotFound[int | str]:
+        return NotFound[int | str]("gone" if text else 1)
+
+    def recover(request: Request, error: NotFound[int] | NotFound[str]) -> Created[str]:
+        return Created("recovered")
+
+    app = Chano()
+    app.add_route("/item", handler, ["GET"], boundaries=[Boundary(recover=[recover])])
+    client = make_client(app)
+    assert client("GET", "/item").status_code == 201
+    assert client("GET", "/item?text=true").status_code == 201
+    assert app.openapi()["paths"]["/item"]["get"]["responses"].keys() == {"201", "422"}
+
+
+type Positive[T] = Annotated[T, msgspec.Meta(gt=0)]
+type PositiveOrText = Positive[int] | str
+
+
+def test_openapi_preserves_constraints_on_aliased_union_members():
+    def handler() -> PositiveOrText:
+        return 1
+
+    app = Chano()
+    app.add_route("/item", handler, ["GET"])
+    schema = app.openapi()["paths"]["/item"]["get"]["responses"]["200"]
+    assert schema["content"]["application/json"]["schema"] == {
+        "anyOf": [{"type": "integer", "exclusiveMinimum": 0}, {"type": "string"}]
     }
 
 

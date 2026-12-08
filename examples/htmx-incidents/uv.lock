@@ -32,14 +32,18 @@ dev = [
     { name = "uvicorn" },
     { name = "watchfiles" },
 ]
+multipart = [
+    { name = "python-multipart" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "msgspec", specifier = ">=0.22.0" },
+    { name = "python-multipart", marker = "extra == 'multipart'", specifier = ">=0.0.20" },
     { name = "uvicorn", marker = "extra == 'dev'", specifier = ">=0.30" },
     { name = "watchfiles", marker = "extra == 'dev'", specifier = ">=0.13" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["dev", "multipart"]
 
 [[package]]
 name = "chano-htmx"
@@ -75,7 +79,7 @@ name = "htmx-incidents"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
-    { name = "chano" },
+    { name = "chano", extra = ["multipart"] },
     { name = "chano-htmx" },
     { name = "htpy" },
     { name = "markupsafe" },
@@ -90,7 +94,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "chano", editable = "../../packages/chano" },
+    { name = "chano", extras = ["multipart"], editable = "../../packages/chano" },
     { name = "chano-htmx", editable = "../../packages/chano-htmx" },
     { name = "htpy", specifier = ">=25.1" },
     { name = "markupsafe" },
@@ -277,6 +281,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/81/33/2fbaadf98b5510cac4bb56d2b03937e0b1fb4bfcd1ae6aba20361f299583/msgspec-0.22.0-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:0666a1520cab86796612e794e71107e0fbf5e8ff3ddcdfcfff8f1d94b860d2f1", size = 238220, upload-time = "2026-09-29T14:14:06.408Z" },
     { url = "https://files.pythonhosted.org/packages/f1/cc/b6be6041098ab859a8472983ccc2c08339fc2ef53f28d4f5fe7f4f34276b/msgspec-0.22.0-cp315-cp315t-win_amd64.whl", hash = "sha256:885c6e0c89d6103648525fe62aa78d600054dedf7b3713d23b15d7ddb6d66a13", size = 202939, upload-time = "2026-09-29T14:14:08.079Z" },
     { url = "https://files.pythonhosted.org/packages/5a/c1/664578dd98be70cd4ab1a9dcf3a181b1376b83c65ec41ee162130b58c8c0/msgspec-0.22.0-cp315-cp315t-win_arm64.whl", hash = "sha256:268594d0bae5510572599a6ab0364dd9de43c867d24a30856cd9f5edb63d8dc6", size = 202117, upload-time = "2026-09-29T14:14:09.891Z" },
+]
+
+[[package]]
+name = "python-multipart"
+version = "0.0.34"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/c0/c753d487a83d873f6946cee6cbc26cea3fe59a476ad0de99a14938a2fbd8/python_multipart-0.0.34.tar.gz", hash = "sha256:b998ae90ca6e1e363261ce2e0e230281b8af53867b757970abd69ee9edcd843a", size = 52456, upload-time = "2026-11-16T10:40:38.261Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f5/0e/090c52b122d8ec5fa37942c1410fea9cf04ce98bca0c84dde7f0aa11594d/python_multipart-0.0.34-py3-none-any.whl", hash = "sha256:ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91", size = 32585, upload-time = "2026-11-16T10:40:37.119Z" },
 ]
 
 [[package]]

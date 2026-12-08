@@ -1,7 +1,8 @@
+from chano._recovery import recover_as, recover_view
 from chano.app import Boundary, Bundle, CallNext, Chano, Guard, Recover, Wrap, after
 from chano.config import AssetConfig, ChanoConfig, WorkflowConfig, load_config
 from chano.exceptions import ClientDisconnect, RequestValidationError
-from chano.layouts import Layout, LayoutMatch, recover_view
+from chano.layouts import Layout, LayoutMatch
 from chano.module_config import (
     Prerender,
     QueueConfig,
@@ -10,15 +11,27 @@ from chano.module_config import (
     ScheduleConfig,
 )
 from chano.openapi import openapi
-from chano.params import Body, BodyDecoder, Cookie, Depends, Header, Query, lazy
+from chano.params import (
+    Body,
+    BodyDecoder,
+    Cookie,
+    Depends,
+    FieldsBodyDecoder,
+    Header,
+    MultipartBodyDecoder,
+    Query,
+    Upload,
+    lazy,
+)
 from chano.queues import invoke_queue
 from chano.representations import (
+    GenericRepresentation,
     Rendered,
     Representation,
     SelectedRepresentation,
+    Shape,
     SupportsHtml,
     View,
-    represent,
     represent_html,
     represent_json,
     represent_markdown,
@@ -59,6 +72,8 @@ __all__ = [
     "Depends",
     "ErrorDetail",
     "Failure",
+    "FieldsBodyDecoder",
+    "GenericRepresentation",
     "Geo",
     "Guard",
     "HTMLResponse",
@@ -67,6 +82,7 @@ __all__ = [
     "JSONResponse",
     "Layout",
     "LayoutMatch",
+    "MultipartBodyDecoder",
     "NotAcceptable",
     "Outcome",
     "PlainTextResponse",
@@ -86,9 +102,11 @@ __all__ = [
     "ScheduleConfig",
     "SelectedRepresentation",
     "ServerSentEvent",
+    "Shape",
     "StreamingResponse",
     "SupportsHtml",
     "UnsupportedMediaType",
+    "Upload",
     "View",
     "WorkflowConfig",
     "Wrap",
@@ -99,8 +117,8 @@ __all__ = [
     "lazy",
     "load_config",
     "openapi",
+    "recover_as",
     "recover_view",
-    "represent",
     "represent_html",
     "represent_json",
     "represent_markdown",

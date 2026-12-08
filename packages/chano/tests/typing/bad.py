@@ -11,7 +11,9 @@ from chano import (
     Bundle,
     CallNext,
     Depends,
+    GenericRepresentation,
     HTTPBearer,
+    MultipartBodyDecoder,
     Prerender,
     QueueConfig,
     Rendered,
@@ -23,8 +25,8 @@ from chano import (
     ScheduleConfig,
     ServerSentEvent,
     SSEResponse,
+    Upload,
     View,
-    represent,
     represent_html,
     represent_json,
     represent_markdown,
@@ -228,7 +230,10 @@ async def neg_mixed_ok() -> OK[IncidentList] | OK[OtherModel]:
     return OK(IncidentList(items=[]))
 
 
-# Q2: View-less @represent_json negative cases
+# Q2: View-less representations
+Representation("application/json")  # type-error
+
+
 @represent_json  # type-error
 async def neg_json_non_outcome_async() -> str:
     return "hi"
@@ -268,7 +273,7 @@ async def neg_third_party_factory_stacked(q: str = "") -> OK[IncidentList] | Not
 
 
 @represent_html(incidents_page)
-@represent(csv_rep(other_csv))  # type-error
+@csv_rep(other_csv)  # type-error
 async def neg_third_party_object_stacked(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
@@ -352,3 +357,38 @@ SSEResponse([], ping="1 second")  # type-error
 Response().set_cookie("example", max_age=1.5)  # type-error
 cache_seconds: float = Revalidate(after=1).after  # type-error
 retry_milliseconds: int | None = ServerSentEvent(retry=1500).retry  # type-error
+
+
+def invalid_upload(file: Upload) -> str:
+    return file.content  # type-error
+
+
+invalid_uploads: list[Upload] = [b"not an Upload"]  # type-error
+invalid_decoder = MultipartBodyDecoder(max_parts="many")  # type-error
+
+
+def shape_other(data: OtherModel) -> dict[str, OtherModel]:
+    return {"data": data}
+
+
+Representation("application/json", other_page, shape=shape_other)  # type-error
+
+
+@Representation("application/json", shape=shape_other)  # type-error
+async def neg_shape_payload() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+def to_document[X](data: X) -> dict[str, X]:
+    return {"data": data}
+
+
+represent_document = GenericRepresentation(
+    "application/vnd.document+json", shape=to_document
+)
+
+
+@represent_html(other_page)  # type-error
+@represent_document
+async def neg_envelope_masks_nothing() -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))

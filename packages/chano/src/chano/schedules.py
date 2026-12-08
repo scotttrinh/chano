@@ -10,35 +10,29 @@ top-level ``schedules`` entry in ``config.json``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from chano._asgi import synthetic_post_request
+from chano._discovery import AppDiscoveryCache
 from chano._durations import _SettingError
-from chano._errors import (
-    ProjectError,
-    ProjectNotFoundError,
-    ProjectTypeError,
-    UserError,
-)
-from chano._primitives import (
-    AppDiscoveryCache,
-    discover_app_files,
-    ensure_project_root_on_path,
-    load_module,
-    resolve_app_relpath,
-    synthetic_post_request,
-    validate_handler,
-)
-from chano.app import (
-    AfterBackend,
+from chano._errors import ProjectError, UserError
+from chano._loader import load_module
+from chano._triggers import (
     EndpointASGIApp,
-    _after_scope,
+    TriggerKind,
+    create_trigger_app,
+    discover_triggers,
+    invoke_trigger,
+    load_all_triggers,
+    load_trigger,
 )
+from chano.app import AfterBackend
 from chano.module_config import ScheduleConfig, _validate_schedule_name
-from chano.params import Endpoint
+from chano.params import CallPlan
 
 SCHEDULE_FILE = "schedule.py"
 SCHEDULE_FUNCTION_PREFIX = "_schedules"
@@ -66,13 +60,13 @@ class ScheduleJob:
 
 @dataclass(frozen=True)
 class LoadedSchedule:
-    """A discovered ``schedule.py`` job with validated config and ``Endpoint``."""
+    """A discovered ``schedule.py`` job with validated config and ``CallPlan``."""
 
     spec: ScheduleJob
     schedule_name: str
     """Stable Vercel schedule key in ``config.json["schedules"]``."""
     config: ScheduleConfig
-    endpoint: Endpoint
+    endpoint: CallPlan
 
     def to_config_schedule(self) -> dict[str, str]:
         """Return the ``config.json["schedules"][name]`` entry."""
@@ -89,48 +83,13 @@ def discover_schedules(
     app_dir: str | Path, *, _cache: AppDiscoveryCache | None = None
 ) -> list[ScheduleJob]:
     """Find all ``schedule.py`` jobs under ``app_dir``, sorted deterministically."""
-    resolved_app = Path(app_dir).resolve()
-    return [
-        ScheduleJob(
-            name=name,
-            file=file,
-            function=f"{SCHEDULE_FUNCTION_PREFIX}/{name}",
-            app_dir=resolved_app,
-        )
-        for name, file in discover_app_files(
-            resolved_app, SCHEDULE_FILE, label="schedule", _cache=_cache
-        )
-    ]
+    return discover_triggers(_SCHEDULE_KIND, app_dir, cache=_cache)
 
 
 # @lat: [[platform#Scheduled jobs]]
-def _read_schedule_config(module: ModuleType, file: Path) -> ScheduleConfig:
-    config = vars(module).get("schedule")
-    if not isinstance(config, ScheduleConfig):
-        raise ProjectTypeError(
-            f"invalid `schedule` in {file}: expected ScheduleConfig, got {config!r}"
-        )
-    return config
-
-
 def load_schedule(job: ScheduleJob) -> LoadedSchedule:
     """Import ``job`` and validate its ``RUN`` handler and schedule config."""
-    module = job.load()
-    handler = validate_handler(module, "RUN", job.file, kind_plural="schedule handlers")
-    config = _read_schedule_config(module, job.file)
-    schedule_name = config.name
-    if schedule_name is None:
-        try:
-            schedule_name = _validate_schedule_name(job.name.replace("/", "-"))
-        except _SettingError as exc:
-            raise ProjectError(f"{job.file}: {exc}") from exc
-    endpoint = Endpoint(handler, set())
-    return LoadedSchedule(
-        spec=job,
-        schedule_name=schedule_name,
-        config=config,
-        endpoint=endpoint,
-    )
+    return load_trigger(_SCHEDULE_KIND, job)
 
 
 def load_all_schedules(
@@ -138,25 +97,7 @@ def load_all_schedules(
 ) -> list[LoadedSchedule]:
     """Discover and load every ``schedule.py`` job under ``app_dir``, rejecting
     duplicate paths or colliding schedule names."""
-    loaded: list[LoadedSchedule] = []
-    seen_paths: dict[str, Path] = {}
-    seen_names: dict[str, Path] = {}
-    for job in discover_schedules(app_dir, _cache=_cache):
-        if job.name in seen_paths:
-            raise ProjectError(
-                f"duplicate schedule {job.name!r}: {seen_paths[job.name]} and "
-                f"{job.file}"
-            )
-        seen_paths[job.name] = job.file
-        item = load_schedule(job)
-        if item.schedule_name in seen_names:
-            raise ProjectError(
-                f"duplicate schedule name {item.schedule_name!r}: "
-                f"{seen_names[item.schedule_name]} and {job.file}"
-            )
-        seen_names[item.schedule_name] = job.file
-        loaded.append(item)
-    return loaded
+    return load_all_triggers(_SCHEDULE_KIND, app_dir, cache=_cache)
 
 
 def resolve_schedule(
@@ -196,8 +137,7 @@ async def invoke_loaded_schedule(
 ) -> Any:
     """Invoke a single ``LoadedSchedule`` locally with ``after()`` support."""
     request = synthetic_post_request(f"/{loaded.spec.function}", headers=headers)
-    async with _after_scope("local"):
-        return await loaded.endpoint.call(request)
+    return await invoke_trigger(loaded.endpoint, request)
 
 
 async def run_loaded_schedule(
@@ -225,15 +165,63 @@ async def invoke_schedule(
     )
 
 
-def _build_schedule_asgi_app(
-    job: ScheduleJob, after_backend: AfterBackend
-) -> EndpointASGIApp:
-    loaded = load_schedule(job)
-    return EndpointASGIApp(
-        loaded.endpoint,
-        methods=("POST", "GET"),
-        after_backend=after_backend,
-    )
+class _ScheduleKind:
+    label = "schedule"
+    file_name = SCHEDULE_FILE
+    function_prefix = SCHEDULE_FUNCTION_PREFIX
+    handler_name = "RUN"
+    handler_group = "schedule handlers"
+    target = "schedule job"
+    not_found = ScheduleNotFoundError
+    config_type = ScheduleConfig
+    unique_paths = True
+
+    def make_spec(
+        self, name: str, file: Path, function: str, app_dir: Path
+    ) -> ScheduleJob:
+        return ScheduleJob(name=name, file=file, function=function, app_dir=app_dir)
+
+    def load(
+        self, spec: ScheduleJob, config: ScheduleConfig, handler: Callable[..., Any]
+    ) -> LoadedSchedule:
+        schedule_name = config.name
+        if schedule_name is None:
+            try:
+                schedule_name = _validate_schedule_name(spec.name.replace("/", "-"))
+            except _SettingError as exc:
+                raise ProjectError(f"{spec.file}: {exc}") from exc
+        return LoadedSchedule(
+            spec=spec,
+            schedule_name=schedule_name,
+            config=config,
+            endpoint=CallPlan.compile(handler),
+        )
+
+    def validation_group(self, loaded: LoadedSchedule) -> str:
+        return loaded.schedule_name
+
+    def validate_all(
+        self, loaded: LoadedSchedule, previous: Sequence[LoadedSchedule]
+    ) -> None:
+        if previous:
+            raise ProjectError(
+                f"duplicate schedule name {loaded.schedule_name!r}: "
+                f"{previous[0].spec.file} and {loaded.spec.file}"
+            )
+
+    def asgi_app(
+        self, loaded: LoadedSchedule, after_backend: AfterBackend
+    ) -> EndpointASGIApp:
+        return EndpointASGIApp(
+            loaded.endpoint,
+            methods=("POST", "GET"),
+            after_backend=after_backend,
+        )
+
+
+_SCHEDULE_KIND: TriggerKind[
+    ScheduleJob, ScheduleConfig, LoadedSchedule, EndpointASGIApp
+] = _ScheduleKind()
 
 
 def create_schedule_app(
@@ -250,30 +238,11 @@ def create_schedule_app(
     ``chano build``), loads that job directly without walking ``app_dir``.
     Otherwise falls back to ``discover_schedules(app_dir)`` for dev and tests.
     """
-    if file is not None:
-        resolved_app = Path(app_dir).resolve()
-        if not resolved_app.is_dir():
-            raise ProjectNotFoundError(f"app directory not found: {resolved_app}")
-        ensure_project_root_on_path(resolved_app)
-        schedule_file, _ = resolve_app_relpath(resolved_app, file)
-        job_name = (
-            name
-            if name is not None
-            else function.removeprefix(f"{SCHEDULE_FUNCTION_PREFIX}/")
-        )
-        return _build_schedule_asgi_app(
-            ScheduleJob(
-                name=job_name,
-                file=schedule_file,
-                function=function,
-                app_dir=resolved_app,
-            ),
-            after_backend,
-        )
-
-    for job in discover_schedules(app_dir):
-        if job.function == function:
-            return _build_schedule_asgi_app(job, after_backend)
-    raise ScheduleNotFoundError(
-        f"no schedule job for function {function!r} in {app_dir}"
+    return create_trigger_app(
+        _SCHEDULE_KIND,
+        app_dir,
+        function,
+        file=file,
+        name=name,
+        after_backend=after_backend,
     )

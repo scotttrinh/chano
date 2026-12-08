@@ -10,16 +10,17 @@ from chano import (
     create_app,
 )
 from tests.helpers import (
+    http_scope,
     make_client,
-    stream_scope,
     wait_for_disconnect,
     write_project,
 )
 
 
 def platform_request(headers: dict[str, str], client=("10.0.0.9", 5000)) -> Request:
-    scope = stream_scope()
-    scope["headers"] = [(k.encode(), v.encode()) for k, v in headers.items()]
+    scope = http_scope(
+        "GET", "/s", headers=[(k.encode(), v.encode()) for k, v in headers.items()]
+    )
     if client is not None:
         scope["client"] = client
     return Request(scope, wait_for_disconnect)

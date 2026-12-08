@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Annotated, Any, Optional
+from types import MappingProxyType
+from typing import Annotated, Any, Optional, get_args, get_origin
+from urllib.parse import parse_qs
 
 import msgspec
 import pytest
@@ -11,6 +14,7 @@ from chano import (
     BodyDecoder,
     Chano,
     Depends,
+    FieldsBodyDecoder,
     Request,
     RequestValidationError,
     create_app,
@@ -67,6 +71,78 @@ def test_create_app_and_create_route_app_preserve_body_decoders(
         assert res.status_code == 200
         assert res.json() == [["a", "b"]]
         assert client("POST", "/rows", json=[["default"]]).json() == [["default"]]
+
+
+def test_custom_fields_decoder_converts_embedded_text_values():
+    class TextFieldsDecoder:
+        media_type = "text/x-form-fields"
+
+        async def decode(self, request: Request, annotation: Any) -> Any:
+            raise NotImplementedError
+
+        async def decode_fields(
+            self, request: Request, fields: Mapping[str, Any]
+        ) -> Mapping[str, Any]:
+            data = parse_qs((await request.body()).decode(), keep_blank_values=True)
+            decoded: dict[str, Any] = {}
+            for alias, annotation in fields.items():
+                if alias not in data:
+                    continue
+                if get_origin(annotation) is Annotated:
+                    annotation = get_args(annotation)[0]
+                decoded[alias] = (
+                    data[alias] if get_origin(annotation) is list else data[alias][-1]
+                )
+            return MappingProxyType(decoded)
+
+    decoder: FieldsBodyDecoder = TextFieldsDecoder()
+    app = Chano(body_decoders=[decoder])
+
+    async def create(
+        accepted: Annotated[bool, Body()],
+        count: Annotated[int, Body(alias="item-count")],
+        prices: Annotated[list[int], Body()],
+        limit: Annotated[int | None, Body()],
+        label: Annotated[str | None, Body()],
+    ) -> dict[str, Any]:
+        return {
+            "accepted": accepted,
+            "count": count,
+            "prices": prices,
+            "limit": limit,
+            "label": label,
+        }
+
+    app.add_route("/items", create, ["POST"])
+    client = make_client(app)
+    res = client(
+        "POST",
+        "/items",
+        content=b"accepted=true&item-count=3&prices=7&prices=8&limit=&label=",
+        headers={"content-type": decoder.media_type},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json() == {
+        "accepted": True,
+        "count": 3,
+        "prices": [7, 8],
+        "limit": None,
+        "label": "",
+    }
+
+    res = client(
+        "POST",
+        "/items",
+        json={
+            "accepted": True,
+            "item-count": "3",
+            "prices": [7, 8],
+            "limit": None,
+            "label": "",
+        },
+    )
+    assert res.status_code == 422
+    assert [error["loc"] for error in res.json()["detail"]] == [["body", "item-count"]]
 
 
 def test_body_media_types_restricts_custom_and_default_decoders():

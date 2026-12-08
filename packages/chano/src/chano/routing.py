@@ -35,21 +35,24 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, TypedDict
 
-from chano._primitives import (
+from chano._discovery import (
     AppDiscoveryCache,
-    SegmentSpec,
     check_module_dir_collisions,
     classify_directory_name,
-    ensure_project_root_on_path,
     is_ignored_app_path,
-    load_module,
     read_boundary_segment,
     resolve_app_relpath,
     resolve_directory_segment,
-    validate_app_dir_name,
     validate_boundary_files,
     validate_root_boundary_segment,
 )
+from chano._loader import (
+    ensure_project_root_on_path,
+    load_module,
+    validate_app_dir_name,
+)
+from chano._manifest import ResolvedBoundary, ResolvedRoute
+from chano._paths import SegmentSpec
 from chano.app import AfterBackend, Boundary, Chano
 from chano.config import (
     ChanoConfig,
@@ -69,7 +72,6 @@ from chano.queues import (
     load_all_queues,
     resolve_queues,
 )
-from chano.representations import check_route_representations
 from chano.requests import Request
 from chano.responses import (
     ASSET_MANIFEST_FILE,
@@ -366,28 +368,19 @@ def discover_routes(
     return sorted(routes, key=lambda route: (route.rank, route.url_path, route.file))
 
 
-class ResolvedRoute(TypedDict):
-    """Build-resolved route entry passed to ``create_resolved_app``."""
-
-    url_path: str
-    function: str
-    file: str
-    boundaries: Sequence[str]
-
-
 def route_to_resolved(route: Route) -> ResolvedRoute:
     """Serialize a discovered ``Route`` into a build-resolved entry with
     app-relative POSIX paths."""
     app_dir = route.segments[0]
-    return {
-        "url_path": route.url_path,
-        "function": route.function,
-        "file": route.file.relative_to(app_dir).as_posix(),
-        "boundaries": [
-            path.relative_to(app_dir).as_posix()
+    return ResolvedRoute(
+        url_path=route.url_path,
+        function=route.function,
+        file=route.file.relative_to(app_dir).as_posix(),
+        boundaries=[
+            ResolvedBoundary(file=path.relative_to(app_dir).as_posix())
             for path in route.segment_files(BOUNDARY_FILE)
         ],
-    }
+    )
 
 
 def _resolve_route_entry(
@@ -395,7 +388,7 @@ def _resolve_route_entry(
 ) -> tuple[str, Path, tuple[Path, ...]]:
     """Validate and resolve a ``ResolvedRoute`` entry into ``(url_path, file,
     boundary_files)`` without recompiling regex patterns or ranks."""
-    url_path = entry["url_path"]
+    url_path = entry.url_path
     if not url_path.startswith("/"):
         raise ValueError(f"resolved route url_path must start with '/': {url_path!r}")
     if base_path and url_path != base_path and not url_path.startswith(f"{base_path}/"):
@@ -403,9 +396,9 @@ def _resolve_route_entry(
             f"resolved route url_path {url_path!r} does not match "
             f"base_path {base_path!r}"
         )
-    route_file, _ = resolve_app_relpath(app_dir, entry["file"])
+    route_file, _ = resolve_app_relpath(app_dir, entry.file)
     boundary_files = tuple(
-        resolve_app_relpath(app_dir, boundary)[0] for boundary in entry["boundaries"]
+        resolve_app_relpath(app_dir, boundary.file)[0] for boundary in entry.boundaries
     )
     return url_path, route_file, boundary_files
 
@@ -455,7 +448,6 @@ def _add_route(
     for method in HTTP_METHODS:
         handler = getattr(module, method, None)
         if callable(handler):
-            check_route_representations(handler, route_file=file, method=method)
             check_route_layouts(
                 handler,
                 boundaries=boundaries,
@@ -471,6 +463,7 @@ def _add_route(
                 boundaries=boundaries,
                 cached=is_cached,
                 skip_accept=production and is_cached,
+                _route_file=file,
             )
 
 
@@ -484,7 +477,6 @@ def _normalize_dev_trigger_result(result: Any) -> Any:
 
 def _wire_dev_queues(app: Chano, loaded_queues: Sequence[LoadedQueue]) -> None:
     queues = tuple(loaded_queues)
-    app.queues = queues
 
     async def _dispatch_queue(
         topic: str,
@@ -497,7 +489,7 @@ def _wire_dev_queues(app: Chano, loaded_queues: Sequence[LoadedQueue]) -> None:
             queues, topic, payload, consumer=consumer, headers=headers
         )
 
-    app._queue_dispatcher = _dispatch_queue
+    app.attach_queues(queues, _dispatch_queue)
 
     if not queues:
         return
@@ -528,7 +520,6 @@ def _wire_dev_queues(app: Chano, loaded_queues: Sequence[LoadedQueue]) -> None:
 
 def _wire_dev_schedules(app: Chano, loaded_schedules: Sequence[LoadedSchedule]) -> None:
     schedules = tuple(loaded_schedules)
-    app.schedules = schedules
 
     async def _run_schedule(
         target: str,
@@ -541,7 +532,7 @@ def _wire_dev_schedules(app: Chano, loaded_schedules: Sequence[LoadedSchedule]) 
             headers=headers,
         )
 
-    app._schedule_runner = _run_schedule
+    app.attach_schedules(schedules, _run_schedule)
 
     if not schedules:
         return
@@ -613,6 +604,14 @@ def _assemble_app(
         body_decoders=body_decoders,
         cross_origin=cross_origin,
     )
+    resolved_app = Path(app_dir).resolve()
+    root_file = resolved_app / BOUNDARY_FILE
+    root_boundary = (
+        load_segment_boundaries((load_module(root_file, app_dir=resolved_app),))[0]
+        if root_file.is_file()
+        else None
+    )
+    app._set_root_boundary(root_boundary)
     for route in routes:
         _add_route(
             app,
@@ -724,12 +723,14 @@ def create_resolved_app(
         body_decoders=body_decoders,
         cross_origin=cross_origin,
     )
+    app._set_root_boundary(None)
     manifest_path = Path(app_dir).parent / ASSET_MANIFEST_FILE
-    if manifest_path.is_file():
-        app._asset_manifest = _load_manifest_file(manifest_path)
+    manifest = _load_manifest_file(manifest_path) if manifest_path.is_file() else None
+    if manifest is not None:
+        app.attach_asset_manifest(manifest)
     manifest_ctx = (
-        _asset_manifest_scope(app._asset_manifest)
-        if app._asset_manifest is not None
+        _asset_manifest_scope(manifest)
+        if manifest is not None
         else contextlib.nullcontext()
     )
     with manifest_ctx:
@@ -772,8 +773,9 @@ def create_bundle_app(
     if not wanted:
         raise ValueError("create_bundle_app requires at least one route function")
 
+    config = project_config(app_dir)
     if base_path is None:
-        base_path = project_base_path(app_dir)
+        base_path = config.base_path
     normalized_base = normalize_base_path(base_path)
 
     wanted_set = set(wanted)

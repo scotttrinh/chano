@@ -1,7 +1,7 @@
 import json
 import sys
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NewType
 
 import msgspec
 import pytest
@@ -14,15 +14,15 @@ from chano import (
     Depends,
     Header,
     Query,
-    Request,
     create_app,
     load_config,
 )
-from chano.openapi import swagger_html
+from chano._manifest import ResolvedBoundary, ResolvedRoute
 from chano.routing import create_route_app
 from tests.helpers import (
+    asgi,
+    body_messages,
     make_client,
-    raw_get,
     write_project,
 )
 
@@ -62,8 +62,8 @@ def test_route_options(tmp_path, isolated_project_imports, single_route, explici
 
 def test_public_docs_and_files(client, example_app):
     assert "static file" in client("GET", "/hello.txt").text
-    assert raw_get(example_app, "/../pyproject.toml")[0] == 404
-    assert raw_get(example_app, "/hello.txt/")[0] == 404
+    assert asgi(example_app).get("/../pyproject.toml")[0]["status"] == 404
+    assert asgi(example_app).get("/hello.txt/")[0]["status"] == 404
     assert "/openapi.json" in client("GET", "/docs").text
     operation = client("GET", "/openapi.json").json()["paths"]["/api/items/{item_id}"][
         "put"
@@ -130,14 +130,15 @@ def test_project_config_invalid_tool_table(tmp_path, toml, error):
         load_config(pyproject)
 
 
-def test_swagger_html_escapes_title_and_url():
-    page = swagger_html("<b>&", '/x"y</script><!--')
-    assert "<title>&lt;b&gt;&amp;</title>" in page
-    script = page.split("<script>\n", 1)[1].split("\n</script>", 1)[0]
-    assert "<" not in script
-    assert 'url: "/x\\"y\\u003c/script>\\u003c!--"' in script
+def test_docs_escapes_title_and_points_to_prefixed_schema():
+    client = make_client(Chano(title="<b>&", base_path="/api/v1.0"))
+    response = client("GET", "/api/v1.0/docs")
+    assert response.status_code == 200
+    assert "<title>&lt;b&gt;&amp;</title>" in response.text
+    script = response.text.split("<script>\n", 1)[1].split("\n</script>", 1)[0]
     url = script.split("url: ", 1)[1].split(", dom_id", 1)[0]
-    assert json.loads(url) == '/x"y</script><!--'
+    assert json.loads(url) == "/api/v1.0/openapi.json"
+    assert client("GET", json.loads(url)).json()["info"]["title"] == "<b>&"
 
 
 def test_prefixed_dev_routing(prefixed_project, isolated_project_imports):
@@ -149,8 +150,8 @@ def test_prefixed_dev_routing(prefixed_project, isolated_project_imports):
     assert client("GET", "/api/users").json() == {"route": "users"}
     assert client("GET", "/api/users/7").json() == {"id": 7, "path": "/api/users/7"}
     assert client("GET", "/api/hello.txt").text == "prefixed static\n"
-    assert raw_get(app, "/api/../pyproject.toml")[0] == 404
-    assert raw_get(app, "/api/../../pyproject.toml")[0] == 404
+    assert asgi(app).get("/api/../pyproject.toml")[0]["status"] == 404
+    assert asgi(app).get("/api/../../pyproject.toml")[0]["status"] == 404
 
     docs = client("GET", "/api/docs").text
     assert "/api/openapi.json" in docs
@@ -178,7 +179,9 @@ def test_root_path_reconstruction(prefixed_project, isolated_project_imports):
     assert miss.status_code == 404
     assert miss.json() == {"detail": "Not Found"}
     assert make_client(app, "/api")("GET", "/users").json() == {"route": "users"}
-    assert make_client(app, "/api/")("GET", "/users/3").json() == {
+    sent = asgi(app).get("/users/3", root_path="/api/")
+    assert sent[0]["status"] == 200
+    assert json.loads(body_messages(sent)[0]["body"]) == {
         "id": 3,
         "path": "/api/users/3",
     }
@@ -234,14 +237,15 @@ def test_dev_routing_priority(tmp_path, isolated_project_imports):
 
     # Directory-style, looping and traversing paths are not files.
     for path in ["/api/hello.txt/", "/api/loop", "/api/../pyproject.toml"]:
-        status, body = raw_get(app, path)
-        assert status == 200, path
+        sent = asgi(app).get(path)
+        assert sent[0]["status"] == 200, path
+        body = b"".join(message["body"] for message in body_messages(sent))
         assert json.loads(body) == {"item": path.removeprefix("/api/")}
 
     plain = create_app(project / "app", public_dir=project / "public", base_path="")
     for path in ["/hello.txt/", "/loop", "/../pyproject.toml", "/a\x00b"]:
-        assert raw_get(plain, path)[0] == 200, path
-    assert raw_get(plain, "/hello.txt")[1] == b"static\n"
+        assert asgi(plain).get(path)[0]["status"] == 200, path
+    assert make_client(plain)("GET", "/hello.txt").content == b"static\n"
 
 
 def test_dev_docs_precedence(tmp_path, isolated_project_imports):
@@ -324,6 +328,31 @@ def test_annotated_query_meta_with_default():
     assert client("GET", "/items").json() == {"limit": 10}
     assert client("GET", "/items?limit=42").json() == {"limit": 42}
     assert client("GET", "/items?limit=100").status_code == 422
+
+
+def test_newtype_list_query_binding_matches_openapi():
+    Tags = NewType("Tags", list[str])
+
+    def search(tags: Tags):
+        return {"tags": tags}
+
+    app = Chano()
+    app.add_route("/items", search, methods=["GET"])
+    client = make_client(app)
+
+    response = client("GET", "/items?tags=a&tags=b")
+    assert response.status_code == 200
+    assert response.json() == {"tags": ["a", "b"]}
+
+    operation = client("GET", "/openapi.json").json()["paths"]["/items"]["get"]
+    assert operation["parameters"] == [
+        {
+            "name": "tags",
+            "in": "query",
+            "required": True,
+            "schema": {"type": "array", "items": {"type": "string"}},
+        }
+    ]
 
 
 type _QueryTags = list[str]
@@ -498,101 +527,6 @@ def test_compatible_view_renders_the_payload(
     assert client("GET", "/items", headers={"accept": "text/html"}).text == html
 
 
-def test_create_bundle_app(tmp_path: Path, isolated_project_imports: None):
-    from chano import CrossOrigin
-    from chano.responses import ASSET_MANIFEST_FILE
-    from chano.routing import create_bundle_app
-
-    class TextBodyDecoder:
-        media_type = "text/plain"
-
-        async def decode(self, request: Request, annotation: Any) -> Any:
-            return (await request.body()).decode("utf-8")
-
-    project = tmp_path / "bundled_app"
-    write_project(
-        project,
-        {
-            "pyproject.toml": (
-                '[project]\nname = "bundled-app"\nversion = "0"\n\n'
-                '[tool.chano]\nbase_path = "/v1"\n'
-            ),
-            ASSET_MANIFEST_FILE: json.dumps({"app.css": "abc12345"}),
-            "app/_console/boundary.py": (
-                "from chano import Boundary, Bundle, CrossOrigin\n"
-                "async def add_header(request, call_next):\n"
-                "    resp = await call_next(request)\n"
-                "    resp.headers['x-console'] = '1'\n"
-                "    return resp\n"
-                "boundary = Boundary(\n"
-                "    wrap=[add_header],\n"
-                "    cross_origin=CrossOrigin.allow_all(),\n"
-                "    bundle=Bundle(memory=1024),\n"
-                ")\n"
-            ),
-            "app/_console/items/new/route.py": (
-                "from chano import static_url\n"
-                "def GET():\n"
-                "    return {'route': 'new', 'css': static_url('app.css')}\n"
-            ),
-            "app/_console/items/item_id_/route.py": (
-                "from typing import Annotated\n"
-                "from chano import Body\n"
-                "def GET(item_id: str):\n"
-                "    return {'item_id': item_id}\n"
-                "def POST(\n"
-                "    item_id: str,\n"
-                "    note: Annotated[str, Body(media_types=['text/plain'])],\n"
-                "):\n"
-                "    return {'item_id': item_id, 'note': note}\n"
-            ),
-            "app/outside/route.py": "def GET():\n    return {'outside': True}\n",
-        },
-    )
-
-    app_dir = project / "app"
-    app = create_bundle_app(
-        app_dir,
-        ("v1/items/[item_id]", "v1/items/new"),
-        body_decoders=[TextBodyDecoder()],
-        cross_origin=CrossOrigin(),
-    )
-    client = make_client(app)
-
-    # Static route wins over dynamic route regardless of argument order.
-    r_new = client("GET", "/v1/items/new")
-    assert r_new.status_code == 200
-    assert r_new.headers["x-console"] == "1"
-    assert r_new.json() == {"route": "new", "css": "/app.css?v=abc12345"}
-
-    r_item = client("GET", "/v1/items/42")
-    assert r_item.status_code == 200
-    assert r_item.headers["x-console"] == "1"
-    assert r_item.json() == {"item_id": "42"}
-
-    # Preserves body_decoders and boundary cross_origin.
-    r_post = client(
-        "POST",
-        "/v1/items/42",
-        content=b"hello",
-        headers={"content-type": "text/plain", "sec-fetch-site": "cross-site"},
-    )
-    assert r_post.status_code == 200
-    assert r_post.json() == {"item_id": "42", "note": "hello"}
-
-    # Paths outside the bundle return 404.
-    assert client("GET", "/v1/outside").status_code == 404
-    assert client("GET", "/v1/docs").status_code == 404
-    assert client("GET", "/items/new").status_code == 404
-
-    with pytest.raises(LookupError, match="v1/missing"):
-        create_bundle_app(app_dir, ("v1/items/new", "v1/missing"))
-    with pytest.raises(ValueError, match="at least one"):
-        create_bundle_app(app_dir, ())
-    with pytest.raises(TypeError):
-        create_bundle_app(app_dir, "v1/items/new")
-
-
 def test_relative_imports_share_app_state_across_routes(
     tmp_path, isolated_project_imports
 ):
@@ -717,118 +651,6 @@ def test_colocated_stem_non_package_dir_keeps_relative_imports(
     assert make_client(app)("GET", "/").json() == {"label": "from-views"}
 
 
-def test_create_resolved_app_matches_discovered_route_and_bundle(
-    tmp_path: Path, isolated_project_imports: None
-):
-    from chano.responses import ASSET_MANIFEST_FILE
-    from chano.routing import create_bundle_app, create_resolved_app
-
-    project = tmp_path / "resolved-parity"
-    write_project(
-        project,
-        {
-            "pyproject.toml": (
-                '[project]\nname = "resolved-parity"\nversion = "0"\n\n'
-                '[tool.chano]\nbase_path = "/v1"\n'
-            ),
-            ASSET_MANIFEST_FILE: json.dumps({"app.css": "deadbeef"}),
-            "app/boundary.py": (
-                "from chano import Boundary\n"
-                "async def add_root(request, call_next):\n"
-                "    resp = await call_next(request)\n"
-                '    resp.headers["x-root"] = "1"\n'
-                "    return resp\n"
-                "boundary = Boundary(wrap=[add_root])\n"
-            ),
-            "app/_console/boundary.py": (
-                "from chano import Boundary\n"
-                "async def add_console(request, call_next):\n"
-                "    resp = await call_next(request)\n"
-                '    resp.headers["x-console"] = "1"\n'
-                "    return resp\n"
-                "boundary = Boundary(wrap=[add_console], bundle=True)\n"
-            ),
-            "app/_console/items/new/route.py": (
-                "from chano import static_url\n"
-                "def GET():\n"
-                '    return {"route": "new", "css": static_url("app.css")}\n'
-            ),
-            "app/_console/items/item_id_/route.py": (
-                "def GET(item_id: str):\n"
-                '    return {"item_id": item_id}\n'
-                "def POST(item_id: str):\n"
-                '    return {"updated": item_id}\n'
-            ),
-            "app/_console/files/path__/route.py": (
-                'def GET(path: str):\n    return {"path": path}\n'
-            ),
-            "app/outside/route.py": 'def GET():\n    return {"outside": True}\n',
-        },
-    )
-
-    app_dir = project / "app"
-
-    # Single-route parity
-    discovered_single = create_route_app(app_dir, "v1/items/[item_id]")
-    resolved_single = create_resolved_app(
-        app_dir,
-        routes=[
-            {
-                "url_path": "/v1/items/{item_id}",
-                "function": "v1/items/[item_id]",
-                "file": "_console/items/item_id_/route.py",
-                "boundaries": ["boundary.py", "_console/boundary.py"],
-            }
-        ],
-        base_path="/v1",
-    )
-    for app in [discovered_single, resolved_single]:
-        client = make_client(app)
-        item = client("GET", "/v1/items/42")
-        assert item.json() == {"item_id": "42"}
-        assert item.headers["x-root"] == item.headers["x-console"] == "1"
-        assert client("GET", "/v1/outside").status_code == 404
-
-    # The manifest and discovered bundle serve the same public addresses.
-    discovered_bundle = create_bundle_app(
-        app_dir,
-        ("v1/files/[...path]", "v1/items/[item_id]", "v1/items/new"),
-    )
-    resolved_bundle = create_resolved_app(
-        app_dir,
-        routes=[
-            {
-                "url_path": "/v1/items/new",
-                "function": "v1/items/new",
-                "file": "_console/items/new/route.py",
-                "boundaries": ["boundary.py", "_console/boundary.py"],
-            },
-            {
-                "url_path": "/v1/items/{item_id}",
-                "function": "v1/items/[item_id]",
-                "file": "_console/items/item_id_/route.py",
-                "boundaries": ["boundary.py", "_console/boundary.py"],
-            },
-            {
-                "url_path": "/v1/files/{path:path}",
-                "function": "v1/files/[...path]",
-                "file": "_console/files/path__/route.py",
-                "boundaries": ["boundary.py", "_console/boundary.py"],
-            },
-        ],
-        base_path="/v1",
-    )
-    for app in [discovered_bundle, resolved_bundle]:
-        client = make_client(app)
-        assert client("GET", "/v1/items/new").json() == {
-            "route": "new",
-            "css": "/app.css?v=deadbeef",
-        }
-        assert client("POST", "/v1/items/99").json() == {"updated": "99"}
-        assert client("GET", "/v1/files/a/b/c").json() == {"path": "a/b/c"}
-        assert client("GET", "/v1/outside").status_code == 404
-
-
 def test_resolved_function_does_not_load_broken_sibling(
     tmp_path: Path, isolated_project_imports: None
 ):
@@ -854,12 +676,12 @@ def test_resolved_function_does_not_load_broken_sibling(
     app = create_resolved_app(
         tmp_path / "app",
         routes=[
-            {
-                "url_path": "/ok",
-                "function": "ok",
-                "file": "ok/route.py",
-                "boundaries": ["boundary.py"],
-            }
+            ResolvedRoute(
+                url_path="/ok",
+                function="ok",
+                file="ok/route.py",
+                boundaries=[ResolvedBoundary("boundary.py")],
+            )
         ],
         base_path="",
     )
@@ -886,12 +708,12 @@ def test_create_resolved_app_rejects_invalid_paths(
             create_resolved_app(
                 tmp_path / "app",
                 routes=[
-                    {
-                        "url_path": "/ok",
-                        "function": "ok",
-                        "file": bad_file,
-                        "boundaries": [],
-                    }
+                    ResolvedRoute(
+                        url_path="/ok",
+                        function="ok",
+                        file=bad_file,
+                        boundaries=[],
+                    )
                 ],
                 base_path="",
             )
@@ -925,12 +747,12 @@ def test_create_resolved_app_reads_manifest_beside_symlinked_app_dir(
     app = create_resolved_app(
         project / "app",
         routes=[
-            {
-                "url_path": "/items",
-                "function": "items",
-                "file": "items/route.py",
-                "boundaries": [],
-            }
+            ResolvedRoute(
+                url_path="/items",
+                function="items",
+                file="items/route.py",
+                boundaries=[],
+            )
         ],
         base_path="",
     )

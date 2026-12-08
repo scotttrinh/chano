@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
+import httpx
 import msgspec
 import pytest
 from hypothesis import example, given
@@ -27,12 +30,13 @@ from chano import (
     SSEResponse,
     StreamingResponse,
     create_app,
-    represent,
     represent_html,
     represent_json,
     represent_markdown,
     representation,
 )
+from chano.build import build
+from chano.routing import create_resolved_app, discover_routes, route_to_resolved
 from chano.status import (
     OK,
     Accepted,
@@ -42,7 +46,7 @@ from chano.status import (
     NotModified,
     SeeOther,
 )
-from tests.helpers import make_client
+from tests.helpers import HOST_PYTHON, REPO_ROOT, invoke, make_client, project
 
 BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
@@ -155,7 +159,7 @@ def test_duplicate_media_type_raises_at_load(
     app_dir.mkdir()
     (app_dir / "route.py").write_text(
         "from chano import represent_html\n"
-        "from chano.status import OK\n"
+        "from chano.status import NotFound, OK\n"
         "def v1(x: str) -> str:\n"
         "    return x\n"
         "def v2(x: str) -> str:\n"
@@ -171,10 +175,8 @@ def test_duplicate_media_type_raises_at_load(
 
     with pytest.raises(ValueError, match="text/html"):
 
-        @represent(
-            Representation("text/html", item_html),
-            Representation("TEXT/HTML", item_html),
-        )
+        @Representation("text/html", item_html)
+        @Representation("TEXT/HTML", item_html)
         async def dup_obj() -> OK[Item]:
             return OK(Item(id=1, name="x"))
 
@@ -185,11 +187,14 @@ def test_custom_media_type_renders_with_factory_and_object_declarations():
         assert rep is not None
         return f"{rep.name}:{item.id},{item.name}"
 
-    @represent_csv(csv)
+    csv_rep = represent_csv(csv)
+    assert csv_rep.selected == SelectedRepresentation(media_type="text/csv", name="csv")
+
+    @csv_rep
     def download() -> OK[Item]:
         return OK(Item(id=7, name="bolt"))
 
-    @represent(Representation("text/csv", csv))
+    @Representation("text/csv", csv)
     def export() -> OK[Item]:
         return OK(Item(id=8, name="nut"))
 
@@ -203,7 +208,7 @@ def test_custom_media_type_renders_with_factory_and_object_declarations():
         assert res.text == expected
 
 
-def test_negotiation_rejects_invalid_body_before_guard_handler_or_recovery():
+def test_recovery_handles_negotiation_rejection_before_decoding_or_guards():
     events: list[str] = []
 
     def guard(request: Request) -> None:
@@ -230,7 +235,7 @@ def test_negotiation_rejects_invalid_body_before_guard_handler_or_recovery():
         content=b"not-json",
         headers={"content-type": "application/json", "accept": "application/json"},
     )
-    assert res.status_code == 406 and res.json()["detail"]
+    assert (res.status_code, res.text) == (400, "recovered")
     assert events == []
 
 
@@ -358,13 +363,13 @@ def test_view_receives_request_and_shared_depends_cache():
     )
 
 
-def test_bodyless_outcomes_and_raw_responses_skip_views():
+@pytest.fixture
+def view_tracking_client():
     app = Chano()
-    view_calls = 0
+    view_calls: list[Item] = []
 
     def html_view(item: Item) -> str:
-        nonlocal view_calls
-        view_calls += 1
+        view_calls.append(item)
         return f"<p>{item.name}</p>"
 
     @represent_html(html_view)
@@ -391,6 +396,51 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
             return PlainTextResponse("raw-file", headers={"X-Raw": "1"})
         return OK(Item(id=1, name="ok"))
 
+    shell = (Boundary(layouts=(Layout(lambda text: f"<main>{text}</main>"),)),)
+    app.add_route("/item", handler, ["GET"], boundaries=shell)
+    app.add_route("/raw", raw_branch, ["GET"], boundaries=shell)
+    return make_client(app), view_calls
+
+
+@pytest.mark.parametrize(
+    ("kind", "status"),
+    [
+        ("no_content", 204),
+        ("see_other", 303),
+        ("not_modified", 304),
+        ("accepted_empty", 202),
+    ],
+)
+def test_bodyless_outcomes_skip_views(view_tracking_client, kind, status):
+    client, view_calls = view_tracking_client
+    res = client("GET", f"/item?kind={kind}", headers={"accept": "text/html"})
+    assert (res.status_code, res.content) == (status, b"")
+    assert "content-type" not in res.headers
+    assert not view_calls
+
+
+def test_raw_response_from_decorated_handler_skips_view_and_accept_check(
+    view_tracking_client,
+):
+    client, view_calls = view_tracking_client
+    r_raw = client("GET", "/raw?raw=true", headers={"accept": "text/html"})
+    assert r_raw.status_code == 200
+    assert r_raw.headers["content-type"] == "text/plain; charset=utf-8"
+    assert r_raw.headers["x-raw"] == "1"
+    assert r_raw.text == "raw-file"
+
+    assert not view_calls
+
+
+def test_accepted_with_payload_renders_view_in_layout(view_tracking_client):
+    client, view_calls = view_tracking_client
+    r_ab = client("GET", "/item?kind=accepted_body", headers={"accept": "text/html"})
+    assert r_ab.status_code == 202
+    assert r_ab.text == "<main><p>queued</p></main>"
+    assert len(view_calls) == 1
+
+
+def test_undecorated_raw_responses_bypass_accept_rejection():
     async def stream_route() -> StreamingResponse:
         return StreamingResponse(iter([b"chunk"]), media_type="text/html")
 
@@ -400,41 +450,14 @@ def test_bodyless_outcomes_and_raw_responses_skip_views():
     async def redirect_route() -> RedirectResponse:
         return RedirectResponse("/other")
 
+    app = Chano()
     shell = (Boundary(layouts=(Layout(lambda text: f"<main>{text}</main>"),)),)
-    app.add_route("/item", handler, ["GET"], boundaries=shell)
-    app.add_route("/raw", raw_branch, ["GET"], boundaries=shell)
     app.add_route("/stream", stream_route, ["GET"], boundaries=shell)
     app.add_route("/sse", sse_route, ["GET"])
     app.add_route("/redir", redirect_route, ["GET"])
 
     client = make_client(app)
 
-    for kind, status in [
-        ("no_content", 204),
-        ("see_other", 303),
-        ("not_modified", 304),
-        ("accepted_empty", 202),
-    ]:
-        res = client("GET", f"/item?kind={kind}", headers={"accept": "text/html"})
-        assert (res.status_code, res.content) == (status, b"")
-        assert "content-type" not in res.headers
-
-    # Raw Response returned from a decorated handler skips view and Accept check
-    r_raw = client("GET", "/raw?raw=true", headers={"accept": "text/html"})
-    assert r_raw.status_code == 200
-    assert r_raw.headers["content-type"] == "text/plain; charset=utf-8"
-    assert r_raw.headers["x-raw"] == "1"
-    assert r_raw.text == "raw-file"
-
-    assert view_calls == 0
-
-    # Accepted with a payload DOES invoke the view
-    r_ab = client("GET", "/item?kind=accepted_body", headers={"accept": "text/html"})
-    assert r_ab.status_code == 202
-    assert r_ab.text == "<main><p>queued</p></main>"
-    assert view_calls == 1
-
-    # Undecorated raw Response endpoints opt out of Accept rejection
     assert (
         client("GET", "/stream", headers={"accept": "application/xml"}).content
         == b"chunk"
@@ -485,7 +508,8 @@ def test_vary_accept_on_negotiated_responses_and_rejections():
     client = make_client(app)
 
     assert client("GET", "/json-only").headers["vary"] == "Accept"
-    assert "vary" not in client("POST", "/json-only").headers
+    assert client("POST", "/json-only").headers["vary"] == "Accept"
+    assert "vary" not in client("OPTIONS", "/json-only").headers
     for accept, status in [("text/html", 200), ("application/json", 406)]:
         res = client("GET", "/html-only", headers={"accept": accept})
         assert (res.status_code, res.headers["vary"]) == (status, "Accept")
@@ -502,10 +526,110 @@ def test_vary_accept_on_negotiated_responses_and_rejections():
         ("GET", "/multi?missing=true", {}, 404),
         ("GET", "/multi", {"accept": "application/xml"}, 406),
         ("POST", "/multi", {}, 405),
-        ("GET", "/multi", {"x-short": "1"}, 202),
     ]:
         res = client(method, path, headers=headers)
         assert (res.status_code, res.headers["vary"]) == (status, "Accept")
+
+    short_circuit_response = client("GET", "/multi", headers={"x-short": "1"})
+    assert short_circuit_response.status_code == 202
+    assert "vary" not in short_circuit_response.headers
+
+
+@pytest.fixture(scope="module")
+def vary_apps(tmp_path_factory: pytest.TempPathFactory) -> tuple[Chano, Chano]:
+    files = {
+        "app/boundary.py": """
+            from chano import Boundary, CallNext, Request, Response
+
+            async def observe_vary(request: Request, call_next: CallNext) -> Response:
+                response = await call_next(request)
+                vary = response.headers.get("vary", "absent")
+                response.headers["x-wrapper-vary"] = vary
+                return response
+
+            boundary = Boundary(wrap=(observe_vary,))
+        """,
+    }
+    for count in (0, 1, 2):
+        for cached in (False, True):
+            name = f"vary{count}{int(cached)}"
+            decorators = (
+                "",
+                "@represent_html(view)\n",
+                "@represent_json\n@represent_html(view)\n",
+            )[count]
+            response = "OK" if count else "JSONResponse"
+            annotation = "OK[int]" if count else "JSONResponse"
+            config = "route = RouteConfig(cache=Prerender())\n" if cached else ""
+            files[f"app/{name}/route.py"] = (
+                "from chano import JSONResponse, Prerender, RouteConfig, "
+                "represent_html, represent_json\n"
+                "from chano.status import NotFound, OK\n"
+                f"{config}"
+                "def view(value: int) -> str:\n"
+                "    return f'<p>{value}</p>'\n"
+                f"{decorators}"
+                "def GET(value: int, missing: bool = False) "
+                f"-> {annotation} | NotFound:\n"
+                "    if missing:\n"
+                "        return NotFound('missing')\n"
+                f"    return {response}(value)\n"
+                "PUT = GET\n"
+            )
+    app_dir = project(tmp_path_factory.mktemp("pipeline-vary"), files) / "app"
+    entries = [route_to_resolved(route) for route in discover_routes(app_dir)]
+    return create_app(app_dir), create_resolved_app(app_dir, entries)
+
+
+@given(
+    count=st.integers(min_value=0, max_value=2),
+    cached=st.booleans(),
+    method=st.sampled_from(("GET", "HEAD", "POST", "OPTIONS", "PUT")),
+    outcome=st.sampled_from(
+        ("success", "cross-origin", "bad-accept", "validation", "failure")
+    ),
+)
+@example(count=1, cached=False, method="GET", outcome="success")
+@example(count=1, cached=True, method="HEAD", outcome="bad-accept")
+@example(count=1, cached=False, method="PUT", outcome="cross-origin")
+@example(count=1, cached=True, method="POST", outcome="bad-accept")
+def test_vary_accept_is_visible_to_wrappers_and_clients(
+    vary_apps: tuple[Chano, Chano], count: int, cached: bool, method: str, outcome: str
+):
+    headers = {
+        "accept": "application/xml"
+        if outcome in ("bad-accept", "cross-origin")
+        else "text/html",
+    }
+    if outcome == "cross-origin":
+        headers["sec-fetch-site"] = "cross-site"
+    path = (
+        f"/vary{count}{int(cached)}?value={'bad' if outcome == 'validation' else '1'}"
+    )
+    if outcome == "failure":
+        path += "&missing=true"
+
+    for production, app in enumerate(vary_apps):
+        skips_accept = bool(
+            production and cached and method in ("GET", "HEAD") and count == 1
+        )
+        consults_accept = count > 0 and method != "OPTIONS" and not skips_accept
+        if method == "OPTIONS":
+            status = 204
+        elif method == "POST":
+            status = 405
+        elif method == "PUT" and outcome == "cross-origin":
+            status = 403
+        elif consults_accept and outcome in ("bad-accept", "cross-origin"):
+            status = 406
+        else:
+            status = {"validation": 422, "failure": 404}.get(outcome, 200)
+        response = make_client(app)(method, path, headers=headers)
+        assert response.status_code == status
+        assert response.headers.get("vary") == ("Accept" if consults_accept else None)
+        assert response.headers["x-wrapper-vary"] == (
+            "Accept" if consults_accept else "absent"
+        )
 
 
 @pytest.mark.parametrize(
@@ -607,3 +731,294 @@ def test_mixed_return_negotiates_the_value_and_passes_raw_responses_through():
     )
     rejected = client("GET", "/mixed", headers={"accept": "text/plain"})
     assert (rejected.status_code, rejected.headers["vary"]) == (406, "Accept")
+
+
+_SHAPED_MEDIA_TYPE = "application/vnd.example+json"
+
+
+@pytest.fixture
+def shaped_project(tmp_path, isolated_project_imports):
+    return project(
+        tmp_path,
+        {
+            "pyproject.toml": f"""
+                [project]
+                name = "shaped-fixture"
+                version = "0"
+                requires-python = ">=3.13"
+                dependencies = ["chano"]
+
+                [tool.uv.sources]
+                chano = {{path = {json.dumps(str(REPO_ROOT / "packages/chano"))}}}
+            """,
+            "app/boundary.py": """
+                from chano import Boundary, Layout
+
+                def shell(content: str) -> str:
+                    raise AssertionError("a layout must not run for JSON data")
+
+                boundary = Boundary(layouts=(
+                    Layout(shell, media_type="application/vnd.example+json"),
+                ))
+            """,
+            "app/items/route.py": """
+                from __future__ import annotations
+
+                from typing import Annotated
+                from msgspec import Struct
+                from chano import Depends, GenericRepresentation, Query, Request
+                from chano.status import Created, NoContent, NotFound
+
+                class Item(Struct):
+                    id: int
+
+                class ItemCreated(Created[Item]):
+                    media_type = "application/vnd.original+json"
+
+                class Document[T](Struct):
+                    data: T
+                    label: str
+
+                def ticket(request: Request) -> int:
+                    request.scope["ticket"] = request.scope.get("ticket", 0) + 1
+                    return request.scope["ticket"]
+
+                async def to_document[X](
+                    data: X,
+                    request: Request,
+                    number: int = Depends(ticket),
+                    label: Annotated[str, Query(alias="client-label")] = "default",
+                ) -> Document[X] | NotFound:
+                    if not label:
+                        return NotFound("empty label")
+                    return Document(data, f"{request.path}:{label}:{number}")
+
+                represent_document = GenericRepresentation(
+                    "application/vnd.example+json", shape=to_document,
+                )
+
+                @represent_document
+                def GET(empty: bool = False, number: int = Depends(ticket)) -> (
+                    ItemCreated | NoContent
+                ):
+                    if empty:
+                        return NoContent()
+                    result = ItemCreated(Item(number), headers={
+                        "location": "/items/1", "content-type": "text/plain",
+                    })
+                    result.set_cookie("first", "1")
+                    result.set_cookie("second", "2")
+                    return result
+            """,
+            "app/plain/route.py": """
+                from chano.status import NotFound
+                from app.items.route import Item, represent_document
+
+                @represent_document
+                def GET(missing: bool = False) -> Item | NotFound:
+                    return NotFound("gone") if missing else Item(3)
+            """,
+            "app/list/route.py": """
+                from __future__ import annotations
+
+                from typing import TypeVar
+                from chano import GenericRepresentation
+                from chano.status import OK
+                from app.items.route import Document, Item
+
+                X = TypeVar("X")
+
+                def to_document(data: list[X]) -> Document[list[X]]:
+                    return Document(data, "list")
+
+                @GenericRepresentation(
+                    "application/vnd.example+json", shape=to_document,
+                )
+                def GET() -> OK[list[Item]]:
+                    return OK([Item(5)])
+            """,
+            "app/string/item_id_/route.py": """
+                from chano import Representation
+                from chano.status import OK
+
+                def to_string(data: int, item_id: int) -> str:
+                    return f"Item {item_id}: {data}"
+
+                @Representation("application/vnd.example+json", shape=to_string)
+                def GET() -> OK[int]:
+                    return OK(3)
+            """,
+        },
+    )
+
+
+@pytest.mark.parametrize("mode", ["dev", pytest.param("built", marks=pytest.mark.slow)])
+def test_structured_representations(shaped_project, mode):
+    headers = {"accept": _SHAPED_MEDIA_TYPE}
+    if mode == "dev":
+        client = make_client(create_app(shaped_project / "app"))
+        schema = client("GET", "/openapi.json").json()
+
+        def request(path, *, function=None):
+            return client("GET", path, headers=headers)
+    else:
+        subprocess.run(["uv", "lock"], cwd=shaped_project, check=True)
+        output = build(shaped_project, python=HOST_PYTHON, platform=None)
+        schema = json.loads((output / "static/openapi.json").read_bytes())
+
+        def request(path, *, function=None):
+            route = function or path.partition("?")[0].lstrip("/")
+            result = invoke(output, route, path, headers=headers)
+            return httpx.Response(
+                result["statusCode"],
+                headers=[
+                    (k, v) for k, values in result["headers"].items() for v in values
+                ],
+                content=result["body"],
+            )
+
+    created = request("/items?client-label=web")
+    assert created.status_code == 201
+    assert created.json() == {"data": {"id": 1}, "label": "/items:web:1"}
+    assert created.headers["content-type"] == _SHAPED_MEDIA_TYPE
+    assert created.headers["location"] == "/items/1"
+    assert int(created.headers["content-length"]) == len(created.content)
+    assert created.headers.get_list("set-cookie") == [
+        "first=1; HttpOnly; Path=/; SameSite=Lax; Secure",
+        "second=2; HttpOnly; Path=/; SameSite=Lax; Secure",
+    ]
+
+    empty = request("/items?empty=true&client-label=")
+    assert (empty.status_code, empty.content) == (204, b"")
+    failed_shape = request("/items?client-label=")
+    assert (failed_shape.status_code, failed_shape.json()) == (
+        404,
+        {"detail": "empty label"},
+    )
+    assert request("/plain").json() == {"data": {"id": 3}, "label": "/plain:default:1"}
+    failed_handler = request("/plain?missing=true")
+    assert (failed_handler.status_code, failed_handler.json()) == (
+        404,
+        {"detail": "gone"},
+    )
+    assert request("/list").json() == {"data": [{"id": 5}], "label": "list"}
+    string = request("/string/42?item_id=99", function="string/[item_id]")
+    assert string.status_code == 200
+    assert (string.headers["content-type"], string.content) == (
+        _SHAPED_MEDIA_TYPE,
+        b'"Item 42: 3"',
+    )
+    invalid = request("/string/not-an-int?item_id=99", function="string/[item_id]")
+    assert invalid.status_code == 422
+
+    def responses(path):
+        return schema["paths"][path]["get"]["responses"]
+
+    def shaped_schema(path, status):
+        content = responses(path)[status]["content"]
+        assert list(content) == [_SHAPED_MEDIA_TYPE]
+        return content[_SHAPED_MEDIA_TYPE]["schema"]
+
+    def component(ref):
+        return schema["components"]["schemas"][ref["$ref"].rsplit("/", 1)[-1]]
+
+    item_document = shaped_schema("/items", "201")
+    assert shaped_schema("/plain", "200") == item_document
+    item = component(item_document)["properties"]["data"]
+    assert component(item)["properties"]["id"] == {"type": "integer"}
+    assert component(shaped_schema("/list", "200"))["properties"]["data"] == {
+        "type": "array",
+        "items": item,
+    }
+    path = "/string/{item_id}"
+    assert shaped_schema(path, "200") == {"type": "string"}
+    assert schema["paths"][path]["get"]["parameters"] == [
+        {
+            "name": "item_id",
+            "in": "path",
+            "required": True,
+            "schema": {"type": "integer"},
+        }
+    ]
+    assert "422" in responses(path)
+    assert "content" not in responses("/items")["204"]
+    assert list(responses("/plain")["404"]["content"]) == ["application/json"]
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "Rendered",
+        "SupportsHtml",
+        "Markup",
+        "Response",
+        "str | Rendered",
+        "Awaitable[Response]",
+    ],
+)
+def test_shape_rejects_markup_annotation_at_load(
+    tmp_path, isolated_project_imports, annotation
+):
+    project(
+        tmp_path,
+        {
+            "app/route.py": f"""
+            from collections.abc import Awaitable
+            from chano import Rendered, Representation, Response, SupportsHtml
+            from chano.status import NoContent
+
+            class Markup(str):
+                def __html__(self) -> str:
+                    return self
+
+            def shape(data: int) -> {annotation}:
+                raise AssertionError("validated without running the shape")
+
+            @Representation("application/json", shape=shape)
+            def GET() -> NoContent:
+                return NoContent()
+        """
+        },
+    )
+    with pytest.raises(
+        TypeError,
+        match=r"representation 'application/json' shape .*must return JSON data",
+    ):
+        create_app(tmp_path / "app")
+
+
+def test_shape_accepts_any_annotation():
+    def shape(data: Item) -> Any:
+        return {"id": data.id}
+
+    @Representation("application/json", shape=shape)
+    def handler() -> OK[Item]:
+        return OK(Item(7, "widget"))
+
+    app = Chano()
+    app.add_route("/", handler, ["GET"])
+    assert make_client(app)("GET", "/").json() == {"id": 7}
+
+
+def test_shape_rejects_mismatched_payload_at_registration():
+    def shape(data: str) -> list[str]:
+        return [data]
+
+    @Representation("application/json", shape=shape)  # ty: ignore[no-matching-overload]
+    def handler() -> OK[int]:
+        return OK(7)
+
+    with pytest.raises(
+        TypeError, match=r"shape .*expects str, but handler returns int"
+    ):
+        Chano().add_route("/", handler, ["GET"])
+
+
+def test_representation_requires_exactly_one_renderer():
+    def shape(data: Item) -> dict[str, int]:
+        return {"id": data.id}
+
+    with pytest.raises(TypeError, match="exactly one of view and shape"):
+        Representation("application/json")  # ty: ignore[no-matching-overload]
+    with pytest.raises(TypeError, match="exactly one of view and shape"):
+        Representation("application/json", item_html, shape=shape)  # ty: ignore[no-matching-overload]

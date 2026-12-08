@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import tomllib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from chano._errors import BuildFailedError
 from chano.config import PYPROJECT, read_pyproject
@@ -16,6 +19,8 @@ ENTRYPOINT = f"{ENTRYPOINT_MODULE}.py"
 # Vercel's Python functions run on Amazon Linux 2023 (glibc 2.34).
 DEFAULT_PLATFORM = "x86_64-manylinux_2_28"
 DEFAULT_PYTHON = "3.14.10"
+DEFAULT_VERCEL_RUNTIME = "0.26.0"
+DEFAULT_VERCEL = "0.13.3"
 
 # Shared `_vendor/` sys.path setup used by both the deployed trampoline and
 # the build-time import check so their import resolution cannot drift.
@@ -73,11 +78,45 @@ def _run(cmd: list[str], cwd: Path) -> None:
         raise BuildFailedError(f"`{' '.join(cmd)}` failed:\n{result.stderr.rstrip()}")
 
 
+@dataclass(frozen=True)
+class RuntimePin:
+    name: str
+    version: str
+    source: Literal["uv.lock", "chano release pin"]
+
+
+def resolve_runtime_pins(workspace_root: Path) -> tuple[RuntimePin, ...]:
+    lock_path = workspace_root / UV_LOCK
+    locked: dict[str, str] = {}
+    if lock_path.is_file():
+        with lock_path.open("rb") as file:
+            try:
+                packages = tomllib.load(file).get("package", [])
+            except tomllib.TOMLDecodeError as exc:
+                raise BuildFailedError(f"invalid TOML in {lock_path}: {exc}") from exc
+        if isinstance(packages, list):
+            for package in packages:
+                if isinstance(package, dict):
+                    name, version = package.get("name"), package.get("version")
+                    if isinstance(name, str) and isinstance(version, str):
+                        locked.setdefault(name, version)
+    return tuple(
+        RuntimePin(name, locked[name], "uv.lock")
+        if name in locked
+        else RuntimePin(name, version, "chano release pin")
+        for name, version in (
+            ("vercel-runtime", DEFAULT_VERCEL_RUNTIME),
+            ("vercel", DEFAULT_VERCEL),
+        )
+    )
+
+
 def _install_dependencies(
     workspace_root: Path,
     vendor_dir: Path,
     python: str,
     platform: str | None,
+    runtime_pins: tuple[RuntimePin, ...],
     package: str | None = None,
 ) -> None:
     """Vendor the project's locked dependencies plus Vercel's Python runtime."""
@@ -109,8 +148,7 @@ def _install_dependencies(
             python,
             "-r",
             str(requirements),
-            "vercel-runtime",
-            "vercel>=0.10.0",
+            *(f"{pin.name}=={pin.version}" for pin in runtime_pins),
         ]
         if platform:
             cmd += ["--python-platform", platform]

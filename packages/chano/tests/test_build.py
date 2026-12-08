@@ -1,6 +1,7 @@
 import json
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -14,29 +15,171 @@ from tests.helpers import (
     invoke,
     make_client,
     make_dist,
-    write_project,
 )
+from tests.helpers import project as make_project
+
+
+def test_golden_output_tree(tmp_path, isolated_project_imports, offline_build):
+    project = make_project(
+        tmp_path,
+        {
+            "pyproject.toml": '[tool.chano]\nbase_path = "/api"\n',
+            "app/boundary.py": """
+                from chano import Boundary, recover_view
+
+                def missing(exc):
+                    return "<p>Not Found</p>"
+
+                boundary = Boundary(recover=[recover_view("text/html", missing)])
+            """,
+            "app/route.py": "def GET(): return 'home'\n",
+            "app/items/item_id_/route.py": "def GET(item_id: int): return item_id\n",
+            "app/admin/boundary.py": """
+                from chano import Boundary, Bundle
+
+                boundary = Boundary(bundle=Bundle(memory=1024))
+            """,
+            "app/admin/route.py": "def GET(): return 'admin'\n",
+            "app/admin/profile/route.py": "def GET(): return 'profile'\n",
+            "app/about/route.py": """
+                from chano import Prerender, RouteConfig, represent_html, static_url
+
+                route = RouteConfig(cache=Prerender())
+
+                @represent_html(lambda css: f'<link rel="stylesheet" href="{css}">')
+                def GET():
+                    return static_url("style.css", base_path="/api")
+            """,
+            "public/style.css": "body {}\n",
+        },
+    )
+    output = build(project, python="3.14", **offline_build())
+    paths = sorted(path.relative_to(output).as_posix() for path in output.rglob("*"))
+    golden = {
+        "paths": paths,
+        "content": {
+            path: (output / path).read_text(encoding="utf-8")
+            for path in paths
+            if (output / path).is_file()
+            and (
+                path == "config.json"
+                or path.endswith(
+                    (
+                        "/.vc-config.json",
+                        "/_chano_entrypoint.py",
+                        "/_chano_function.json",
+                    )
+                )
+                or "/_chano_snapshots/" in path
+                or path.startswith("static/")
+            )
+        },
+    }
+    expected = Path(__file__).with_name("build_output_golden.json")
+    assert golden == json.loads(expected.read_text(encoding="utf-8"))
+
+
+@pytest.mark.slow
+def test_built_trigger_manifests_serve_through_vercel_handler(
+    tmp_path, isolated_project_imports, workflow_data_dir
+):
+    chano = json.dumps(str(EXAMPLE.parents[1] / "packages/chano"))
+    project = make_project(
+        tmp_path / "service",
+        {
+            "pyproject.toml": f"""
+                [project]
+                name = "manifest-service"
+                version = "0"
+                requires-python = ">=3.13"
+                dependencies = [
+                    "chano",
+                    "vercel-queue>=0.11.0",
+                    "vercel-workflow>=0.13.0",
+                ]
+
+                [tool.uv.sources]
+                chano = {{ path = {chano} }}
+
+                [[tool.vercel.workflows]]
+                entrypoint = "manifest_workflow:wf"
+            """,
+            "manifest_workflow.py": """
+                from vercel import workflow
+
+                wf = workflow.Workflows(namespace="manifestbuild")
+            """,
+            "app/orders/queue.py": """
+                from chano import QueueConfig
+
+                queue = QueueConfig(topic="manifest-orders")
+
+                def CONSUME(payload: dict):
+                    return payload
+            """,
+            "app/cleanup/schedule.py": """
+                from chano import ScheduleConfig
+
+                schedule = ScheduleConfig(cron="0 * * * *")
+
+                def RUN():
+                    return {"cleaned": True}
+            """,
+        },
+    )
+    subprocess.run(["uv", "lock", "--quiet"], cwd=project, check=True)
+    out = build(project, python=HOST_PYTHON, platform=None)
+    queue = "_queues/orders"
+    schedule = "_schedules/cleanup"
+    workflow = ".well-known/workflow/v1/flow"
+    entrypoints = set()
+    for function, kind in (
+        (queue, "queue"),
+        (schedule, "schedule"),
+        (workflow, "workflow"),
+    ):
+        root = out / "functions" / f"{function}.func"
+        entrypoints.add((root / "_chano_entrypoint.py").read_bytes())
+        manifest = json.loads((root / "_chano_function.json").read_bytes())
+        assert manifest["kind"] == kind
+    assert len(entrypoints) == 1
+
+    result = invoke(out, schedule, f"/{schedule}")
+    assert (result["statusCode"], json.loads(result["body"])) == (
+        200,
+        {"cleaned": True},
+    )
+    # Both workers reject incomplete delivery requests before contacting the broker.
+    for function in (queue, workflow):
+        response = invoke(out, function, f"/{function}", method="POST", body="{}")
+        assert response["statusCode"] == 400
 
 
 @pytest.mark.slow
 def test_default_build_vendors_for_exact_patch_and_emits_minor_runtime(tmp_path):
     packages = EXAMPLE.parents[1] / "packages"
-    project = write_project(
+    chano = json.dumps(str(packages / "chano"))
+    htmx = json.dumps(str(packages / "chano-htmx"))
+    project = make_project(
         tmp_path / "service",
         {
-            "pyproject.toml": f"""[project]
-name = "service"
-version = "0"
-requires-python = ">=3.13"
-dependencies = ["chano", "chano-htmx; python_full_version == '3.14.10'"]
+            "pyproject.toml": f"""
+                [project]
+                name = "service"
+                version = "0"
+                requires-python = ">=3.13"
+                dependencies = ["chano", "chano-htmx; python_full_version == '3.14.10'"]
 
-[tool.uv.sources]
-chano = {{ path = {json.dumps(str(packages / "chano"))}, editable = true }}
-chano-htmx = {{ path = {json.dumps(str(packages / "chano-htmx"))} }}
-""",
-            "app/route.py": (
-                "def GET():\n    import chano_htmx\n    return chano_htmx.__name__"
-            ),
+                [tool.uv.sources]
+                chano = {{ path = {chano}, editable = true }}
+                chano-htmx = {{ path = {htmx} }}
+            """,
+            "app/route.py": """
+                def GET():
+                    import chano_htmx
+
+                    return chano_htmx.__name__
+            """,
         },
     )
     subprocess.run(["uv", "lock", "--quiet"], cwd=project, check=True)
@@ -96,11 +239,18 @@ def test_build_rejects_overlapping_output_directory(
     tmp_path, isolated_project_imports, relative_output
 ):
     project = tmp_path / "custom"
-    write_project(
+    make_project(
         project,
         {
-            "pyproject.toml": '[project]\nname = "custom"\nversion = "0"\n',
-            "app/route.py": "def GET():\n    return {'ok': True}\n",
+            "pyproject.toml": """
+                [project]
+                name = "custom"
+                version = "0"
+            """,
+            "app/route.py": """
+                def GET():
+                    return {"ok": True}
+            """,
             "public/hello.txt": "hi\n",
         },
     )
@@ -114,26 +264,32 @@ def test_build_rejects_overlapping_output_directory(
 @pytest.mark.slow
 def test_stale_lockfile_fails_build(tmp_path, isolated_project_imports):
     project = tmp_path / "stale"
-    pyproject = (
-        '[project]\nname = "stale"\nversion = "0.1.0"\n'
-        'requires-python = ">=3.12"\ndependencies = []\n'
-    )
-    write_project(
+    make_project(
         project,
         {
-            "pyproject.toml": pyproject,
-            "app/route.py": "def GET():\n    return {'ok': True}\n",
+            "pyproject.toml": """
+                [project]
+                name = "stale"
+                version = "0.1.0"
+                requires-python = ">=3.12"
+                dependencies = []
+            """,
+            "app/route.py": """
+                def GET():
+                    return {"ok": True}
+            """,
         },
     )
     subprocess.run(["uv", "lock", "--quiet"], cwd=project, check=True)
     lock_before = (project / "uv.lock").read_text()
 
     # Drift pyproject.toml from uv.lock without re-locking.
-    (project / "pyproject.toml").write_text(
-        pyproject.replace("dependencies = []", 'dependencies = ["msgspec"]')
+    pyproject = project / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text().replace("dependencies = []", 'dependencies = ["msgspec"]')
     )
     out = tmp_path / "out"
-    write_project(out, {"config.json": '{"version":3}\n'})
+    make_project(out, {"config.json": '{"version":3}\n'})
     with pytest.raises(RuntimeError, match=r"uv\.lock"):
         build(project, platform=None, output=out)
     assert (out / "config.json").read_text() == '{"version":3}\n'
@@ -149,15 +305,17 @@ def test_stale_lockfile_fails_build(tmp_path, isolated_project_imports):
 def test_rebuild_preserves_nested_public_and_tests_modules(tmp_path):
     (tmp_path / "packages").mkdir()
     (tmp_path / "packages/chano").symlink_to(EXAMPLE.parents[1] / "packages/chano")
-    project = write_project(
+    project = make_project(
         tmp_path / "examples/service",
         {
             "pyproject.toml": (EXAMPLE / "pyproject.toml").read_text(),
             "uv.lock": (EXAMPLE / "uv.lock").read_text(),
-            "app/public/route.py": (
-                "from library.tests.greeting import VALUE\n"
-                "def GET(): return {'greeting': VALUE}"
-            ),
+            "app/public/route.py": """
+                from library.tests.greeting import VALUE
+
+                def GET():
+                    return {"greeting": VALUE}
+            """,
             "library/__init__.py": "",
             "library/tests/__init__.py": "",
             "library/tests/greeting.py": 'VALUE = "nested"',
@@ -202,14 +360,18 @@ def test_rebuild_preserves_nested_public_and_tests_modules(tmp_path):
 def test_build_size_limits_identify_the_oversized_function_and_package(
     tmp_path, isolated_project_imports, offline_build, monkeypatch
 ):
-    project = write_project(
+    project = make_project(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/route.py": (
-                "from chano import RouteConfig\n"
-                'route = RouteConfig(include=["images"])\ndef GET(): return 1'
-            ),
+            "app/route.py": """
+                from chano import RouteConfig
+
+                route = RouteConfig(include=["images"])
+
+                def GET():
+                    return 1
+            """,
         },
     )
     offline = offline_build(
@@ -249,18 +411,27 @@ def test_build_bundle_route_config_conflict(
     setting_name: str,
 ):
     project = tmp_path / f"conflict_{setting_name}"
-    write_project(
+    make_project(
         project,
         {
-            "pyproject.toml": '[project]\nname = "conflict"\nversion = "0"\n',
-            "app/_console/boundary.py": (
-                "from chano import Boundary\nboundary = Boundary(bundle=True)\n"
-            ),
-            "app/_console/bad/route.py": (
-                "from chano import RouteConfig\n"
-                f"route = RouteConfig({setting_line})\ndef GET():\n"
-                f"    return {{'ok': True}}\n"
-            ),
+            "pyproject.toml": """
+                [project]
+                name = "conflict"
+                version = "0"
+            """,
+            "app/_console/boundary.py": """
+                from chano import Boundary
+
+                boundary = Boundary(bundle=True)
+            """,
+            "app/_console/bad/route.py": f"""
+                from chano import RouteConfig
+
+                route = RouteConfig({setting_line})
+
+                def GET():
+                    return {{"ok": True}}
+            """,
         },
     )
 
@@ -290,15 +461,23 @@ def test_build_bundle_route_config_conflict(
     [
         pytest.param(
             "route.py",
-            "from chano import RouteConfig\n"
-            "route = RouteConfig({setting})\n"
-            "def GET(): return 1\n",
+            """
+                from chano import RouteConfig
+
+                route = RouteConfig({setting})
+
+                def GET():
+                    return 1
+            """,
             id="route",
         ),
         pytest.param(
             "boundary.py",
-            "from chano import Boundary, Bundle\n"
-            "boundary = Boundary(bundle=Bundle({setting}))\n",
+            """
+                from chano import Boundary, Bundle
+
+                boundary = Boundary(bundle=Bundle({setting}))
+            """,
             id="bundle",
         ),
     ],
@@ -306,11 +485,14 @@ def test_build_bundle_route_config_conflict(
 def test_invalid_function_settings_identify_source(
     tmp_path, isolated_project_imports, offline_build, key, value, filename, source
 ):
-    write_project(
+    make_project(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/route.py": "def GET(): return 1\n",
+            "app/route.py": """
+                def GET():
+                    return 1
+            """,
             f"app/{filename}": source.format(setting=f"{key}={value!r}"),
         },
     )
@@ -322,11 +504,14 @@ def test_invalid_function_settings_identify_source(
 def test_explain_accepts_route_directory_or_function_name(
     tmp_path, isolated_project_imports, offline_build, capsys, target
 ):
-    write_project(
+    make_project(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/api/items/item_id_/route.py": "def GET(item_id: int): return item_id",
+            "app/api/items/item_id_/route.py": """
+                def GET(item_id: int):
+                    return item_id
+            """,
         },
     )
     build(tmp_path, explain=target, **offline_build())
@@ -336,11 +521,16 @@ def test_explain_accepts_route_directory_or_function_name(
 def test_wrong_route_export_is_rejected_by_dev_and_build(
     tmp_path, isolated_project_imports, offline_build
 ):
-    write_project(
+    make_project(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/route.py": "route = None\ndef GET(): return 1\n",
+            "app/route.py": """
+                route = None
+
+                def GET():
+                    return 1
+            """,
         },
     )
     with pytest.raises(TypeError, match=r"route.*route\.py.*RouteConfig"):
@@ -352,16 +542,19 @@ def test_wrong_route_export_is_rejected_by_dev_and_build(
 def test_only_route_export_controls_dev_and_build(
     tmp_path, isolated_project_imports, offline_build
 ):
-    write_project(
+    make_project(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/route.py": (
-                "from chano import Prerender, RouteConfig\n"
-                "template = RouteConfig(cache=Prerender(), max_duration=30)\n"
-                "max_duration = object()\n"
-                "def GET(): return {'ok': True}\n"
-            ),
+            "app/route.py": """
+                from chano import Prerender, RouteConfig
+
+                template = RouteConfig(cache=Prerender(), max_duration=30)
+                max_duration = object()
+
+                def GET():
+                    return {"ok": True}
+            """,
         },
     )
     got = make_client(create_app(tmp_path / "app"))("GET", "/")

@@ -9,12 +9,13 @@ Route-specific views live in colocated ``views.py`` modules under ``app/``.
 
 from __future__ import annotations
 
+from http import HTTPStatus
 from typing import Any
 
 import htpy as h
-from models import IncidentStatus, ServiceHealth, Severity
+from models import IncidentStatus, Problem, ProblemError, ServiceHealth, Severity
 
-from chano import Failure, Rendered, RequestValidationError
+from chano import Failure, Rendered, Request, RequestValidationError
 from ui.meta import PageMeta
 
 SEVERITY_LABELS: dict[Severity, tuple[str, str]] = {
@@ -118,6 +119,28 @@ def render_error(failure: Failure[Any]) -> Rendered[PageMeta]:
     return Rendered(
         error_alert(f"{failure.status} — {detail}"),
         meta=PageMeta(title=f"Error {failure.status}"),
+    )
+
+
+def render_problem(failure: Failure[Any], request: Request) -> Problem:
+    status = failure.status
+    title = HTTPStatus(status).phrase if status in HTTPStatus else "Request failed"
+    if isinstance(failure, RequestValidationError):
+        return Problem(
+            type="about:blank",
+            title=title,
+            status=status,
+            detail="Correct the invalid request fields and try again.",
+            errors=[
+                ProblemError(loc=item["loc"], msg=item["msg"])
+                for item in failure.errors
+            ],
+        )
+    return Problem(
+        type="about:blank",
+        title=title,
+        status=status,
+        detail=getattr(failure.content, "detail", str(failure.content)),
     )
 
 

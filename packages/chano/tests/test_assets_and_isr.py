@@ -14,103 +14,182 @@ from hypothesis import strategies as st
 
 from chano import create_app, static_url
 from chano.build import build
-from tests.helpers import EXAMPLE, HOST_PYTHON, invoke, make_client, write_project
+from tests.helpers import EXAMPLE, HOST_PYTHON, invoke, make_client
+from tests.helpers import project as make_project
+
+
+@pytest.fixture(scope="module")
+def asset_project(tmp_path_factory):
+    workspace = tmp_path_factory.mktemp("asset-workspace")
+    (workspace / "packages").mkdir()
+    (workspace / "packages/chano").symlink_to(Path(__file__).resolve().parents[1])
+    return make_project(
+        workspace / "examples/site",
+        {
+            "pyproject.toml": (EXAMPLE / "pyproject.toml").read_text()
+            + """
+[tool.chano]
+base_path = "/web"
+[[tool.chano.assets]]
+build = "python assets.py"
+""",
+            "uv.lock": (EXAMPLE / "uv.lock").read_text(),
+            "assets.py": """
+                from pathlib import Path
+
+                Path("public").mkdir(exist_ok=True)
+                with Path("public/site.css").open("a") as file:
+                    file.write("body{}")
+            """,
+            "app/boundary.py": """
+                from chano import Boundary, Layout, LayoutMatch, Request
+
+                def match(request: Request) -> LayoutMatch:
+                    if request.headers.get("x-partial"):
+                        return LayoutMatch.PARTIAL
+                    return LayoutMatch.FULL
+
+                def shell(content: str) -> str:
+                    return f"<html>{content}</html>"
+
+                layout = Layout(shell, match=match, vary=("x-partial",))
+                boundary = Boundary(layouts=[layout], bundle=True)
+            """,
+            "app/asset_view.py": """
+                from chano import static_url
+
+                HREF = static_url("/site.css", base_path="/web")
+
+                def link(data: str) -> str:
+                    return f'<link href="{HREF}" data-current="{data}">'
+            """,
+            "app/route.py": """
+                from chano import Prerender, RouteConfig, represent_html, static_url
+                from chano.status import OK
+
+                from .asset_view import link
+
+                route = RouteConfig(cache=Prerender())
+
+                @represent_html(link)
+                def GET() -> OK[str]:
+                    return OK(static_url("/site.css", base_path="/web"))
+
+                def POST():
+                    return {"saved": True}
+            """,
+            "app/live/route.py": """
+                from datetime import timedelta
+
+                from chano import Revalidate, RouteConfig, represent_html, static_url
+                from chano.status import OK
+
+                from ..asset_view import link
+
+                route = RouteConfig(
+                    cache=Revalidate(
+                        after=timedelta(seconds=30.5), bypass_token="refresh"
+                    ),
+                    max_duration=timedelta(seconds=40),
+                )
+
+                @represent_html(link)
+                def GET() -> OK[str]:
+                    return OK(static_url("/site.css", base_path="/web"))
+            """,
+            "app/feed/route.py": """
+                from chano import Prerender, RouteConfig
+
+                route = RouteConfig(cache=Prerender())
+
+                def GET():
+                    return {"posts": 3}
+            """,
+            "app/notes/route.py": """
+                from chano import Prerender, RouteConfig, represent_markdown
+                from chano.status import OK
+
+                route = RouteConfig(cache=Prerender())
+
+                @represent_markdown(lambda title: f"# {title}")
+                def GET() -> OK[str]:
+                    return OK("Release notes")
+            """,
+            "app/about/route.py": """
+                from chano import Prerender, RouteConfig, represent_html
+                from chano.status import OK
+
+                route = RouteConfig(cache=Prerender())
+
+                @represent_html(lambda title: f"<h1>{title}</h1>")
+                def GET() -> OK[str]:
+                    return OK("About")
+            """,
+            "app/status_json/boundary.py": """
+                from chano import Boundary
+
+                boundary = Boundary(segment="status.json")
+            """,
+            "app/status_json/route.py": """
+                from chano import Prerender, Request, RouteConfig
+
+                route = RouteConfig(cache=Prerender())
+
+                def GET(request: Request):
+                    return {"accept": request.headers["accept"]}
+            """,
+        },
+    )
+
+
+@pytest.fixture(scope="module")
+def asset_deployment(asset_project):
+    subprocess.run(
+        ["chano", "build", "--platform", "native", "--python", HOST_PYTHON],
+        cwd=asset_project,
+        check=True,
+    )
+    return asset_project / ".vercel/output"
+
+
+@pytest.fixture(scope="module")
+def asset_routes(asset_deployment):
+    return json.loads((asset_deployment / "config.json").read_bytes())["routes"]
 
 
 @pytest.mark.slow
-def test_asset_hook_prerender_and_isr_share_one_versioned_url(
-    tmp_path, isolated_project_imports
-):
-    (tmp_path / "packages").mkdir()
-    (tmp_path / "packages/chano").symlink_to(Path(__file__).resolve().parents[1])
-    page = (
-        "from chano import represent_html, static_url\n"
-        "from chano.status import OK\n"
-        'HREF = static_url("/site.css", base_path="/web")\n'
-        "def link(data: str) -> str:\n"
-        '    return f\'<link href="{HREF}" data-current="{data}">\'\n'
-        "@represent_html(link)\n"
-        'def GET() -> OK[str]: return OK(static_url("/site.css", base_path="/web"))\n'
-    )
-    project = write_project(
-        tmp_path / "examples/site",
-        {
-            "pyproject.toml": (EXAMPLE / "pyproject.toml").read_text()
-            + (
-                '\n[tool.chano]\nbase_path = "/web"\n[[tool.chano.assets]]\n'
-                'build = "python assets.py"\n'
-            ),
-            "uv.lock": (EXAMPLE / "uv.lock").read_text(),
-            "assets.py": (
-                "from pathlib import Path\n"
-                'Path("public").mkdir(exist_ok=True)\n'
-                'with Path("public/site.css").open("a") as f: f.write("body{}")\n'
-            ),
-            "app/boundary.py": (
-                "from chano import Boundary, Layout, LayoutMatch, Request\n"
-                "def match(request: Request) -> LayoutMatch:\n"
-                '    if request.headers.get("x-partial"): return LayoutMatch.PARTIAL\n'
-                "    return LayoutMatch.FULL\n"
-                'def shell(content: str) -> str: return f"<html>{content}</html>"\n'
-                'layout = Layout(shell, match=match, vary=("x-partial",))\n'
-                "boundary = Boundary(layouts=[layout], bundle=True)\n"
-            ),
-            "app/route.py": (
-                "from chano import Prerender, RouteConfig\n"
-                "route = RouteConfig(cache=Prerender())\n"
-            )
-            + page
-            + '\ndef POST(): return {"saved": True}\n',
-            "app/live/route.py": (
-                "from datetime import timedelta\n"
-                "from chano import Revalidate, RouteConfig\n"
-                "route = RouteConfig(cache=Revalidate(after=timedelta(seconds=30.5), "
-                'bypass_token="refresh"), max_duration=timedelta(seconds=40))\n'
-            )
-            + page,
-            "app/feed/route.py": (
-                "from chano import Prerender, RouteConfig\n"
-                "route = RouteConfig(cache=Prerender())\n"
-                'def GET(): return {"posts": 3}'
-            ),
-            "app/notes/route.py": (
-                "from chano import represent_markdown\nfrom chano.status import OK\n"
-                "from chano import Prerender, RouteConfig\n"
-                "route = RouteConfig(cache=Prerender())\n"
-                '@represent_markdown(lambda title: f"# {title}")\n'
-                'def GET() -> OK[str]: return OK("Release notes")'
-            ),
-            "app/about/route.py": (
-                "from chano import represent_html\nfrom chano.status import OK\n"
-                "from chano import Prerender, RouteConfig\n"
-                "route = RouteConfig(cache=Prerender())\n"
-                '@represent_html(lambda title: f"<h1>{title}</h1>")\n'
-                'def GET() -> OK[str]: return OK("About")'
-            ),
-            "app/status_json/boundary.py": (
-                'from chano import Boundary\nboundary = Boundary(segment="status.json")'
-            ),
-            "app/status_json/route.py": (
-                "from chano import Request\n"
-                "from chano import Prerender, RouteConfig\n"
-                "route = RouteConfig(cache=Prerender())\n"
-                "def GET(request: Request):\n"
-                '    return {"accept": request.headers["accept"]}'
-            ),
-        },
-    )
-    subprocess.run(
-        ["chano", "build", "--platform", "native", "--python", HOST_PYTHON],
-        cwd=project,
-        check=True,
-    )
-    out = project / ".vercel/output"
+def test_asset_hook_prerender_and_isr_share_one_versioned_url(asset_deployment):
+    out = asset_deployment
     static = out / "static/web"
     assert (static / "site.css").read_bytes() == b"body{}"
     url = static_url("site.css", public_dir=static, base_path="/web")
     assert url.startswith("/web/site.css?v=")
     doc = f'<html><link href="{url}" data-current="{url}"></html>'
     assert (static / "index.html").read_text() == doc
+    assert json.loads(
+        (out / "functions/web/live.prerender-config.json").read_bytes()
+    ) == {"expiration": 30.5, "bypassToken": "refresh"}
+    assert (
+        json.loads((out / "functions/web/live.func/.vc-config.json").read_text())[
+            "maxDuration"
+        ]
+        == 40
+    )
+    live = invoke(
+        out,
+        "web/live",
+        "/web/live",
+        headers={"x-partial": "1", "accept": "application/xml"},
+    )
+    assert live["statusCode"] == 200
+    assert live["body"] == doc
+    assert "vary" not in {h.lower() for h in live["headers"]}
+
+
+@pytest.mark.slow
+def test_prerender_writes_each_representation(asset_deployment):
+    out = asset_deployment
+    static = out / "static/web"
     assert json.loads((static / "status.json").read_bytes()) == {
         "accept": "application/json"
     }
@@ -118,10 +197,14 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(
     assert (static / "notes.md").read_text() == "# Release notes"
     assert (static / "about.html").read_text() == "<html><h1>About</h1></html>"
     assert not (out / "functions/web/status.json.func").exists()
-    rules = json.loads((out / "config.json").read_bytes())["routes"]
+
+
+@pytest.fixture
+def route_get(asset_routes):
+    rules = asset_routes
     before_filesystem = rules[: rules.index({"handle": "filesystem"})]
 
-    def route_get(path, accept, method="GET"):
+    def find_rule(path, accept, method="GET"):
         for rule in before_filesystem:
             if not re.fullmatch(rule["src"], path) or method not in rule.get(
                 "methods", [method]
@@ -141,6 +224,11 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(
                 return rule
         pytest.fail(f"no prerender rule for {method} {path} ({accept=})")
 
+    return find_rule
+
+
+@pytest.mark.slow
+def test_prerender_routes_to_static_files_for_common_accept_values(route_get):
     for path, dest, media in (
         ("/web", "/web/index.html", "text/html"),
         ("/web/feed", "/web/feed.json", "application/json"),
@@ -153,7 +241,14 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(
             assert rule["dest"] == dest
             assert rule["headers"]["Vary"] == "Accept"
 
-    dev = make_client(create_app(project / "app"))
+
+@pytest.mark.slow
+def test_prerender_negotiation_agrees_with_dev(
+    asset_project, asset_deployment, isolated_project_imports, route_get
+):
+    out = asset_deployment
+    static = out / "static/web"
+    dev = make_client(create_app(asset_project / "app"))
     for method, accept, status in [
         ("GET", "text/html", 406),
         ("GET", "application/json;q=0,*/*", 406),
@@ -176,24 +271,14 @@ def test_asset_hook_prerender_and_isr_share_one_versioned_url(
         elif status == 200:
             # The response captures the build request, not this request's header.
             assert res["body"].encode() == (static / "status.json").read_bytes()
-    assert json.loads(
-        (out / "functions/web/live.prerender-config.json").read_bytes()
-    ) == {"expiration": 30.5, "bypassToken": "refresh"}
-    assert (
-        json.loads((out / "functions/web/live.func/.vc-config.json").read_text())[
-            "maxDuration"
-        ]
-        == 40
-    )
-    live = invoke(
-        out,
-        "web/live",
-        "/web/live",
-        headers={"x-partial": "1", "accept": "application/xml"},
-    )
-    assert live["statusCode"] == 200
-    assert live["body"] == doc
-    assert "vary" not in {h.lower() for h in live["headers"]}
+
+
+@pytest.mark.slow
+def test_cached_routes_do_not_leak_into_the_dynamic_bundle(
+    asset_deployment, asset_routes
+):
+    out = asset_deployment
+    rules = asset_routes
     fallback = rules[rules.index({"handle": "filesystem"}) + 1 :]
     bundle = next(
         rule["dest"].lstrip("/") for rule in fallback if rule["src"] == "^/web$"
@@ -258,14 +343,18 @@ def test_missing_asset_is_unversioned_in_dev_but_an_error_in_deployed_manifest(
 def test_cache_settings_rejected_before_deploy(
     tmp_path, isolated_project_imports, segment, settings, reason
 ):
-    project = write_project(
+    project = make_project(
         tmp_path,
         {
             "pyproject.toml": "",
-            f"app/{segment}/route.py": (
-                "from chano import Prerender, Revalidate, RouteConfig\n"
-                f"route = RouteConfig(cache={settings})\ndef GET(): return 1"
-            ),
+            f"app/{segment}/route.py": f"""
+                from chano import Prerender, Revalidate, RouteConfig
+
+                route = RouteConfig(cache={settings})
+
+                def GET():
+                    return 1
+            """,
         },
     )
     with pytest.raises(ValueError, match=reason):
@@ -275,15 +364,19 @@ def test_cache_settings_rejected_before_deploy(
 def test_prerender_refuses_to_shadow_public_assets_through_symlink_aliases(
     tmp_path, isolated_project_imports
 ):
-    project = write_project(
+    project = make_project(
         tmp_path,
         {
             "pyproject.toml": "",
             "assets/report.json": "source",
-            "app/b/report/route.py": (
-                "from chano import Prerender, RouteConfig\n"
-                "route = RouteConfig(cache=Prerender())\ndef GET(): return 1"
-            ),
+            "app/b/report/route.py": """
+                from chano import Prerender, RouteConfig
+
+                route = RouteConfig(cache=Prerender())
+
+                def GET():
+                    return 1
+            """,
         },
     )
     (project / "public").mkdir()
@@ -293,35 +386,36 @@ def test_prerender_refuses_to_shadow_public_assets_through_symlink_aliases(
         build(project)
 
 
-@pytest.mark.parametrize(
-    "competing",
-    [
-        "",
-        (
-            "from chano import Prerender, RouteConfig\n"
-            "route = RouteConfig(cache=Prerender())\n"
-        ),
-    ],
-)
+@pytest.mark.parametrize("competing", [False, True], ids=["dynamic", "prerendered"])
 def test_prerender_refuses_to_shadow_another_route(
     tmp_path, isolated_project_imports, competing
 ):
-    project = write_project(
+    config = "route = RouteConfig(cache=Prerender())" if competing else ""
+    project = make_project(
         tmp_path,
         {
             "pyproject.toml": "",
-            "app/report/route.py": (
-                "from chano import Prerender, RouteConfig\n"
-                "route = RouteConfig(cache=Prerender())\ndef GET(): return {}"
-            ),
-            "app/dotted/boundary.py": (
-                'from chano import Boundary\nboundary = Boundary(segment="report.json")'
-            ),
-            "app/dotted/route.py": competing
-            + (
-                "from chano import HTMLResponse\n"
-                'def GET() -> HTMLResponse: return HTMLResponse("hi")'
-            ),
+            "app/report/route.py": """
+                from chano import Prerender, RouteConfig
+
+                route = RouteConfig(cache=Prerender())
+
+                def GET():
+                    return {}
+            """,
+            "app/dotted/boundary.py": """
+                from chano import Boundary
+
+                boundary = Boundary(segment="report.json")
+            """,
+            "app/dotted/route.py": f"""
+                from chano import HTMLResponse, Prerender, RouteConfig
+
+                {config}
+
+                def GET() -> HTMLResponse:
+                    return HTMLResponse("hi")
+            """,
         },
     )
     with pytest.raises(ValueError, match=r"/report\.json"):
@@ -329,12 +423,18 @@ def test_prerender_refuses_to_shadow_another_route(
 
 
 def test_failed_asset_command_aborts_build_before_deployment(tmp_path):
-    project = write_project(
+    project = make_project(
         tmp_path,
         {
-            "pyproject.toml": '[[tool.chano.assets]]\nbuild = "python fail.py"',
+            "pyproject.toml": """
+                [[tool.chano.assets]]
+                build = "python fail.py"
+            """,
             "fail.py": "raise SystemExit(2)",
-            "app/route.py": "def GET(): return 1",
+            "app/route.py": """
+                def GET():
+                    return 1
+            """,
         },
     )
     with pytest.raises(subprocess.CalledProcessError) as error:
@@ -350,15 +450,27 @@ def test_dev_terminates_watcher_process_group(tmp_path: Path):
         pytest.skip("POSIX process-group test")
 
     pid_file = tmp_path / "child.pid"
-    child_script = (
-        "import os, pathlib, time; "
-        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid())); "
-        "time.sleep(30)"
-    )
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "demo"\nversion = "0.1.0"\n'
-        '[[tool.chano.assets]]\nbuild = "echo build"\n'
-        f'dev = "{sys.executable} -c \\"{child_script}\\" & wait"\n'
+    make_project(
+        tmp_path,
+        {
+            "pyproject.toml": f"""
+                [project]
+                name = "demo"
+                version = "0.1.0"
+
+                [[tool.chano.assets]]
+                build = "echo build"
+                dev = "{sys.executable} watcher.py & wait"
+            """,
+            "watcher.py": """
+                import os
+                import time
+                from pathlib import Path
+
+                Path("child.pid").write_text(str(os.getpid()))
+                time.sleep(30)
+            """,
+        },
     )
 
     with subprocess.Popen(
@@ -389,45 +501,38 @@ def test_dev_terminates_watcher_process_group(tmp_path: Path):
     assert not alive
 
 
-@pytest.mark.parametrize(
-    "cache_line",
-    [
-        (
-            "from chano import Prerender, RouteConfig\n"
-            "route = RouteConfig(cache=Prerender())"
-        ),
-        (
-            "from chano import Revalidate, RouteConfig\n"
-            "route = RouteConfig(cache=Revalidate(after=60))"
-        ),
-    ],
-)
+@pytest.mark.parametrize("cache", ["Prerender()", "Revalidate(after=60)"])
 def test_cached_route_rejects_multiple_representations(
-    tmp_path: Path, isolated_project_imports: None, cache_line: str
+    tmp_path: Path, isolated_project_imports: None, cache: str
 ):
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "multi-rep-cache"\nversion = "0.1.0"\n'
-    )
-    route_dir = tmp_path / "app" / "status"
-    route_dir.mkdir(parents=True)
-    route_file = route_dir / "route.py"
-    route_file.write_text(
-        "from chano import represent_html, represent_json\n"
-        "from chano.status import OK\n\n"
-        f"{cache_line}\n\n"
-        "def status_html(data: dict[str, str]) -> str:\n"
-        "    return f'<p>{data[\"ok\"]}</p>'\n\n"
-        "@represent_html(status_html)\n"
-        "@represent_json\n"
-        "async def GET() -> OK[dict[str, str]]:\n"
-        "    return OK({'ok': 'yes'})\n"
+    make_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/status/route.py": f"""
+                from chano import (
+                    Prerender, Revalidate, RouteConfig, represent_html, represent_json,
+                )
+                from chano.status import OK
+
+                route = RouteConfig(cache={cache})
+
+                def status_html(data: dict[str, str]) -> str:
+                    return f'<p>{{data["ok"]}}</p>'
+
+                @represent_html(status_html)
+                @represent_json
+                async def GET() -> OK[dict[str, str]]:
+                    return OK({{"ok": "yes"}})
+            """,
+        },
     )
 
     with pytest.raises(ValueError) as exc_info:
         build(tmp_path, platform=None)
 
     msg = str(exc_info.value)
-    assert str(route_file.name) in msg
+    assert "route.py" in msg
     assert "status" in msg
     assert "text/html" in msg
     assert "application/json" in msg
@@ -436,30 +541,33 @@ def test_cached_route_rejects_multiple_representations(
 def test_cached_route_rejects_differing_get_and_head_representations(
     tmp_path: Path, isolated_project_imports: None
 ):
-    (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "get-head-mismatch"\nversion = "0.1.0"\n'
-    )
-    route_dir = tmp_path / "app" / "status"
-    route_dir.mkdir(parents=True)
-    route_file = route_dir / "route.py"
-    route_file.write_text(
-        "from chano import represent_html\n"
-        "from chano.status import OK\n\n"
-        "from chano import Revalidate, RouteConfig\n"
-        "route = RouteConfig(cache=Revalidate(after=60))\n\n"
-        "def status_html(data: dict[str, str]) -> str:\n"
-        "    return f'<p>{data[\"ok\"]}</p>'\n\n"
-        "async def GET() -> dict[str, str]:\n"
-        "    return {'ok': 'yes'}\n\n"
-        "@represent_html(status_html)\n"
-        "async def HEAD() -> OK[dict[str, str]]:\n"
-        "    return OK({'ok': 'yes'})\n"
+    make_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/status/route.py": """
+                from chano import Revalidate, RouteConfig, represent_html
+                from chano.status import OK
+
+                route = RouteConfig(cache=Revalidate(after=60))
+
+                def status_html(data: dict[str, str]) -> str:
+                    return f'<p>{data["ok"]}</p>'
+
+                async def GET() -> dict[str, str]:
+                    return {"ok": "yes"}
+
+                @represent_html(status_html)
+                async def HEAD() -> OK[dict[str, str]]:
+                    return OK({"ok": "yes"})
+            """,
+        },
     )
 
     with pytest.raises(ValueError) as exc_info:
         build(tmp_path, platform=None)
 
     msg = str(exc_info.value)
-    assert str(route_file) in msg
+    assert str(tmp_path / "app/status/route.py") in msg
     assert "application/json" in msg
     assert "text/html" in msg

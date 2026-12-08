@@ -10,15 +10,13 @@ import json
 import operator
 import re
 import types
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from http import HTTPStatus
 from typing import (
     TYPE_CHECKING,
-    Annotated,
     Any,
     Literal,
-    TypeAliasType,
     Union,
     get_args,
     get_origin,
@@ -26,22 +24,39 @@ from typing import (
 
 import msgspec
 
+from chano._paths import _iter_path_params
 from chano._pydantic import json_schema as pydantic_json_schema
-from chano._pydantic import pydantic_adapter
+from chano._pydantic import pydantic_adapter, pydantic_module
+from chano._recovery import _StructuredRecover
+from chano._typing import (
+    recover_matches,
+    split_annotated,
+    union_members,
+    unwrap,
+    wrap_annotated,
+)
 from chano.exceptions import RequestValidationError
-from chano.params import BodyDecoder, Endpoint, FormBodyDecoder, RequestInput
+from chano.params import (
+    BodyDecoder,
+    FormBodyDecoder,
+    MultipartBodyDecoder,
+    RequestInput,
+    Upload,
+    _contains_upload,
+    _is_named_upload,
+)
 from chano.responses import (
     Failure,
     Outcome,
     Response,
-    _substitute_typevars,
-    _type_param_mapping,
-    _unwrap_type,
+    is_bodyless_status,
     resolve_outcome_content,
 )
 
 if TYPE_CHECKING:
-    from chano.app import Boundary, Chano
+    from chano._pipeline import RouteEndpoint
+    from chano._recovery import _RecoverRule
+    from chano.app import Chano
     from chano.representations import BoundRepresentation
 
 _REF = "#/components/schemas/{name}"
@@ -187,64 +202,31 @@ def openapi_info(func: Callable[..., Any]) -> OpenAPIInfo | None:
     return info if isinstance(info, OpenAPIInfo) else None
 
 
-def _split_annotated(annotation: Any) -> tuple[Any, tuple[Any, ...]]:
-    meta: list[Any] = []
-    while get_origin(annotation) is Annotated:
-        annotation, *rest = get_args(annotation)
-        meta.extend(rest)
-    return annotation, tuple(meta)
-
-
-def _wrap_annotated(annotation: Any, meta: tuple[Any, ...]) -> Any:
-    return Annotated[(annotation, *meta)] if meta else annotation
-
-
-def _iter_union_members(annotation: Any) -> Iterator[Any]:
-    inner, meta = _split_annotated(annotation)
-    if isinstance(inner, TypeAliasType):
-        expanded = _substitute_typevars(inner.__value__, _type_param_mapping(inner, ()))
-        yield from _iter_union_members(_wrap_annotated(expanded, meta))
-        return
-    origin = get_origin(inner)
-    if isinstance(origin, TypeAliasType):
-        expanded = _substitute_typevars(
-            origin.__value__, _type_param_mapping(origin, get_args(inner))
-        )
-        yield from _iter_union_members(_wrap_annotated(expanded, meta))
-        return
-    if origin in (types.UnionType, Union):
-        members = [m for arg in get_args(inner) for m in _iter_union_members(arg)]
-        if meta:
-            plain = [
-                m
-                for m in members
-                if _outcome_class(m) is None and not _is_response_type(m)
-            ]
-            other = [
-                m
-                for m in members
-                if _outcome_class(m) is not None or _is_response_type(m)
-            ]
-            if plain:
-                yield _wrap_annotated(functools.reduce(operator.or_, plain), meta)
-            yield from other
-            return
-        yield from members
-        return
-    if _outcome_class(inner) is not None or _is_response_type(inner):
-        yield inner
-        return
-    yield _wrap_annotated(inner, meta)
+def _group_annotated_responses(
+    members: tuple[Any, ...], meta: tuple[Any, ...]
+) -> tuple[Any, ...]:
+    # Union-level metadata applies to the combined plain body schema, not
+    # Outcome payloads or raw Response branches.
+    plain = []
+    responses = []
+    for member in members:
+        if _is_response_type(member):
+            responses.append(member)
+        else:
+            plain.append(member)
+    if plain:
+        return (wrap_annotated(functools.reduce(operator.or_, plain), meta), *responses)
+    return tuple(responses)
 
 
 def _outcome_class(annotation: Any) -> type[Outcome[Any]] | None:
-    inner, _ = _split_annotated(annotation)
+    inner, _ = split_annotated(annotation)
     cls = get_origin(inner) or inner
     return cls if isinstance(cls, type) and issubclass(cls, Outcome) else None
 
 
 def _is_response_type(annotation: Any) -> bool:
-    inner, _ = _split_annotated(annotation)
+    inner, _ = split_annotated(annotation)
     cls = get_origin(inner) or inner
     return isinstance(cls, type) and issubclass(cls, Response)
 
@@ -297,21 +279,24 @@ def _add_outcome(
     ):
         return
     fixed_media_type = cls.media_type
-    if (
-        representations
-        and not issubclass(cls, Failure)
-        and (fixed_media_type is None or fixed_media_type == "application/json")
-    ):
+    if representations and not issubclass(cls, Failure):
+        fallback = False
         for rep in representations:
-            if rep.view_endpoint is None:
-                _add_schema(
-                    entry,
-                    rep.media_type,
-                    _schema(content_type, components, mode="serialization"),
-                )
-            else:
-                _add_schema(entry, rep.media_type, {"type": "string"})
-        return
+            if (
+                fixed_media_type not in (None, "application/json")
+                and rep.shape_endpoint is None
+            ):
+                fallback = True
+                continue
+            _add_schema(
+                entry,
+                rep.media_type,
+                _schema(
+                    rep.serialized_type(content_type), components, mode="serialization"
+                ),
+            )
+        if not fallback:
+            return
     media_type = fixed_media_type or "application/json"
     schema = (
         _schema(content_type, components, mode="serialization")
@@ -396,7 +381,7 @@ def _schema(
         )
         return _merge_components(schema, definitions, components)
     except TypeError:
-        inner, meta = _split_annotated(annotation)
+        inner, meta = split_annotated(annotation)
         if get_origin(inner) not in (types.UnionType, Union):
             raise
         variants: list[dict[str, Any]] = []
@@ -408,18 +393,67 @@ def _schema(
             variants[0] if len(variants) == 1 else {"anyOf": variants}
         )
         if meta:
-            result = {**result, **msgspec.json.schema(_wrap_annotated(Any, meta))}
+            result = {**result, **msgspec.json.schema(wrap_annotated(Any, meta))}
         return result
 
 
+def _multipart_schema(annotation: Any, components: dict[str, Any]) -> dict[str, Any]:
+    if not _contains_upload(annotation):
+        return _schema(annotation, components)
+
+    definitions: dict[str, Any] = {}
+    schema = _schema(annotation, definitions)
+    upload_definitions: dict[str, Any] = {}
+    _schema(Upload, upload_definitions)
+    upload_shapes = list(upload_definitions.values())
+    if pydantic_adapter(annotation) is not None and (module := pydantic_module()):
+        upload_shapes.append(module.TypeAdapter(Upload).json_schema())
+    upload_refs = {
+        _REF.format(name=name)
+        for name, definition in definitions.items()
+        if definition in upload_shapes
+    }
+
+    def replace(node: Any) -> Any:
+        if isinstance(node, dict):
+            if node.get("$ref") in upload_refs:
+                return {
+                    "type": "string",
+                    "format": "binary",
+                    **{
+                        key: replace(value)
+                        for key, value in node.items()
+                        if key != "$ref"
+                    },
+                }
+            return {key: replace(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [replace(item) for item in node]
+        return node
+
+    return _merge_components(
+        replace(schema),
+        {
+            name: replace(definition)
+            for name, definition in definitions.items()
+            if _REF.format(name=name) not in upload_refs
+        },
+        components,
+    )
+
+
 def _input_schema(
-    request_input: RequestInput, components: dict[str, Any]
+    request_input: RequestInput,
+    components: dict[str, Any],
+    *,
+    multipart: bool = False,
 ) -> dict[str, Any]:
     """The schema every consumer of ``request_input`` accepts: its one
     distinct schema, or the ``allOf`` of them, since each one validates."""
     schemas: list[dict[str, Any]] = []
+    schema_for = _multipart_schema if multipart else _schema
     for annotation in request_input.annotations:
-        if (schema := _schema(annotation, components)) not in schemas:
+        if (schema := schema_for(annotation, components)) not in schemas:
             schemas.append(schema)
     return schemas[0] if len(schemas) == 1 else {"allOf": schemas}
 
@@ -429,69 +463,117 @@ def _has_fixed_status(cls: type[Outcome[Any]] | None) -> bool:
     return isinstance(status, int) and not isinstance(status, bool)
 
 
-def _recover_rules(boundaries: Sequence[Boundary]) -> list[tuple[Any, Any | None]]:
-    rules: list[tuple[Any, Any | None]] = []
-    for boundary in reversed(boundaries):
-        for fn in boundary.recover:
-            sig = inspect.signature(fn, eval_str=True)
-            params = list(sig.parameters.values())
-            p_ann = (
-                Exception
-                if len(params) < 2 or params[1].annotation is inspect.Parameter.empty
-                else params[1].annotation
-            )
-            p_unwrapped = _unwrap_type(p_ann)
-            r_unwrapped = _unwrap_type(sig.return_annotation)
-            replacement = (
-                r_unwrapped
-                if _has_fixed_status(_outcome_class(p_unwrapped))
-                and _has_fixed_status(_outcome_class(r_unwrapped))
-                else None
-            )
-            rules.append((p_unwrapped, replacement))
+@dataclass(frozen=True)
+class _DocumentedRecover:
+    error: Any
+    returns: Any
+    structured: _StructuredRecover | None
+
+
+def _recover_rules(recover: Sequence[_RecoverRule]) -> list[_DocumentedRecover]:
+    rules: list[_DocumentedRecover] = []
+    for fn, param in recover:
+        structured = fn if isinstance(fn, _StructuredRecover) else None
+        source = structured.fn if structured is not None else fn
+        returns = inspect.signature(source, eval_str=True).return_annotation
+        rules.append(_DocumentedRecover(param, returns, structured))
     return rules
 
 
-def _payload_matches(actual: Any, expected: type) -> bool:
-    actual = _unwrap_type(actual)
-    if actual is Any:
-        return expected is object
-    origin = get_origin(actual)
-    if origin in (types.UnionType, Union):
-        return all(_payload_matches(arg, expected) for arg in get_args(actual))
-    actual_cls = origin if isinstance(origin, type) else actual
-    return isinstance(actual_cls, type) and issubclass(actual_cls, expected)
+def _add_structured_error(
+    responses: dict[int, dict[str, Any]],
+    error: Any,
+    cls: type[Outcome[Any]],
+    recover: _StructuredRecover,
+    returns: Any,
+    components: dict[str, Any],
+) -> None:
+    status = cls.status
+    if recover.validation_status is not None and issubclass(
+        cls, RequestValidationError
+    ):
+        status = recover.validation_status
+    if recover.markup:
+        entry = responses.setdefault(status, {"description": _outcome_description(cls)})
+        if not is_bodyless_status(status):
+            _add_schema(entry, recover.media_type, {"type": "string"})
+        return
+    if returns is inspect.Signature.empty:
+        returns = Any
+    elif returns is None:
+        returns = type(None)
+    for member in union_members(returns, group_annotated=_group_annotated_responses):
+        if _is_response_type(member):
+            if _has_fixed_status(_outcome_class(unwrap(member))):
+                _add_outcome(responses, member, components)
+            else:
+                _add_outcome(responses, error, components)
+        else:
+            entry = responses.setdefault(
+                status, {"description": _outcome_description(cls)}
+            )
+            if not is_bodyless_status(status):
+                _add_schema(
+                    entry,
+                    recover.media_type,
+                    _schema(member, components, mode="serialization"),
+                )
 
 
-def _failure_matches_param(outcome_ann: Any, param_ann: Any) -> bool:
-    out_cls = _outcome_class(outcome_ann)
-    if out_cls is None or not issubclass(out_cls, Failure):
-        return False
-    unwrapped = _unwrap_type(param_ann)
-    if unwrapped is Any or unwrapped is object:
-        return True
-    origin = get_origin(unwrapped)
-    if origin in (types.UnionType, Union):
-        return any(_failure_matches_param(outcome_ann, a) for a in get_args(unwrapped))
-    param_cls = origin if isinstance(origin, type) else unwrapped
-    if not isinstance(param_cls, type) or not issubclass(out_cls, param_cls):
-        return False
-    if origin is not None and issubclass(param_cls, Outcome):
-        args = get_args(unwrapped)
-        if len(args) == 1:
-            expected = _unwrap_type(args[0])
-            if expected is not Any and isinstance(expected, type):
-                return _payload_matches(resolve_outcome_content(outcome_ann), expected)
-    return True
-
-
-def _apply_recover_rules(
-    annotation: Any, rules: Sequence[tuple[Any, Any | None]]
-) -> Any:
-    for param_ann, replacement in rules:
-        if _failure_matches_param(annotation, param_ann):
-            return annotation if replacement is None else replacement
-    return annotation
+def _add_route_outcome(
+    responses: dict[int, dict[str, Any]],
+    annotation: Any,
+    rules: Sequence[_DocumentedRecover],
+    components: dict[str, Any],
+    representations: Sequence[BoundRepresentation],
+    *,
+    render_success: bool = False,
+) -> None:
+    cls = _outcome_class(annotation)
+    if cls is None or not _has_fixed_status(cls):
+        return
+    if not issubclass(cls, Failure):
+        _add_outcome(
+            responses, annotation, components, representations if render_success else ()
+        )
+        return
+    for selected in tuple(rep.media_type for rep in representations) or (
+        "application/json",
+    ):
+        for rule in rules:
+            if not recover_matches(annotation, rule.error):
+                continue
+            if rule.structured is not None:
+                if not rule.structured.applies(annotation, selected):
+                    continue
+                _add_structured_error(
+                    responses,
+                    annotation,
+                    cls,
+                    rule.structured,
+                    rule.returns,
+                    components,
+                )
+            else:
+                replacement = unwrap(rule.returns)
+                fixed = [
+                    member
+                    for member in map(unwrap, union_members(rule.error))
+                    if _has_fixed_status(_outcome_class(member))
+                ]
+                if (
+                    _has_fixed_status(_outcome_class(replacement))
+                    and fixed
+                    and recover_matches(
+                        annotation, functools.reduce(operator.or_, fixed)
+                    )
+                ):
+                    _add_outcome(responses, replacement, components)
+                else:
+                    _add_outcome(responses, annotation, components)
+            break
+        else:
+            _add_outcome(responses, annotation, components)
 
 
 def _operation_metadata(
@@ -580,6 +662,39 @@ def _allows_object(
     )
 
 
+def _request_body_schema(
+    body: Sequence[RequestInput],
+    components: dict[str, Any],
+    *,
+    multipart: bool = False,
+) -> dict[str, Any]:
+    # Each whole-body field decodes the entire body; embedded ones are keys
+    # of one JSON object. A request must satisfy all of them at once.
+    parts: list[dict[str, Any]] = []
+    embedded: dict[str, RequestInput] = {}
+    for field in body:
+        if field.embed or (multipart and all(map(_is_named_upload, field.annotations))):
+            embedded.setdefault(field.alias, RequestInput([])).fields.extend(
+                field.fields
+            )
+        elif (
+            part := _input_schema(field, components, multipart=multipart)
+        ) not in parts:
+            parts.append(part)
+    if embedded:
+        parts.append(
+            {
+                "type": "object",
+                "properties": {
+                    f.alias: _input_schema(f, components, multipart=multipart)
+                    for f in embedded.values()
+                },
+                "required": [f.alias for f in embedded.values() if f.required],
+            }
+        )
+    return parts[0] if len(parts) == 1 else {"allOf": parts}
+
+
 def _operation_request_body(
     fields: Sequence[RequestInput],
     components: dict[str, Any],
@@ -588,47 +703,34 @@ def _operation_request_body(
     body = [field for field in fields if field.source == "body"]
     if not body:
         return None
-    # Each whole-body field decodes the entire body; embedded ones are keys
-    # of one JSON object. A request must satisfy all of them at once.
-    parts: list[dict[str, Any]] = []
-    for field in body:
-        if field.embed:
-            continue
-        if (part := _input_schema(field, components)) not in parts:
-            parts.append(part)
-    if embedded := [field for field in body if field.embed]:
-        parts.append(
-            {
-                "type": "object",
-                "properties": {f.alias: _input_schema(f, components) for f in embedded},
-                "required": [f.alias for f in embedded if f.required],
-            }
-        )
-    body_schema = parts[0] if len(parts) == 1 else {"allOf": parts}
-    media_types = [
-        mt
-        for mt, decoder in decoders.items()
-        if all(
-            field.media_types is None or mt in field.media_types
+    body_schema = _request_body_schema(body, components)
+    content: dict[str, Any] = {}
+    for media_type, decoder in decoders.items():
+        if any(
+            field.media_types is not None and media_type not in field.media_types
             for request_input in body
             for field in request_input.fields
+        ):
+            continue
+        multipart = isinstance(decoder, MultipartBodyDecoder)
+        schema = (
+            _request_body_schema(body, components, multipart=True)
+            if multipart
+            else body_schema
         )
-        and (
-            type(decoder) is not FormBodyDecoder
-            or _allows_object(body_schema, components)
-        )
-    ]
-    return {
-        "required": any(field.required for field in body),
-        "content": {mt: {"schema": copy.deepcopy(body_schema)} for mt in media_types},
-    }
+        if (multipart or type(decoder) is FormBodyDecoder) and not _allows_object(
+            schema, components
+        ):
+            continue
+        content[media_type] = {"schema": copy.deepcopy(schema)}
+    return {"required": any(field.required for field in body), "content": content}
 
 
 def _add_handler_returns(
     responses: dict[int, dict[str, Any]],
     returns: Any,
     default_200_desc: str,
-    rules: Sequence[tuple[Any, Any | None]],
+    rules: Sequence[_DocumentedRecover],
     components: dict[str, Any],
     representations: Sequence[BoundRepresentation] = (),
 ) -> None:
@@ -637,15 +739,15 @@ def _add_handler_returns(
         return
     plain: list[Any] = []
     has_other_response = False
-    for member in _iter_union_members(returns):
-        if (member_cls := _outcome_class(member)) is not None:
-            _add_outcome(
+    for member in union_members(returns, group_annotated=_group_annotated_responses):
+        if _outcome_class(member) is not None:
+            _add_route_outcome(
                 responses,
-                _apply_recover_rules(member, rules),
+                member,
+                rules,
                 components,
-                representations=()
-                if issubclass(member_cls, Failure)
-                else representations,
+                representations,
+                render_success=True,
             )
         elif _is_response_type(member):
             has_other_response = True
@@ -656,15 +758,16 @@ def _add_handler_returns(
         if not (len(plain) == 1 and plain[0] is type(None)):
             if representations:
                 for rep in representations:
-                    if rep.view_endpoint is None:
-                        for member in plain:
-                            _add_schema(
-                                entry,
-                                rep.media_type,
-                                _schema(member, components, mode="serialization"),
-                            )
-                    else:
-                        _add_schema(entry, rep.media_type, {"type": "string"})
+                    for member in plain:
+                        _add_schema(
+                            entry,
+                            rep.media_type,
+                            _schema(
+                                rep.serialized_type(member),
+                                components,
+                                mode="serialization",
+                            ),
+                        )
             else:
                 for member in plain:
                     _add_schema(
@@ -677,20 +780,20 @@ def _add_handler_returns(
 
 
 def _operation_responses(
-    endpoint: Endpoint,
+    endpoint: RouteEndpoint,
     fields: Sequence[RequestInput],
     info: OpenAPIInfo | None,
     components: dict[str, Any],
-    boundaries: Sequence[Boundary],
+    recover: Sequence[_RecoverRule],
 ) -> dict[str, Any]:
-    rules = _recover_rules(boundaries)
+    rules = _recover_rules(recover)
     responses: dict[int, dict[str, Any]] = {}
     default_200_desc = (
         info.response_description
         if info is not None and info.response_description is not None
         else "Successful Response"
     )
-    returns = inspect.signature(endpoint.func, eval_str=True).return_annotation
+    returns = endpoint.plan.return_annotation
     _add_handler_returns(
         responses,
         returns,
@@ -702,21 +805,26 @@ def _operation_responses(
     if not responses:
         responses[200] = {"description": default_200_desc}
 
-    for dep in endpoint.response_endpoints():
-        if dep is endpoint:
+    for dep in endpoint.plan.response_plans():
+        if dep is endpoint.plan:
             continue
-        dep_returns = inspect.signature(dep.func, eval_str=True).return_annotation
+        dep_returns = dep.return_annotation
         if dep_returns in (inspect.Signature.empty, None):
             continue
-        for member in _iter_union_members(dep_returns):
-            if _outcome_class(member) is not None:
-                _add_outcome(responses, _apply_recover_rules(member, rules), components)
+        for member in union_members(dep_returns):
+            _add_route_outcome(
+                responses, member, rules, components, endpoint.representations
+            )
 
     if info is not None and info.response_description is not None and 200 in responses:
         responses[200]["description"] = info.response_description
     if fields:
-        _add_outcome(
-            responses, _apply_recover_rules(RequestValidationError, rules), components
+        _add_route_outcome(
+            responses,
+            RequestValidationError,
+            rules,
+            components,
+            endpoint.representations,
         )
     return {str(k): v for k, v in sorted(responses.items())}
 
@@ -724,32 +832,44 @@ def _operation_responses(
 def _operation(
     method: str,
     path: str,
-    endpoint: Endpoint,
+    endpoint: RouteEndpoint,
     components: dict[str, Any],
     security_schemes: dict[str, Any],
-    boundaries: Sequence[Boundary],
-    decoders: Mapping[str, BodyDecoder],
+    recover: Sequence[_RecoverRule],
     path_names: Sequence[str],
 ) -> dict[str, Any]:
-    info = openapi_info(endpoint.func)
-    doc = inspect.getdoc(endpoint.func) or ""
+    info = openapi_info(endpoint.plan.func)
+    doc = inspect.getdoc(endpoint.plan.func) or ""
     operation = _operation_metadata(method, path, info, doc)
 
-    fields = endpoint.request_inputs()
+    fields = endpoint.plan.request_inputs()
+    for rep in endpoint.representations:
+        renderer = rep.renderer
+        if renderer is None:
+            continue
+        include_paths = rep.shape_endpoint is not None and bool(path_names)
+        include_body = renderer.needs_multipart
+        if include_paths or include_body:
+            fields.extend(
+                field
+                for field in renderer.request_inputs()
+                if (include_paths and field.source == "path")
+                or (include_body and field.source == "body")
+            )
     if parameters := _operation_parameters(fields, components, path_names):
         operation["parameters"] = parameters
     if (
-        request_body := _operation_request_body(fields, components, decoders)
+        request_body := _operation_request_body(fields, components, endpoint.decoders)
     ) is not None:
         operation["requestBody"] = request_body
 
     operation["responses"] = _operation_responses(
-        endpoint, fields, info, components, boundaries
+        endpoint, fields, info, components, recover
     )
 
     # All dependencies run, so every scheme is required together: one
     # requirement object naming each of them.
-    schemes = {scheme.name: scheme for scheme in endpoint.security_schemes()}
+    schemes = {scheme.name: scheme for scheme in endpoint.plan.security_schemes()}
     if schemes:
         operation["security"] = [{name: [] for name in schemes}]
         for name, scheme in schemes.items():
@@ -760,8 +880,6 @@ def _operation(
 
 
 def _path_template(path: str) -> tuple[str, tuple[str, ...]]:
-    from chano.app import _iter_path_params
-
     names, tokens = [], []
     end = 0
     for match, name, _ in _iter_path_params(path):
@@ -820,8 +938,7 @@ def openapi_schema(app: Chano) -> dict[str, Any]:
                 endpoint,
                 components,
                 security_schemes,
-                app.boundaries.get(path, ()),
-                app.body_decoders,
+                app._route_errors[path].recover,
                 names,
             )
             path_item[method.lower()] = operation

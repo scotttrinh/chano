@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import asdict
 from datetime import timedelta
 from importlib import metadata
 from pathlib import Path
@@ -21,10 +22,11 @@ import msgspec
 if TYPE_CHECKING:
     from watchfiles import Change
 
+from chano._asgi import handle_noop_lifespan
 from chano._errors import ProjectNotFoundError, UserError
-from chano._primitives import handle_noop_lifespan
 from chano._pydantic import enc_hook as _pydantic_enc_hook
-from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, build
+from chano._report import summarize_payload
+from chano.build import DEFAULT_PLATFORM, DEFAULT_PYTHON, emit_build, plan_build
 from chano.config import PYPROJECT, ChanoConfig, load_config, project_base_path
 from chano.queues import invoke_queue, load_all_queues
 from chano.requests import Receive, Scope, Send
@@ -77,7 +79,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="chano",
         description=(
             "Develop a Chano project locally and build it for Vercel. "
-            "Run from the project root, beside pyproject.toml and app/."
+            "Run from the project root, beside pyproject.toml."
         ),
         epilog="Set CHANO_DEBUG=1 to show a traceback with every error.",
     )
@@ -107,6 +109,18 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Build the project in the current directory for Vercel.",
     )
     build_cmd.add_argument(
+        "--app",
+        "--app-dir",
+        dest="app",
+        help="app directory (default: app)",
+    )
+    build_cmd.add_argument(
+        "--public",
+        "--public-dir",
+        dest="public",
+        help="public asset directory (default: public, if present)",
+    )
+    build_cmd.add_argument(
         "--python",
         default=DEFAULT_PYTHON,
         metavar="VERSION",
@@ -128,7 +142,17 @@ def _build_parser() -> argparse.ArgumentParser:
         "--explain",
         default=None,
         metavar="FUNCTION",
-        help="explain dependencies by function name or route directory under app/",
+        help="explain dependencies by function name or app-relative route directory",
+    )
+    build_cmd.add_argument(
+        "--files",
+        action="store_true",
+        help="list all project files and their deciding rules",
+    )
+    build_cmd.add_argument(
+        "--json",
+        action="store_true",
+        help="write the project file listing and summary as JSON",
     )
 
     routes_cmd = commands.add_parser(
@@ -350,13 +374,34 @@ def _cmd_dev(args: argparse.Namespace) -> None:
 
 def _cmd_build(args: argparse.Namespace) -> None:
     platform = None if args.platform == "native" else args.platform
-    output = build(
-        ".",
-        python=args.python,
-        platform=platform,
-        output=args.output,
-        explain=args.explain,
-    )
+    with (
+        contextlib.redirect_stdout(sys.stderr)
+        if args.json
+        else contextlib.nullcontext()
+    ):
+        plan = plan_build(
+            ".",
+            app_dir=args.app,
+            public_dir=args.public,
+            python=args.python,
+            platform=platform,
+            output=args.output,
+            asset_stdout=2 if args.json else None,
+        )
+        output = emit_build(
+            plan, explain=args.explain, files=args.files and not args.json
+        )
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "output": os.path.relpath(output),
+                    "summary": asdict(summarize_payload(plan.payload)),
+                    "files": [asdict(file) for file in plan.payload],
+                }
+            )
+        )
+        return
     print(f"Build output written to {os.path.relpath(output)}")
     print("Deploy with: vercel deploy --prebuilt")
 

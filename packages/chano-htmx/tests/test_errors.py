@@ -27,7 +27,8 @@ class PageMeta:
     title: str
 
 
-def test_html_error_recover_renders_html_and_reraises_for_json():
+@pytest.fixture
+def error_client():
     def brand() -> str:
         return "Pulse"
 
@@ -65,60 +66,60 @@ def test_html_error_recover_renders_html_and_reraises_for_json():
     app = Chano()
     app.add_route("/items", item, ["GET"], boundaries=[boundary])
 
-    async def run() -> None:
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(
-            transport=transport, base_url="http://test"
-        ) as client:
-            # HTML representation -> error_view + layout, preserving headers
-            res_html = await client.get("/items?n=0", headers={"Accept": "text/html"})
-            assert res_html.status_code == 404
-            assert res_html.headers["content-type"].startswith("text/html")
-            assert res_html.headers["x-reason"] == "gone"
-            assert res_html.headers["hx-retarget"] == "#errors"
-            assert (
-                res_html.text
-                == "<html><title>Error 404</title><p>Pulse:/items:404</p></html>"
-            )
+    def get(n: int | str, headers: dict[str, str]) -> httpx.Response:
+        async def request() -> httpx.Response:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                return await client.get("/items", params={"n": n}, headers=headers)
 
-            slot = await client.get(
-                "/items?n=0", headers={"HX-Request": "true", "HX-Target": "#main"}
-            )
-            assert (slot.status_code, slot.text) == (
-                404,
-                "<p>Pulse:/items:404</p><title>Error 404</title>",
-            )
+        return asyncio.run(request())
 
-            # Preserves WWW-Authenticate header on 401
-            res_401 = await client.get("/items?n=-1", headers={"Accept": "text/html"})
-            assert res_401.status_code == 401
-            assert res_401.headers["www-authenticate"] == "Bearer"
+    return get
 
-            # RequestValidationError uses validation_status
-            res_val = await client.get(
-                "/items?n=not-an-int", headers={"Accept": "text/html"}
-            )
-            assert res_val.status_code == 400
-            assert res_val.headers["content-type"].startswith("text/html")
-            assert "<p>Pulse:/items:422</p>" in res_val.text
 
-            # JSON representation -> re-raises so JSON default applies
-            res_json = await client.get(
-                "/items?n=0", headers={"Accept": "application/json"}
-            )
-            assert res_json.status_code == 404
-            assert res_json.headers["content-type"].startswith("application/json")
-            assert res_json.headers["x-reason"] == "gone"
-            assert res_json.json() == {"detail": "missing"}
+def test_html_error_renders_the_view_in_the_full_layout(error_client):
+    response = error_client(0, {"Accept": "text/html"})
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers["x-reason"] == "gone"
+    assert response.headers["hx-retarget"] == "#errors"
+    assert (
+        response.text == "<html><title>Error 404</title><p>Pulse:/items:404</p></html>"
+    )
 
-            # JSON validation error -> default 422 JSON
-            res_json_val = await client.get(
-                "/items?n=not-an-int", headers={"Accept": "application/json"}
-            )
-            assert res_json_val.status_code == 422
-            assert res_json_val.headers["content-type"].startswith("application/json")
 
-    asyncio.run(run())
+def test_htmx_error_renders_only_the_requested_slot(error_client):
+    response = error_client(0, {"HX-Request": "true", "HX-Target": "#main"})
+    assert response.status_code == 404
+    assert response.text == "<p>Pulse:/items:404</p><title>Error 404</title>"
+
+
+def test_html_unauthorized_error_preserves_authenticate_header(error_client):
+    response = error_client(-1, {"Accept": "text/html"})
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+
+def test_html_validation_error_uses_configured_status(error_client):
+    response = error_client("not-an-int", {"Accept": "text/html"})
+    assert response.status_code == 400
+    assert response.headers["content-type"].startswith("text/html")
+    assert "<p>Pulse:/items:422</p>" in response.text
+
+
+def test_html_recovery_leaves_json_errors_to_the_default_handler(error_client):
+    response = error_client(0, {"Accept": "application/json"})
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/json")
+    assert response.headers["x-reason"] == "gone"
+    assert response.json() == {"detail": "missing"}
+
+
+def test_json_validation_error_keeps_status_422(error_client):
+    response = error_client("not-an-int", {"Accept": "application/json"})
+    assert response.status_code == 422
+    assert response.headers["content-type"].startswith("application/json")
 
 
 def test_html_error_view_shares_dependency_with_handler_but_not_across_requests():

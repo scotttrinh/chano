@@ -9,104 +9,72 @@ import mimetypes
 import re
 import sys
 import traceback
-import types
-import unicodedata
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
     Callable,
-    Iterator,
     Mapping,
     Sequence,
 )
 from contextvars import ContextVar
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from chano._primitives import handle_noop_lifespan, parse_boundary_segment
-from chano.config import WorkflowConfig, normalize_base_path
-from chano.layouts import (
-    BoundLayout,
-    Layout,
-    apply_layouts,
-    apply_layouts_to_response,
-    bind_layout,
+from chano._boundary import (
+    Boundary as Boundary,
 )
-from chano.module_config import _FunctionSettings
+from chano._boundary import (
+    Bundle as Bundle,
+)
+from chano._boundary import (
+    CallNext as CallNext,
+)
+from chano._boundary import (
+    Guard as Guard,
+)
+from chano._boundary import (
+    Recover as Recover,
+)
+from chano._boundary import (
+    Wrap as Wrap,
+)
+from chano._multipart import MULTIPART
+from chano._paths import _compile_path, _iter_path_params
+from chano._pipeline import CompiledRoute, RouteEndpoint, _ErrorScope, serve
+from chano._recovery import render_not_found, to_response
+from chano.config import WorkflowConfig, normalize_base_path
 from chano.openapi import openapi_info, openapi_schema, swagger_html
 from chano.params import (
     BodyDecoder,
-    Endpoint,
+    CallPlan,
+    MultipartBodyDecoder,
     _is_async,
-    _ShortCircuit,
     build_body_decoders,
 )
 from chano.representations import (
     BoundRepresentation,
+    check_route_representations,
     declared_representations,
-    extract_view_result,
     may_return_raw,
-    merge_vary,
-    select_representation,
 )
 from chano.requests import Receive, Request, Scope, Send
 from chano.responses import (
-    Failure,
     HTMLResponse,
     JSONResponse,
-    Outcome,
-    PlainTextResponse,
     Response,
     _asset_manifest_scope,
-    _is_bodyless_status,
-    _unwrap_type,
 )
 from chano.security import CrossOrigin
-from chano.status import MethodNotAllowed, NotAcceptable, NotFound
+from chano.status import MethodNotAllowed
 
-_PATH_PARAM = re.compile(r"\{([^{}:]+)(?::(path))?\}")
+if TYPE_CHECKING:
+    from chano.queues import LoadedQueue
+    from chano.schedules import LoadedSchedule
 
-type CallNext = Callable[[Request], Awaitable[Response]]
-type Guard = Callable[..., object]
-type Recover = Callable[[Request, Any], Response | Awaitable[Response]]
-type Wrap = Callable[[Request, CallNext], Awaitable[Response]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
 AfterBackend = Literal["local", "wait_until"]
 
 _AFTER_BACKENDS = ("local", "wait_until")
-
-
-@dataclass(frozen=True, init=False)
-class Bundle(_FunctionSettings):
-    """Shared resources for bundled routes; duration takes seconds or a timedelta."""
-
-
-@dataclass(frozen=True)
-class Boundary:
-    """Folder-scoped guards, recover, wrap, layouts, cross-origin, bundling,
-    and optional URL segment override."""
-
-    guards: Sequence[Guard] = ()
-    recover: Sequence[Recover] = ()
-    wrap: Sequence[Wrap] = ()
-    layouts: Sequence[Layout] = ()
-    cross_origin: CrossOrigin | None = None
-    bundle: bool | Bundle | None = None
-    segment: str | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "guards", tuple(self.guards))
-        object.__setattr__(self, "recover", tuple(self.recover))
-        object.__setattr__(self, "wrap", tuple(self.wrap))
-        object.__setattr__(self, "layouts", tuple(self.layouts))
-        if self.bundle is not None and not isinstance(self.bundle, (bool, Bundle)):
-            raise TypeError(
-                "invalid `bundle` in Boundary: expected bool, Bundle, or None, "
-                f"got {self.bundle!r}"
-            )
-        if self.segment is not None:
-            parse_boundary_segment(self.segment)
 
 
 class _AfterState:
@@ -226,97 +194,6 @@ def _make_after_task(
     return run
 
 
-def error_response(exc: Exception) -> Response:
-    """The default mapping: ``Failure`` is sent as-is, anything else is logged
-    and becomes a plain-text 500."""
-    if isinstance(exc, Failure):
-        return exc
-    traceback.print_exception(exc, file=sys.stderr)
-    return PlainTextResponse("Internal Server Error", 500)
-
-
-def _call_sync_handler(handler: Recover, request: Request, exc: Exception) -> Any:
-    """Run a sync recover function with ``exc`` active so a bare ``raise`` works."""
-    tb = exc.__traceback__
-    try:
-        raise exc
-    except Exception:
-        exc.__traceback__ = tb
-        return handler(request, exc)
-
-
-def _recover_name(fn: Recover) -> str:
-    module = getattr(fn, "__module__", type(fn).__module__)
-    return f"{module}.{getattr(fn, '__qualname__', repr(fn))}"
-
-
-def _is_recover_annotation(annotation: Any) -> bool:
-    """Whether ``_matches_recover`` can match errors against ``annotation``:
-    a class, a parameterized class, ``Any``, or a union of those."""
-    annotation = _unwrap_type(annotation)
-    if annotation is Any:
-        return True
-    origin = get_origin(annotation)
-    if origin in (types.UnionType, Union):
-        return all(_is_recover_annotation(arg) for arg in get_args(annotation))
-    return isinstance(origin or annotation, type)
-
-
-def _recover_annotation(fn: Recover) -> Any:
-    """The error type ``fn`` handles, from its second parameter's annotation
-    (``Exception`` when unannotated). Raises ``TypeError`` naming ``fn`` when
-    the annotation cannot be resolved or is not an error type."""
-    try:
-        params = list(inspect.signature(fn, eval_str=True).parameters.values())
-    except (NameError, TypeError, ValueError) as exc:
-        raise TypeError(
-            f"recover {_recover_name(fn)}: cannot resolve its signature: {exc}"
-        ) from exc
-    if len(params) < 2 or params[1].annotation is inspect.Parameter.empty:
-        return Exception
-    annotation = params[1].annotation
-    if not _is_recover_annotation(annotation):
-        raise TypeError(
-            f"recover {_recover_name(fn)}: parameter {params[1].name!r} must be "
-            "annotated with the error type it handles (an exception class, a "
-            f"union of them, or Any), got {annotation!r}"
-        )
-    return annotation
-
-
-def _matches_recover(error: Exception, annotation: Any) -> bool:
-    annotation = _unwrap_type(annotation)
-    if annotation is Any or annotation is object:
-        return True
-    origin = get_origin(annotation)
-    if origin in (types.UnionType, Union):
-        return any(_matches_recover(error, arg) for arg in get_args(annotation))
-    if isinstance(origin, type):
-        if not isinstance(error, origin):
-            return False
-        args = get_args(annotation)
-        if issubclass(origin, Outcome) and len(args) == 1:
-            content_type = _unwrap_type(args[0])
-            if content_type is not Any and isinstance(content_type, type):
-                return isinstance(error.content, content_type)
-        return True
-    return isinstance(annotation, type) and isinstance(error, annotation)
-
-
-type _RecoverRule = tuple[Recover, Any]
-"""A recover function and the error annotation it was registered with."""
-
-
-def _recover_rules(boundaries: Sequence[Boundary]) -> tuple[_RecoverRule, ...]:
-    """Each recover function with its error annotation, nearest folder first.
-
-    Annotations are resolved here, when the route is registered, so a bad one
-    fails at startup instead of on the first error."""
-    return tuple(
-        (fn, _recover_annotation(fn)) for b in reversed(boundaries) for fn in b.recover
-    )
-
-
 def _effective_cross_origin(
     boundaries: Sequence[Boundary], default: CrossOrigin
 ) -> CrossOrigin:
@@ -326,73 +203,26 @@ def _effective_cross_origin(
     return default
 
 
-async def _run_recover(
-    candidates: Sequence[_RecoverRule], request: Request, exc: Exception
-) -> tuple[Response, bool]:
-    """Run matching recover functions (nearest folder first, list order).
-
-    Returns ``(response, from_recover)`` where ``from_recover`` is ``True``
-    when a recover hook produced the response and ``False`` when it fell back
-    to ``error_response``.
-    """
-    for fn, annotation in candidates:
-        if not _matches_recover(exc, annotation):
-            continue
-        tb = exc.__traceback__
-        try:
-            try:
-                raise exc
-            except Exception:
-                exc.__traceback__ = tb
-                if _is_async(fn):
-                    response = fn(request, exc)
-                else:
-                    response = await asyncio.to_thread(
-                        _call_sync_handler, fn, request, exc
-                    )
-                if inspect.isawaitable(response):
-                    response = await response
-                if not isinstance(response, Response):
-                    raise TypeError(
-                        f"recover {_recover_name(fn)} "
-                        f"returned {response!r}, not a Response"
-                    ) from None
-                return response, True
-        except Exception as raised:
-            exc = raised
-    return error_response(exc), False
+class _QueueDispatcher(Protocol):
+    def __call__(
+        self,
+        topic: str,
+        payload: Any,
+        /,
+        *,
+        consumer: str | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Awaitable[Any]: ...
 
 
-def _wrap(wrapper: Wrap, call_next: CallNext) -> CallNext:
-    async def call(request: Request) -> Response:
-        response = await wrapper(request, call_next)
-        if not isinstance(response, Response):
-            raise TypeError(
-                f"wrap {wrapper.__module__}.{wrapper.__qualname__} "
-                f"returned {response!r}, not a Response"
-            )
-        return response
-
-    return call
-
-
-def _iter_path_params(path: str) -> Iterator[tuple[re.Match[str], str, bool]]:
-    for match in _PATH_PARAM.finditer(path):
-        raw_name = match[1]
-        if not raw_name.isidentifier():
-            continue
-        name = unicodedata.normalize("NFKC", raw_name)
-        yield match, name, match[2] is not None
-
-
-def _compile_path(path: str) -> re.Pattern[str]:
-    """``/items/{item_id}`` -> regex; ``{name:path}`` also matches slashes."""
-    regex, position = "", 0
-    for match, name, is_catchall in _iter_path_params(path):
-        regex += re.escape(path[position : match.start()])
-        regex += f"(?P<{name}>{'.+' if is_catchall else '[^/]+'})"
-        position = match.end()
-    return re.compile(regex + re.escape(path[position:]))
+class _ScheduleRunner(Protocol):
+    def __call__(
+        self,
+        target: str,
+        /,
+        *,
+        headers: Mapping[str, str] | None = None,
+    ) -> Awaitable[Any]: ...
 
 
 class Chano:
@@ -426,28 +256,45 @@ class Chano:
         self.version = version
         self.docs = docs
         self.public_dir = Path(public_dir).resolve() if public_dir else None
-        self.routes: list[tuple[str, re.Pattern[str], dict[str, Endpoint]]] = []
+        self.routes: list[tuple[str, re.Pattern[str], dict[str, RouteEndpoint]]] = []
         self.hidden_operations: set[tuple[str, str]] = set()
         """``(path, method)`` pairs served but left out of the OpenAPI schema."""
         self.boundaries: dict[str, tuple[Boundary, ...]] = {}
         """Each path's ancestor boundaries, root to leaf."""
-        self._recover: dict[str, tuple[_RecoverRule, ...]] = {}
-        """Each path's recover functions with their error annotations."""
-        self._layouts: dict[str, tuple[BoundLayout, ...]] = {}
-        """Each path's compiled layouts, root to leaf."""
+        self._route_errors: dict[str, _ErrorScope] = {}
+        self._compiled_routes: dict[str, CompiledRoute] = {}
+        self._root_errors: _ErrorScope | None = None
         self._mounted_apps: dict[str, ASGIApp] = {}
         """Internal ASGI sub-apps mounted by exact path (excluded from OpenAPI)."""
-        self.queues: tuple[Any, ...] = ()
+        self.queues: tuple[LoadedQueue, ...] = ()
         """Discovered queue consumers attached by ``create_app``."""
-        self.schedules: tuple[Any, ...] = ()
+        self.schedules: tuple[LoadedSchedule, ...] = ()
         """Discovered schedule jobs attached by ``create_app``."""
         self.workflows: tuple[WorkflowConfig, ...] = ()
         """Configured workflow entrypoints from ``[[tool.vercel.workflows]]``."""
-        self._queue_dispatcher: Callable[..., Awaitable[Any]] | None = None
-        self._schedule_runner: Callable[..., Awaitable[Any]] | None = None
+        self._queue_dispatcher: _QueueDispatcher | None = None
+        self._schedule_runner: _ScheduleRunner | None = None
         self._startup_hooks: list[Callable[[], Awaitable[None]]] = []
         self._shutdown_hooks: list[Callable[[], Awaitable[None]]] = []
         self._asset_manifest: Mapping[str, str] | None = None
+
+    def attach_queues(
+        self, queues: Sequence[LoadedQueue], dispatcher: _QueueDispatcher
+    ) -> None:
+        """Attach discovered queue consumers and their local dispatcher."""
+        self.queues = tuple(queues)
+        self._queue_dispatcher = dispatcher
+
+    def attach_schedules(
+        self, schedules: Sequence[LoadedSchedule], runner: _ScheduleRunner
+    ) -> None:
+        """Attach discovered schedule jobs and their local runner."""
+        self.schedules = tuple(schedules)
+        self._schedule_runner = runner
+
+    def attach_asset_manifest(self, manifest: Mapping[str, str]) -> None:
+        """Set the deployed asset manifest used when serving requests."""
+        self._asset_manifest = manifest
 
     def on_startup(self, hook: Callable[[], Awaitable[None]]) -> None:
         """Register an async hook invoked on ASGI ``lifespan.startup``."""
@@ -499,6 +346,7 @@ class Chano:
         boundaries: Sequence[Boundary] = (),
         cached: bool = False,
         skip_accept: bool = False,
+        _route_file: Path | None = None,
     ) -> None:
         """Register ``handler`` for ``path``; ``include_in_schema=False``
         (or ``@openapi(include_in_schema=False)`` on ``handler``) serves it
@@ -531,37 +379,82 @@ class Chano:
                 f"route path {path!r} repeats path parameter "
                 f"{', '.join(map(repr, repeated))}: each name can appear once"
             )
+        check_route_representations(
+            handler, route_file=_route_file or path, method=", ".join(methods)
+        )
         chain = tuple(boundaries)
-        endpoint = Endpoint(handler, path_params, [b.guards for b in chain])
-        endpoint.cached = cached
-        endpoint.skip_accept = skip_accept
-        endpoint.may_return_raw = may_return_raw(handler)
-        endpoint.representations = tuple(
+        plan = CallPlan.compile(
+            handler, path_params=path_params, guards=[b.guards for b in chain]
+        )
+        representations = tuple(
             BoundRepresentation(
                 rep,
-                Endpoint(rep.view, path_params, leading_params=1)
+                view_endpoint=CallPlan.compile(
+                    rep.view, path_params=path_params, leading=1
+                )
                 if rep.view is not None
+                else None,
+                shape_endpoint=CallPlan.compile(
+                    rep.shape, path_params=path_params, leading=1
+                )
+                if rep.shape is not None
                 else None,
             )
             for rep in declared_representations(handler)
         )
-        endpoints = next((e for p, _, e in self.routes if p == path), None)
-        if endpoints is None:
-            endpoints = {}
-            self.routes.append((path, _compile_path(path), endpoints))
-            self.boundaries[path] = chain
-            self._recover[path] = _recover_rules(chain)
-            self._layouts[path] = tuple(
-                bind_layout(layout, path_params) for b in chain for layout in b.layouts
+        decoders = self.body_decoders
+        if not isinstance(decoders.get(MULTIPART), MultipartBodyDecoder) and (
+            plan.needs_multipart
+            or any(
+                renderer.needs_multipart
+                for rep in representations
+                if (renderer := rep.renderer) is not None
             )
-        elif self.boundaries[path] != chain:
+        ):
+            decoders = {**decoders, MULTIPART: MultipartBodyDecoder()}
+        endpoint = RouteEndpoint(
+            plan=plan,
+            decoders=decoders,
+            representations=representations,
+            cached=cached,
+            skip_accept=skip_accept,
+            may_return_raw=may_return_raw(handler),
+        )
+        route = self._compiled_routes.get(path)
+        if route is None:
+            errors = _ErrorScope()
+            wrappers: list[tuple[Wrap, _ErrorScope]] = []
+            for boundary in chain:
+                errors = errors.extend(boundary, path_params)
+                wrappers.extend((wrapper, errors) for wrapper in boundary.wrap)
+            route = CompiledRoute(
+                path=path,
+                pattern=_compile_path(path),
+                endpoints={},
+                boundaries=chain,
+                cross_origin=_effective_cross_origin(chain, self.cross_origin),
+                errors=errors,
+                wrappers=tuple(wrappers),
+            )
+            self._compiled_routes[path] = route
+            self.routes.append((route.path, route.pattern, route.endpoints))
+            self.boundaries[path] = route.boundaries
+            self._route_errors[path] = route.errors
+            if self._root_errors is None and path == (self.base_path or "/"):
+                self._set_root_boundary(chain[0] if chain else None)
+        elif route.boundaries != chain:
             raise ValueError(f"conflicting boundaries for route {path!r}")
         for method in map(str.upper, methods):
-            endpoints[method] = endpoint
+            route.endpoints[method] = endpoint
             if include_in_schema:
                 self.hidden_operations.discard((path, method))
             else:
                 self.hidden_operations.add((path, method))
+
+    def _set_root_boundary(self, boundary: Boundary | None) -> None:
+        self._root_errors = _ErrorScope()
+        if boundary is not None:
+            self._root_errors = self._root_errors.extend(boundary, set())
 
     def openapi(self) -> dict[str, Any]:
         """The OpenAPI 3.1 document for every registered route not hidden with
@@ -609,258 +502,43 @@ class Chano:
             async with _after_scope(self.after_backend):
                 try:
                     response = await self._handle(request)
-                except Exception as exc:  # unmatched paths and middleware errors
-                    response = error_response(exc)
+                except Exception as exc:
+                    errors = self._root_errors or _ErrorScope()
+                    response = await to_response(
+                        exc, errors.context(request, self.body_decoders)
+                    )
                 await response(
                     request._response_receive,
                     send,
                     include_body=request.method != "HEAD",
                 )
 
+    async def _render_not_found(self, request: Request) -> tuple[Response, bool]:
+        errors = self._root_errors or _ErrorScope()
+        return await render_not_found(
+            errors.context(request, self.body_decoders, force_full=True)
+        )
+
     async def _handle(self, request: Request) -> Response:
         """Match in Build Output order: literal routes, then docs and
         ``public_dir``, then dynamic routes."""
-        literal = [route for route in self.routes if not route[1].groups]
-        if response := await self._dispatch(request, literal):
+        if response := await self._dispatch(request, dynamic=False):
             return response
         if response := self._dev_file(request):
             return response
-        dynamic = [route for route in self.routes if route[1].groups]
-        if response := await self._dispatch(request, dynamic):
+        if response := await self._dispatch(request, dynamic=True):
             return response
-        raise NotFound("Not Found")
-
-    async def _dispatch(
-        self,
-        request: Request,
-        routes: list[tuple[str, re.Pattern[str], dict[str, Endpoint]]],
-    ) -> Response | None:
-        """Serve the request with the first of ``routes`` whose regex matches
-        the path, as the platform sends it to that route's function, or
-        return None if none matches.
-
-        The route's middleware wraps its endpoint, or the ``405`` when no
-        endpoint supports the method. Inside the innermost middleware, the
-        route's error boundary has already turned endpoint errors into a
-        ``Response``."""
-        for path, pattern, endpoints in routes:
-            if match := pattern.fullmatch(request.path):
-                request.path_params = match.groupdict()
-                boundaries = self.boundaries.get(path, ())
-                layouts = self._layouts.get(path, ())
-                call = self._endpoint_call(
-                    endpoints,
-                    self._recover.get(path, ()),
-                    layouts,
-                    self.body_decoders,
-                    _effective_cross_origin(boundaries, self.cross_origin),
-                )
-                for wrapper in reversed([w for b in boundaries for w in b.wrap]):
-                    call = _wrap(wrapper, call)
-                response = await call(request)
-                method = "GET" if request.method == "HEAD" else request.method
-                endpoint = endpoints.get(request.method) or endpoints.get(method)
-                varies_by_accept = (
-                    bool(endpoint.representations)
-                    and not (
-                        endpoint.skip_accept and len(endpoint.representations) == 1
-                    )
-                    if endpoint is not None
-                    else any(len(ep.representations) > 1 for ep in endpoints.values())
-                )
-                if varies_by_accept:
-                    merge_vary(response, "Accept")
-                return response
-        return None
-
-    @staticmethod
-    async def _render_view_and_layouts(
-        payload: Any,
-        *,
-        selected: BoundRepresentation,
-        layouts: Sequence[BoundLayout],
-        status_code: int,
-        headers: dict[str, str],
-        appended_headers: list[tuple[str, str]],
-        request: Request,
-        cache: dict[Any, Any],
-        body_decoders: Mapping[str, BodyDecoder],
-        force_full: bool = False,
-    ) -> Response:
-        assert selected.view_endpoint is not None
-        view_out = await selected.view_endpoint.call_with(
-            payload,
-            request=request,
-            cache=cache,
-            body_decoders=body_decoders,
-        )
-        if isinstance(view_out, Failure):
-            raise view_out
-        if isinstance(view_out, Response):
-            return view_out
-        view_fn = selected.view_endpoint.func
-        view_name = (
-            f"{view_fn.__module__}.{getattr(view_fn, '__qualname__', repr(view_fn))}"
-        )
-        body_text, meta, merged_headers = extract_view_result(
-            view_out, headers=headers, view_name=view_name
-        )
-        # 8. Layouts for that media type
-        vary_headers: tuple[str, ...] = ()
-        if layouts:
-            try:
-                body_text, vary_headers = await apply_layouts(
-                    body_text,
-                    meta=meta,
-                    media_type=selected.media_type,
-                    layouts=layouts,
-                    request=request,
-                    cache=cache,
-                    body_decoders=body_decoders,
-                    force_full=force_full,
-                )
-            except _ShortCircuit as stop:
-                if isinstance(stop.response, Failure):
-                    raise stop.response from None
-                return stop.response
-        response = Response(
-            body_text,
-            status_code=status_code,
-            headers=merged_headers,
-            media_type=selected.media_type,
-        )
-        response._appended_headers = appended_headers
-        if vary_headers:
-            merge_vary(response, *vary_headers)
+        response, _ = await self._render_not_found(request)
         return response
 
-    @staticmethod
-    def _endpoint_call(
-        endpoints: dict[str, Endpoint],
-        recover: Sequence[_RecoverRule],
-        layouts: Sequence[BoundLayout],
-        body_decoders: Mapping[str, BodyDecoder],
-        cross_origin: CrossOrigin,
-    ) -> CallNext:
-        async def recover_with_layouts(
-            request: Request, exc: Exception, *, force_full: bool = False
-        ) -> Response:
-            response, from_recover = await _run_recover(recover, request, exc)
-            if not from_recover or not layouts:
-                return response
-            try:
-                return await apply_layouts_to_response(
-                    response,
-                    layouts,
-                    request=request,
-                    cache=request._dependency_cache,
-                    body_decoders=body_decoders,
-                    force_full=force_full,
-                )
-            except Exception as layout_error:
-                fallback, _ = await _run_recover(recover, request, layout_error)
-                return fallback
-
-        async def call(request: Request) -> Response:
-            method = "GET" if request.method == "HEAD" else request.method
-            endpoint = endpoints.get(request.method) or endpoints.get(method)
-            # 1. Method check and automatic OPTIONS
-            if endpoint is None:
-                allowed = {*endpoints, "OPTIONS"}
-                if "GET" in endpoints:
-                    allowed.add("HEAD")
-                headers = {"allow": ", ".join(sorted(allowed))}
-                if request.method == "OPTIONS":
-                    return Response(status_code=204, headers=headers)
-                return await recover_with_layouts(
-                    request, MethodNotAllowed("Method Not Allowed", headers=headers)
-                )
-            # 2. Cross-origin check (403)
-            if (failure := cross_origin.check(request)) is not None:
-                if len(endpoint.representations) > 1:
-                    merge_vary(failure, "Accept")
-                return failure
-            selected: BoundRepresentation | None = None
-            rejection: NotAcceptable | None = None
-            cache = request._dependency_cache
-            try:
-                # 3. Representation selection before guards, decoding, and handler (406)
-                if endpoint.representations:
-                    if endpoint.skip_accept and len(endpoint.representations) == 1:
-                        selected = endpoint.representations[0]
-                    else:
-                        accept = ", ".join(request.header_values("accept"))
-                        selected = select_representation(
-                            accept, endpoint.representations
-                        )
-                        if selected is None:
-                            rejection = NotAcceptable(
-                                f"Cannot satisfy Accept header {accept!r}"
-                            )
-                            if not endpoint.may_return_raw:
-                                return rejection
-                    if selected is not None:
-                        request.representation = selected.selected
-                # 4-6. Guards, decoding, and handler (shared Depends cache)
-                result = await endpoint.call(
-                    request, cache=cache, body_decoders=body_decoders
-                )
-                if isinstance(result, Failure):
-                    raise result
-                if rejection is not None and (
-                    not isinstance(result, Response) or isinstance(result, Outcome)
-                ):
-                    return rejection
-                # 7-8. View for the selected representation + layouts
-                if isinstance(result, Outcome):
-                    bodyless = (
-                        _is_bodyless_status(result.status_code)
-                        or result.content is None
-                    )
-                    if bodyless or selected is None or selected.view_endpoint is None:
-                        response: Response = result
-                    else:
-                        headers = dict(result.headers)
-                        headers.pop("content-type", None)
-                        headers.pop("content-length", None)
-                        response = await Chano._render_view_and_layouts(
-                            result.content,
-                            selected=selected,
-                            layouts=layouts,
-                            status_code=result.status_code,
-                            headers=headers,
-                            appended_headers=list(result._appended_headers),
-                            request=request,
-                            cache=cache,
-                            body_decoders=body_decoders,
-                            force_full=endpoint.cached,
-                        )
-                elif isinstance(result, Response):
-                    response = result
-                elif selected is not None and selected.view_endpoint is not None:
-                    response = await Chano._render_view_and_layouts(
-                        result,
-                        selected=selected,
-                        layouts=layouts,
-                        status_code=200,
-                        headers={},
-                        appended_headers=[],
-                        request=request,
-                        cache=cache,
-                        body_decoders=body_decoders,
-                        force_full=endpoint.cached,
-                    )
-                else:
-                    response = JSONResponse(result)
-            except Exception as exc:
-                response = await recover_with_layouts(
-                    request, exc, force_full=endpoint.cached
-                )
-            if endpoint is not None and len(endpoint.representations) > 1:
-                merge_vary(response, "Accept")
-            return response
-
-        return call
+    async def _dispatch(self, request: Request, *, dynamic: bool) -> Response | None:
+        for route in self._compiled_routes.values():
+            if bool(route.pattern.groups) != dynamic:
+                continue
+            if match := route.pattern.fullmatch(request.path):
+                request.path_params = match.groupdict()
+                return await serve(route, request, self.body_decoders)
+        return None
 
     def _dev_file(self, request: Request) -> Response | None:
         """The docs, ``openapi.json`` or a ``public_dir`` file at the path,
@@ -908,52 +586,3 @@ class Chano:
             raise MethodNotAllowed("Method Not Allowed", headers={"allow": "GET, HEAD"})
         media_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
         return Response(file.read_bytes(), media_type=media_type)
-
-
-class EndpointASGIApp:
-    """Single-endpoint ASGI app for private Vercel functions (queues, schedules).
-
-    Accepts any path on ``methods``, runs the ``Endpoint`` with Chano's
-    ``after()`` context, maps raised exceptions with ``error_response()``, and
-    serializes non-``Response`` return values as JSON (or empty 200 for
-    ``None``).
-    """
-
-    def __init__(
-        self,
-        endpoint: Endpoint,
-        *,
-        methods: Sequence[str] = ("POST",),
-        after_backend: AfterBackend = "local",
-    ) -> None:
-        self.after_backend: AfterBackend = _validate_after_backend(after_backend)
-        self.endpoint = endpoint
-        self.methods = tuple(dict.fromkeys(m.upper() for m in methods))
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "lifespan":
-            await handle_noop_lifespan(receive, send)
-            return
-        if scope["type"] != "http":
-            return
-
-        request = Request(scope, receive)
-        async with _after_scope(self.after_backend):
-            try:
-                if request.method not in self.methods:
-                    headers = {"allow": ", ".join(sorted(self.methods))}
-                    raise MethodNotAllowed("Method Not Allowed", headers=headers)
-                result = await self.endpoint.call(request)
-                if isinstance(result, Failure):
-                    raise result
-                if isinstance(result, Response):
-                    response = result
-                elif result is None:
-                    response = Response(status_code=200)
-                else:
-                    response = JSONResponse(result)
-            except Exception as exc:
-                response = error_response(exc)
-            await response(
-                request._response_receive, send, include_body=request.method != "HEAD"
-            )

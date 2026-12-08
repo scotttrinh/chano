@@ -23,9 +23,8 @@ from tests.helpers import (
 )
 
 
-def test_pydantic_openapi_dev_and_build(
-    tmp_path, isolated_project_imports, offline_build
-):
+@pytest.fixture
+def pydantic_openapi_project(tmp_path, isolated_project_imports):
     project = tmp_path / "pydantic_openapi_app"
     (project / "app" / "orders").mkdir(parents=True)
     (project / "app" / "ping").mkdir(parents=True)
@@ -81,17 +80,29 @@ def GET() -> Pong:
     return Pong(ok=True)
 """
     )
+    return project
 
-    app = create_app(project / "app")
+
+@pytest.fixture
+def pydantic_openapi_schema(pydantic_openapi_project):
+    app = create_app(pydantic_openapi_project / "app")
     client = make_client(app)
     dev_res = client("GET", "/openapi.json")
     assert dev_res.status_code == 200
-    dev_schema = dev_res.json()
+    return dev_res.json()
 
-    built = build(project, platform=None, **offline_build())
+
+def test_pydantic_openapi_dev_and_build(
+    pydantic_openapi_project, pydantic_openapi_schema, offline_build
+):
+    built = build(pydantic_openapi_project, platform=None, **offline_build())
     openapi_file = built / "static" / "openapi.json"
     build_schema = json.loads(openapi_file.read_text())
-    assert build_schema == dev_schema
+    assert build_schema == pydantic_openapi_schema
+
+
+def test_pydantic_openapi_models_and_routes(pydantic_openapi_schema):
+    dev_schema = pydantic_openapi_schema
     assert dev_schema["info"] == {"title": "pydantic-openapi-app", "version": "2.3.4"}
 
     components = dev_schema["components"]["schemas"]
@@ -201,7 +212,8 @@ assert "pydantic" not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
-def test_pydantic_body_validation_and_binding():
+@pytest.fixture
+def pydantic_body_client():
     from pydantic import AfterValidator, BaseModel
 
     class Tag(BaseModel):
@@ -253,9 +265,11 @@ def test_pydantic_body_validation_and_binding():
     app.add_route("/optional", optional_body, methods=["POST"])
     app.add_route("/defaulted", defaulted_body, methods=["POST"])
     app.add_route("/list", list_body, methods=["POST"])
-    client = make_client(app)
+    return make_client(app)
 
-    res = client(
+
+def test_pydantic_binds_nested_model_fields(pydantic_body_client):
+    res = pydantic_body_client(
         "POST",
         "/single",
         json={"name": "widget", "count": 3, "tags": [{"label": "sale"}]},
@@ -263,11 +277,15 @@ def test_pydantic_body_validation_and_binding():
     assert res.status_code == 200
     assert res.json() == {"name": "widget", "count": 3, "tags": ["sale"]}
 
-    res = client("POST", "/annotated", json={"name": "  padded  "})
+
+def test_pydantic_applies_annotated_body_validation(pydantic_body_client):
+    res = pydantic_body_client("POST", "/annotated", json={"name": "  padded  "})
     assert res.status_code == 200
     assert res.json() == {"name": "padded", "count": 1}
 
-    res = client(
+
+def test_pydantic_binds_embedded_models(pydantic_body_client):
+    res = pydantic_body_client(
         "POST",
         "/embedded",
         json={"item": {"name": "widget", "count": 2}, "meta": {"source": "api"}},
@@ -275,24 +293,31 @@ def test_pydantic_body_validation_and_binding():
     assert res.status_code == 200
     assert res.json() == {"name": "widget", "source": "api"}
 
-    res = client("POST", "/optional")
+
+def test_pydantic_binds_optional_and_defaulted_models(pydantic_body_client):
+    res = pydantic_body_client("POST", "/optional")
     assert res.status_code == 200
     assert res.json() == {"name": None}
 
-    res = client("POST", "/optional", json={"name": "present"})
+    res = pydantic_body_client("POST", "/optional", json={"name": "present"})
     assert res.status_code == 200
     assert res.json() == {"name": "present"}
 
-    res = client("POST", "/defaulted")
+    res = pydantic_body_client("POST", "/defaulted")
     assert res.status_code == 200
     assert res.json() == {"name": "fallback", "count": 0}
 
-    res = client("POST", "/list", json=[{"name": "a"}, {"name": "b", "count": 4}])
+
+def test_pydantic_binds_list_of_models(pydantic_body_client):
+    res = pydantic_body_client(
+        "POST", "/list", json=[{"name": "a"}, {"name": "b", "count": 4}]
+    )
     assert res.status_code == 200
     assert res.json() == {"names": ["a", "b"]}
 
 
-def test_pydantic_validation_errors_and_malformed_json():
+@pytest.fixture
+def pydantic_validation_client():
     from pydantic import BaseModel
     from pydantic import Field as PydanticField
 
@@ -320,10 +345,12 @@ def test_pydantic_validation_errors_and_malformed_json():
     app.add_route("/single", single, methods=["POST"])
     app.add_route("/embedded", embedded, methods=["POST"])
     app.add_route("/list", list_body, methods=["POST"])
-    client = make_client(app)
+    return make_client(app)
 
+
+def test_pydantic_validation_reports_model_field_locations(pydantic_validation_client):
     # Nested field + array index + multiple errors in one model
-    res = client(
+    res = pydantic_validation_client(
         "POST",
         "/single",
         json={"count": 0, "tags": [{"label": "ok"}, {"label": "x"}]},
@@ -337,7 +364,7 @@ def test_pydantic_validation_errors_and_malformed_json():
     assert all(isinstance(entry["msg"], str) and entry["msg"] for entry in detail)
 
     # Top-level list[BaseModel] array index loc
-    res = client(
+    res = pydantic_validation_client(
         "POST",
         "/list",
         json=[{"name": "good", "count": 1}, {"name": "bad", "count": "nope"}],
@@ -346,7 +373,7 @@ def test_pydantic_validation_errors_and_malformed_json():
     assert any(entry["loc"] == ["body", 1, "count"] for entry in res.json()["detail"])
 
     # Embedded BaseModel strict validation & field-level loc
-    res = client(
+    res = pydantic_validation_client(
         "POST",
         "/embedded",
         json={"item": {"name": "widget", "count": "2"}},
@@ -356,13 +383,15 @@ def test_pydantic_validation_errors_and_malformed_json():
     assert ["body", "item", "count"] in embedded_locs
     assert ["body", "meta"] in embedded_locs
 
-    # Empty body for required BaseModel
-    res = client("POST", "/single")
+
+def test_pydantic_rejects_missing_required_body(pydantic_validation_client):
+    res = pydantic_validation_client("POST", "/single")
     assert res.status_code == 422
     assert res.json() == {"detail": [{"loc": ["body"], "msg": "Field required"}]}
 
-    # Malformed JSON for single BaseModel body
-    res = client(
+
+def test_pydantic_rejects_malformed_json(pydantic_validation_client):
+    res = pydantic_validation_client(
         "POST",
         "/single",
         content=b"{not valid json",
@@ -586,7 +615,10 @@ def test_pydantic_openapi_component_collisions():
     assert set(resolve(model_ref)["properties"]) == {"model_field"}
     assert set(resolve(other_ref)["properties"]) == {"other_field"}
 
-    # Discriminated union mapping must also rewrite when a member collides.
+
+def test_pydantic_openapi_collision_rewrites_discriminator_mapping():
+    from pydantic import BaseModel
+
     def make_struct_pet_route() -> Any:
         class Pet(msgspec.Struct):
             species: str

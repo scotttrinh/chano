@@ -111,6 +111,38 @@ class ApiNotFound(NotFound[Problem]):
 
 When a handler is annotated `-> ApiCreated[Item] | ApiNotFound`, OpenAPI follows the generic base classes to document `201` with `Document[Item]` and `404` with `application/problem+json` and `Problem`—and your type checker rejects returning a raw `Created(item)` there.
 
+## Share an error format with `recover_as`
+
+Use an `Outcome` or `Failure` subclass in a handler's return annotation to declare which statuses it can produce and what those responses contain. Use `recover_as` in `boundary.py` when a folder of routes should share one error format, including errors from guards, dependencies, and request validation. Keep returning or raising `Failure` from each route; the boundary changes how the error is sent, not what went wrong.
+
+```python
+from typing import Any
+
+from msgspec import Struct
+
+from chano import Boundary, Failure, recover_as
+
+
+class Problem(Struct):
+    title: str
+    status: int
+
+
+def to_problem(error: Failure[Any]) -> Problem:
+    return Problem(title=type(error).__name__, status=error.status_code)
+
+
+boundary = Boundary(
+    recover=[recover_as(
+        to_problem,
+        media_type="application/problem+json",
+        when="application/json",
+    )],
+)
+```
+
+The gate selects requests that would normally get JSON, including plain JSON routes; an HTML request can use a separate `recover_view`. OpenAPI documents the `Problem` body for the matching failure responses, without changing their statuses. Use `Exception` or a union in the first parameter to handle ordinary exceptions as well as `Failure` subclasses.
+
 ## Checked `Depends` and short-circuiting
 
 Dependencies declare their failures or redirects in their own return union, and parameters receive them using default-value `Depends(...)`:

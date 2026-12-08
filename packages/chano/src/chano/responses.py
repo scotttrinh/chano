@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import hashlib
 import json
-import operator
 import os
 import re
 import stat
@@ -27,13 +25,9 @@ from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
-    Annotated,
     Any,
     ClassVar,
     Literal,
-    TypeAliasType,
-    TypeVar,
-    Union,
     get_args,
     get_origin,
     overload,
@@ -50,6 +44,7 @@ from chano._durations import (
     _whole_units,
 )
 from chano._pydantic import enc_hook as _pydantic_enc_hook
+from chano._typing import substitute_typevars, type_param_mapping, unwrap
 from chano.config import normalize_base_path
 
 if TYPE_CHECKING:
@@ -101,7 +96,7 @@ class Response:
         media_type: str | None = None,
     ) -> None:
         self.status_code = status_code
-        bodyless = _is_bodyless_status(status_code)
+        bodyless = is_bodyless_status(status_code)
         self._init_headers(headers, None if bodyless else media_type or self.media_type)
         if bodyless:
             self.body = b""
@@ -230,95 +225,23 @@ class ErrorDetail(msgspec.Struct):
     detail: str
 
 
-def _type_param_mapping(obj: Any, args: tuple[Any, ...]) -> dict[Any, Any]:
-    params = getattr(obj, "__type_params__", ()) or getattr(obj, "__parameters__", ())
-    mapping: dict[Any, Any] = {}
-    for i, param in enumerate(params):
-        if i < len(args):
-            mapping[param] = _substitute_typevars(args[i], mapping)
-        elif hasattr(param, "has_default") and param.has_default():
-            mapping[param] = _substitute_typevars(param.__default__, mapping)
-        else:
-            mapping[param] = Any
-    return mapping
-
-
-def _type_key(annotation: Any) -> Any:
-    try:
-        hash(annotation)
-    except TypeError:
-        return id(annotation)
-    return annotation
-
-
-def _unwrap_type(annotation: Any) -> Any:
-    seen: set[Any] = set()
-    while True:
-        key = _type_key(annotation)
-        if key in seen:
-            return annotation
-        seen.add(key)
-        origin = get_origin(annotation)
-        if origin is Annotated:
-            annotation = get_args(annotation)[0]
-        elif isinstance(annotation, TypeAliasType):
-            annotation = _substitute_typevars(
-                annotation.__value__, _type_param_mapping(annotation, ())
-            )
-        elif isinstance(origin, TypeAliasType):
-            annotation = _substitute_typevars(
-                origin.__value__, _type_param_mapping(origin, get_args(annotation))
-            )
-        else:
-            return annotation
-
-
-def _substitute_typevars(
-    annotation: Any,
-    mapping: dict[Any, Any],
-    _seen: frozenset[Any] = frozenset(),
-) -> Any:
-    if not mapping:
-        return annotation
-    if isinstance(annotation, TypeVar):
-        return mapping.get(annotation, annotation)
-    if isinstance(annotation, TypeAliasType):
-        key = _type_key(annotation)
-        if key in _seen:
-            return annotation
-        return _substitute_typevars(annotation.__value__, mapping, _seen | {key})
-    origin = get_origin(annotation)
-    args = get_args(annotation) if origin is not None else ()
-    if not args:
-        return annotation
-    if origin is Annotated:
-        base, *meta = args
-        return Annotated[_substitute_typevars(base, mapping, _seen), *meta]
-    new_args = tuple(_substitute_typevars(arg, mapping, _seen) for arg in args)
-    if new_args == args:
-        return annotation
-    if origin in (types.UnionType, Union):
-        return functools.reduce(operator.or_, new_args)
-    return origin[new_args] if len(new_args) > 1 else origin[new_args[0]]
-
-
 def resolve_outcome_content(annotation: Any) -> Any:
     """Resolve ``T`` in ``Outcome[T]`` for an ``Outcome`` subclass or alias."""
-    annotation = _unwrap_type(annotation)
+    annotation = unwrap(annotation)
     origin = get_origin(annotation)
     cls = origin or annotation
     args = get_args(annotation) if origin is not None else ()
     if cls is Outcome:
         return args[0] if args else Any
-    mapping = _type_param_mapping(cls, args)
+    mapping = type_param_mapping(cls, args)
     for base in types.get_original_bases(cls):
         base_cls = get_origin(base) or base
         if isinstance(base_cls, type) and issubclass(base_cls, Outcome):
-            return resolve_outcome_content(_substitute_typevars(base, mapping))
+            return resolve_outcome_content(substitute_typevars(base, mapping))
     return Any
 
 
-def _is_bodyless_status(status: int) -> bool:
+def is_bodyless_status(status: int) -> bool:
     return 100 <= status < 200 or status in (204, 304)
 
 
@@ -337,7 +260,7 @@ class Outcome[T](Response):
             )
         self.content = content
         self.status_code = status
-        bodyless_status = _is_bodyless_status(status)
+        bodyless_status = is_bodyless_status(status)
         bodyless = bodyless_status or content is None
         self.body = b"" if bodyless else self.render(content)
         self.headers = _header_dict(headers, None if bodyless else self.media_type)
@@ -402,7 +325,7 @@ class Failure[T = ErrorDetail](Outcome[T], Exception):
         target = self.__dict__.pop("_failure_target", type(self))
         if (
             isinstance(content, str)
-            and _unwrap_type(resolve_outcome_content(target)) is ErrorDetail
+            and unwrap(resolve_outcome_content(target)) is ErrorDetail
         ):
             content = ErrorDetail(detail=content)
         Outcome.__init__(self, content, headers=headers)

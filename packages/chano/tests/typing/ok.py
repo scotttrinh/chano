@@ -8,15 +8,20 @@ from typing import assert_type
 import msgspec
 
 from chano import (
+    BodyDecoder,
     Boundary,
     Bundle,
     CallNext,
+    Chano,
     ClientDisconnect,
     Depends,
     ErrorDetail,
+    FieldsBodyDecoder,
+    GenericRepresentation,
     HTTPBearer,
     Layout,
     LayoutMatch,
+    MultipartBodyDecoder,
     Prerender,
     QueueConfig,
     Rendered,
@@ -28,12 +33,13 @@ from chano import (
     RouteConfig,
     ScheduleConfig,
     ServerSentEvent,
+    Shape,
     SSEResponse,
     StreamingResponse,
     SupportsHtml,
+    Upload,
     View,
     lazy,
-    represent,
     represent_html,
     represent_json,
     represent_markdown,
@@ -353,13 +359,14 @@ async def third_party_factory(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
 
-@represent(Representation("text/csv", incidents_csv))
+@Representation("text/csv", incidents_csv)
 @represent_html(incidents_page)
 async def third_party_object(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
 
-@represent(csv_rep(incidents_csv), Representation("text/markdown", incidents_md))
+@csv_rep(incidents_csv)
+@Representation("text/markdown", incidents_md)
 async def third_party_multi_object(q: str = "") -> OK[IncidentList] | NotFound:
     return OK(IncidentList(items=[]))
 
@@ -461,3 +468,43 @@ assert_type(ServerSentEvent(retry=1500).retry, timedelta | None)
 assert_type(sse.retry, timedelta | None)
 SSEResponse([sse], ping=timedelta(seconds=10))
 Response().set_cookie("example", max_age=timedelta(), expires=-1)
+
+
+def upload_files(file: Upload, files: list[Upload]) -> list[bytes]:
+    assert_type(file.filename, str | None)
+    return [file.content, *(part.content for part in files)]
+
+
+multipart_decoder: FieldsBodyDecoder = MultipartBodyDecoder(max_parts=4)
+body_decoder: BodyDecoder = multipart_decoder
+multipart_app = Chano(body_decoders=[body_decoder])
+multipart_app.add_route("/upload", upload_files, ["POST"])
+
+
+async def shape_incidents(data: IncidentList) -> Document[IncidentList]:
+    return Document(data)
+
+
+incident_shape: Shape[IncidentList, Document[IncidentList]] = shape_incidents
+
+
+def to_document[X](data: X) -> Document[X]:
+    return Document(data)
+
+
+represent_document = GenericRepresentation(
+    "application/vnd.document+json", shape=to_document
+)
+
+
+@Representation("application/vnd.incidents+json", shape=incident_shape)
+@represent_document
+@represent_html(incidents_page)
+def shaped_incidents(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))
+
+
+@represent_html(incidents_page)
+@represent_document
+async def async_shaped_incidents(q: str = "") -> OK[IncidentList] | NotFound:
+    return OK(IncidentList(items=[]))

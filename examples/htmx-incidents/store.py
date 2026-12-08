@@ -489,6 +489,25 @@ class IncidentStore:
 
         return inc, update
 
+    async def add_attachment(
+        self, incident_id: str, *, author: str, description: str
+    ) -> TimelineUpdate | None:
+        with self._session() as session:
+            inc = session.get(Incident, incident_id)
+            if inc is None:
+                return None
+            entry = TimelineUpdate(
+                id=f"upd-{uuid4().hex[:8]}",
+                incident_id=incident_id,
+                author=author,
+                status=inc.status,
+                message=description,
+                created_at=_now_iso(),
+            )
+            session.add(entry)
+            session.commit()
+        return entry
+
     async def subscribe_updates(
         self, incident_id: str
     ) -> AsyncIterator[TimelineUpdate]:

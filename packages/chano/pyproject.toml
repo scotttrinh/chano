@@ -27,6 +27,7 @@ dev = [
     "uvicorn>=0.30",
     "watchfiles>=0.13",
 ]
+multipart = ["python-multipart>=0.0.20"]
 
 [project.scripts]
 chano = "chano.cli:main"

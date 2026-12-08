@@ -122,7 +122,7 @@ def test_boundary_cross_origin_precedence(
         assert send("POST", "/items", headers=cross_headers).status_code == 403
 
 
-def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
+def test_cross_origin_recovery_precedes_guards_decoding_and_handler() -> None:
     calls: list[str] = []
 
     def guard() -> None:
@@ -142,7 +142,9 @@ def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
 
     def recover(request: Request, exc: Forbidden) -> JSONResponse:
         calls.append("recover")
-        return JSONResponse({"recovered": True})
+        return JSONResponse(
+            {"representation": request.representation}, status_code=exc.status_code
+        )
 
     app = Chano(docs=False)
     app.add_route(
@@ -155,7 +157,7 @@ def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
     client = make_client(app)
 
     # Cross-site POST with unacceptable Accept (would be 406) and unsupported
-    # Content-Type (would be 415) must fail at step 2 with 403 before any of them.
+    # Content-Type (would be 415) must fail with 403 before either rejection.
     res = client(
         "POST",
         "/items",
@@ -167,9 +169,10 @@ def test_pipeline_order_before_selection_guards_decoding_and_handler() -> None:
         },
     )
     assert res.status_code == 403
-    assert calls == []
+    assert res.json() == {"representation": None}
+    assert calls == ["recover"]
 
-    # Method check (step 1: 405) runs before cross-origin check (step 2: 403).
+    # Method check (405) still wins over the cross-origin check (403).
     res_405 = client(
         "DELETE",
         "/readonly",

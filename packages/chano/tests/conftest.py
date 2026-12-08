@@ -13,6 +13,7 @@ from tests.helpers import (
     EXAMPLE,
     PREFIXED_FILES,
     make_client,
+    project,
     write_project,
 )
 
@@ -92,8 +93,8 @@ def offline_build(
     """Build options that vendor fake dependencies instead of running uv.
 
     ``offline_build(store_files)`` writes ``store_files`` (see ``make_dist``)
-    to a fresh directory and returns keyword arguments for ``build`` or
-    ``plan_build``: that directory as ``dependency_store``, and
+    to a fresh directory and returns keyword arguments for ``build``:
+    that directory as ``dependency_store``, and
     ``check_imports=False`` because fake distributions cannot be imported.
     Called with no files, the build vendors nothing.
 
@@ -161,6 +162,4 @@ def client(example_app):
 
 @pytest.fixture(scope="module")
 def prefixed_project(tmp_path_factory: pytest.TempPathFactory):
-    project = tmp_path_factory.mktemp("prefixed")
-    write_project(project, PREFIXED_FILES)
-    return project
+    return project(tmp_path_factory.mktemp("prefixed"), PREFIXED_FILES)

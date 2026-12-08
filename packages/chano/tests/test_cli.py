@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -15,8 +16,9 @@ from typing import Any
 import httpx
 import pytest
 
+from chano.build import build
 from chano.cli import main as cli_main
-from tests.helpers import write_project
+from tests.helpers import EXAMPLE, HOST_PYTHON, invoke, write_project
 
 
 @contextmanager
@@ -233,6 +235,190 @@ QUEUE = (
 )
 
 
+@pytest.fixture
+def custom_layout_project(tmp_path: Path) -> Path:
+    return write_project(
+        tmp_path / "examples/service",
+        {
+            "pyproject.toml": (EXAMPLE / "pyproject.toml").read_text(),
+            "uv.lock": (EXAMPLE / "uv.lock").read_text(),
+            "src/web/site/catalog/route.py": (
+                "from chano import static_url\nfrom .greeting import GREETING\n"
+                'ASSET = static_url("hello.txt")\n\n'
+                'def GET(): return {"greeting": GREETING, "asset": ASSET}\n'
+            ),
+            "src/web/site/catalog/greeting.py": 'GREETING = "custom route"\n',
+            "assets/site/hello.txt": "custom asset\n",
+            "public/hello.txt": "default asset\n",
+        },
+    )
+
+
+@pytest.mark.slow
+def test_build_lists_included_and_excluded_files_in_text_and_json(
+    custom_layout_project,
+):
+    project = custom_layout_project
+    packages = project.parents[1] / "packages"
+    packages.mkdir()
+    (packages / "chano").symlink_to(EXAMPLE.parents[1] / "packages/chano")
+    with (project / "pyproject.toml").open("a") as config:
+        config.write(
+            "\n[tool.chano]\nexclude = ['debug.txt', '!.env.example']\n"
+            "[[tool.chano.assets]]\nbuild = 'echo asset hook'\n"
+        )
+    (project / "debug.txt").write_text("debug")
+    (project / ".env").write_text("PRIVATE=1")
+    (project / ".env.example").write_text("PUBLIC=1")
+    original = {
+        path.relative_to(project).as_posix(): path.stat().st_size
+        for path in project.rglob("*")
+        if path.is_file()
+    }
+    reasons = {"debug.txt": "debug.txt", ".env": ".*", "public/hello.txt": "/public/"}
+    expected = {
+        name: {
+            "path": name,
+            "included": name not in reasons,
+            "rule": reasons.get(
+                name, "!.env.example" if name == ".env.example" else "default include"
+            ),
+            "size": size,
+        }
+        for name, size in original.items()
+    }
+
+    flags = (
+        "build",
+        "--app",
+        "src/web/site",
+        "--platform",
+        "native",
+        "--python",
+        HOST_PYTHON,
+        "--explain",
+        "catalog",
+        "--output",
+        str(packages.parent / "output"),
+    )
+    text = run_chano(project, *flags, "--files", PYTHONDONTWRITEBYTECODE="1")
+    assert text.returncode == 0, text.stderr
+    assert f"Project payload: {len(expected) - len(reasons)} files," in text.stdout
+    assert "   .*: 1" in text.stdout
+    assert "   debug.txt: 1" in text.stdout
+    assert "vercel-runtime==0.26.0 (chano release pin)" in text.stdout
+    assert "vercel==0.13.3 (chano release pin)" in text.stdout
+    for name, record in expected.items():
+        decision = "included" if record["included"] else "excluded"
+        assert any(
+            line.startswith(f"  {decision}  {name}  ")
+            and line.endswith(f"({record['rule']})")
+            for line in text.stdout.splitlines()
+        )
+
+    for json_flags in [("--json",), ("--files", "--json")]:
+        report = run_chano(project, *flags, *json_flags, PYTHONDONTWRITEBYTECODE="1")
+        assert report.returncode == 0, report.stderr
+        assert "asset hook" in report.stderr
+        result = json.loads(report.stdout)
+        result_files = {entry["path"]: entry for entry in result["files"]}
+        assert result_files == expected
+        assert result["summary"] == {
+            "included_count": len(expected) - len(reasons),
+            "included_bytes": sum(
+                original[name] for name in expected if name not in reasons
+            ),
+            "excluded_by_rule": {".*": 1, "/public/": 1, "debug.txt": 1},
+        }
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("interface", ["cli", "python"])
+def test_build_uses_custom_app_and_public_directories(
+    tmp_path: Path,
+    custom_layout_project: Path,
+    interface: str,
+    isolated_project_imports,
+):
+    project = custom_layout_project
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "packages/chano").symlink_to(EXAMPLE.parents[1] / "packages/chano")
+    if interface == "cli":
+        result = run_chano(
+            project,
+            "build",
+            "--app",
+            "src/web/site",
+            "--public",
+            "assets/site",
+            "--platform",
+            "native",
+            "--python",
+            HOST_PYTHON,
+        )
+        assert result.returncode == 0, result.stderr
+        output = project / ".vercel/output"
+    else:
+        output = build(
+            project,
+            app_dir=Path("src/web/site"),
+            public_dir=Path("assets/site"),
+            platform=None,
+            python=HOST_PYTHON,
+        )
+
+    response = invoke(output, "catalog", "/catalog")
+    assert response["statusCode"] == 200
+    asset = (output / "static/hello.txt").read_bytes()
+    assert asset == b"custom asset\n"
+    assert json.loads(response["body"]) == {
+        "greeting": "custom route",
+        "asset": f"/hello.txt?v={hashlib.sha256(asset).hexdigest()[:8]}",
+    }
+    assert not (output / "functions/catalog.func/assets/site").exists()
+
+
+@pytest.mark.parametrize(
+    ("public", "output", "error"),
+    [
+        pytest.param(
+            "assets/missing", "dist", "public directory not found", id="missing-public"
+        ),
+        pytest.param(
+            "assets/site",
+            "src/web",
+            "output directory cannot overlap",
+            id="output-contains-app",
+        ),
+        pytest.param(
+            "assets/site",
+            "assets/site/out",
+            "output directory cannot overlap",
+            id="output-inside-public",
+        ),
+    ],
+)
+def test_cli_build_rejects_invalid_custom_layout(
+    custom_layout_project: Path, public: str, output: str, error: str
+):
+    project = custom_layout_project
+    result = run_chano(
+        project,
+        "build",
+        "--app-dir",
+        "src/web/site",
+        "--public-dir",
+        public,
+        "--output",
+        output,
+    )
+    assert result.returncode == 1
+    assert result.stderr.startswith(f"chano: error: {error}"), result.stderr
+    assert not (project / output / "config.json").exists()
+    assert (project / "src/web/site/catalog/route.py").is_file()
+    assert (project / "assets/site/hello.txt").read_text() == "custom asset\n"
+
+
 @pytest.mark.parametrize(
     ("files", "command", "error", "hint"),
     [
@@ -377,3 +563,5 @@ def test_version_and_help_describe_the_command_and_its_flags(tmp_path):
     build = help_for("build")
     assert "--python VERSION target Python as MAJOR.MINOR[.PATCH]" in build
     assert "--platform PLATFORM uv --python-platform" in build
+    assert "--app-dir APP" in build
+    assert "--public-dir PUBLIC" in build

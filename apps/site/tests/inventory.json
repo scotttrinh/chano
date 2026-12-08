@@ -212,14 +212,16 @@
         "h2#why-outcomes",
         "h2#named-statuses-in-chano-status",
         "h2#envelopes-and-custom-error-formats",
+        "h2#share-an-error-format-with-recover-as",
         "h2#checked-depends-and-short-circuiting"
       ],
       "links": [],
-      "prose_sha256": "9533c3a4ddfdecf606bce188b498b1dde4e47c7710f64b2e9b470ac46de89cfc",
+      "prose_sha256": "82840770397e5348f88b6a6cfe123e7c83462d5ff70dc065e3de47a86c532b72",
       "code_sha256": [
         "29186ef44acd57c54a2c6483a4f9cee586c7685b242efd2d97c7737f12c8fb8d",
         "fec240560b63289abeea242b8cf67bf13f3a1f14617a74013d7e2f0ad9030ab7",
         "1e95a1960efa24531fa7e58282b96b3ce935dbc917aa8c368f67381b5d7a0caa",
+        "adf9f5b21999c7aec1b0fe8440ecfdf40d636be824e94d5031d4d09ef7cad4d7",
         "5883c1a92c6ddf7b430b61411c26431d0c68f1786922c3ad2bfdf2a1c09b47ee"
       ]
     },
@@ -229,6 +231,7 @@
       "h1": "Representations and layouts",
       "headings": [
         "h2#serve-html-and-json-at-the-same-url",
+        "h2#shape-json-with-a-reusable-envelope",
         "h2#wrap-a-full-page-omit-the-shell-for-a-partial-request",
         "h2#build-and-link-static-assets",
         "h2#cache-a-single-public-representation"
@@ -247,10 +250,11 @@
           "/guides/deploying-to-vercel"
         ]
       ],
-      "prose_sha256": "917d57182a1a4b2ad7b9b261021a983381ed1206f54b83cde40da36291d34b32",
+      "prose_sha256": "2f302ac58a19baffd2feac911b2784f03913dd03af35096f335814cb7b88b590",
       "code_sha256": [
         "00f096f1aef9858a9ff8995caf43ef53fd8ee1faa9957c8eefb70b45301109a9",
         "2c0c5fdb5408534097669d0c1d6aed547da111e27fb670089af78a48700a5dff",
+        "e7daaacb4b227f2403caa0e7a35d9b822666ebafd79bf9f344c8ac1f11d8f6c9",
         "fe6aa7fa8c2dc556659dea514e3690f8c98d7d658f85be72ac3057acfa3021a9",
         "e66f7cafaf7f92de405d0c20ab12da59d9507ae088d99ae4478c994cd99f9813",
         "3fc2d0057996b99eab0940d71b3ebbce07a33a31b59f8bbae12c346b5cf6a84e"
@@ -269,6 +273,10 @@
       ],
       "links": [
         [
+          "build directory flags",
+          "/reference/configuration-and-cli#chano-build"
+        ],
+        [
           "registered workflow triggers",
           "/guides/application-structure"
         ],
@@ -281,7 +289,7 @@
           "https://vercel.com/docs/cli"
         ]
       ],
-      "prose_sha256": "7055a590f3eac95a57c6ce0b1c5fdb7fab8bd01acf5452fbcc9b3b7004f78f8f",
+      "prose_sha256": "bec36a753a7edac1534d708d9d6dfa031fe522d02eb279e44f5089387a9bd95e",
       "code_sha256": [
         "69d1f89cdda433d8a90a2124f4d554f767de843176c3a56ebb1849845ac3614f",
         "57c50e4376b3a894eeeaeca4bc6635f5c40ca37ba8f1800f3ff0f54d63763632",
@@ -338,13 +346,14 @@
         "h3#cross-origin-protection",
         "h3#guards",
         "h3#recover",
+        "h3#unmatched-paths",
         "h3#wrap",
         "h2#private-vercel-primitive-files",
         "h3#queue-py-vercel-queues",
         "h3#schedule-py-vercel-schedules"
       ],
       "links": [],
-      "prose_sha256": "292df15d867bfe529552d953d782bffab08d68bc51d447e8ecf83fc9dc022204",
+      "prose_sha256": "20e7e778306570ad7bbd37815be96aa6f04c3a8e1220879b6e1675d91d9cd2dd",
       "code_sha256": [
         "e8a8a9210f12019212e48c67435a94fc3d66584fe9c15fd3a0ce16f12e4954ef",
         "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",
@@ -363,6 +372,7 @@
         "h2#parameter-markers",
         "h2#validation-with-msgspec-meta-and-models",
         "h2#body-decoding-and-coercion",
+        "h3#multipart-file-uploads",
         "h3#custom-body-decoders",
         "h3#other-input-sources",
         "h2#depends-fn",
@@ -373,12 +383,13 @@
         "h3#requestvalidationerror-errors"
       ],
       "links": [],
-      "prose_sha256": "ca3678ffd66ffe749f091fe9b0bee268ea286cbfdb5766a070e4750f5062afb1",
+      "prose_sha256": "a89f4025b44a2960b0ab17676c04891013f38abab1c962737f479bb3de8c453f",
       "code_sha256": [
         "53f2c7a67608febbd0f48ce807279072b5537f2ac4ab5d23816189e27ad6e725",
         "7e9c388a2784d260d90bb477f895929e01344855efc481ee7fcbde04892ebcd2",
         "df0740427793cca24c19aff1055f6ba3d1a4c970f403d51cdaeea5b705330db6",
         "8cc64fe2f52e77288383137c92e2e93ba7192542be038553dc61d5570de33854",
+        "2b4b1f5950a6f7e5fcd028531a8497ac2e0e7ceb710c85ee23cbfb3522a98848",
         "5ddad3080c72e87b507caa3e4eb99ffdc960b12296396ed4d61d953aab73a4b5",
         "9e55fe8a072beb02aadbc1e02cf483718fa2de32ab1d05f79a0f84252634523e",
         "e62a25dc43c029d25fc4b363487ea0c170e2636931292312400a2c28973bfee6",
@@ -435,13 +446,13 @@
           "#errors"
         ]
       ],
-      "prose_sha256": "1887fb02271454fc5744ef0df06a06e391705df06214c94abb1db5caca51b7ac",
+      "prose_sha256": "cda2dc565e26f84a9277feb33fc80c810b5d090ae7102268656aa3ccca2870c4",
       "code_sha256": [
-        "2c73feee671c7c01c2f92c4243d62ebdafa6d0042c5b3a0e8c6db1b1b43ade6b",
+        "ea17f2b8fa6be01276a60bfd423c0781e9fa960f4914ff5b5890501554083830",
         "e4d836aee3c6d888df0e71a07fb9068455cc7092f451fae2506c195ef15c218c",
         "eed7de797c4e1d2f15f1862e1f75207c30955dcf0c790735a072adc6421e3ca4",
         "1cf5351ddd8acc2e00c0fce74b8314d189a10c9e20c6ba7b8e10a21754df5bd3",
-        "567ce0123197e15f2ac148aa32699b2a8312c03ddd0b77e70e4d010921555d09",
+        "01c22301311eaa08c475eaffbd177c8461fc6fed6604695975fe99e9184feb9c",
         "a45bc677f3954bab2a57687f086725081426e5fc1473e3650acf7631d0b8d4f6",
         "67b5e91d0d047e1c2a39fe269208a03dc5e9db3df60b8c7f1edbf9b05f756458",
         "704ad09d96604266d1c2444d1c3e7450de5ca19a965646752906fa85feaa98b0"
