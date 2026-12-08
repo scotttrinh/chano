@@ -26,7 +26,6 @@ chano = { path = "../../packages/chano", editable = true }
 chano-htmx = { path = "../../packages/chano-htmx", editable = true }
 
 [tool.chano]
-multipart = true
 exclude = ["pulse.db*", "styles/", "package*.json"]
 
 # General build/dev asset hooks: compile Tailwind CSS v4 + DaisyUI v5 into public/app.css

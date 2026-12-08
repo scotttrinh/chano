@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 ALWAYS_INCLUDED: tuple[str, ...] = (
     "chano",
     "vercel-runtime",
-    "vercel",
 )
 
 
@@ -274,7 +273,7 @@ def _resolve_import_ref(
     distributions = store.by_import.get(top, ())
     if (
         target_parts in {("chano",), ("chano", "params")}
-        and "MultipartBodyDecoder" in ref.names
+        and {"MultipartBodyDecoder", "Upload"}.intersection(ref.names)
         and "python-multipart" in store.distributions
     ):
         distributions = (*distributions, "python-multipart")
@@ -398,6 +397,10 @@ def _resolve_closure_with_reasons(
     while queue:
         current = queue.popleft()
         for req in sorted(store.distributions[current].requires):
+            # Chano's multipart extra is seeded by routes and imports, not by
+            # bundling Chano itself. The store index does not retain markers.
+            if current == "chano" and req == "python-multipart":
+                continue
             if req in store.distributions and req not in visited:
                 visited.add(req)
                 parents[req] = current
@@ -426,6 +429,18 @@ def resolve_shaken_reasons(
         (name, "always included") for name in ALWAYS_INCLUDED
     ]
     seeds.extend(
+        (
+            name,
+            (
+                "required by multipart route"
+                if name == "python-multipart"
+                else "required by function"
+            )
+            + f" ({route_label})",
+        )
+        for name in spec.required_distributions
+    )
+    seeds.extend(
         (name, f"traced from {' -> '.join(chain)}") for name, chain in traced.items()
     )
     seeds.extend(
@@ -433,7 +448,19 @@ def resolve_shaken_reasons(
         for name in spec.include
     )
     seeds.extend((name, "listed in [tool.chano] include") for name in config.include)
-    return _resolve_closure_with_reasons(seeds, store)
+    sdk = store.distributions.get("vercel")
+    if sdk is not None:
+        # Bootstrap vercel.functions and its dependencies without opting into
+        # the trigger SDKs. An actual dependency on the SDK still gets its
+        # full closure through the normal trace, include, or metadata edges.
+        seeds.extend(
+            (name, "required by the Vercel runtime SDK")
+            for name in sorted(sdk.requires - {"vercel-queue", "vercel-workflow"})
+        )
+    reasons = _resolve_closure_with_reasons(seeds, store)
+    if sdk is not None:
+        reasons.setdefault(sdk.name, "always included")
+    return dict(sorted(reasons.items()))
 
 
 def resolve_distributions(

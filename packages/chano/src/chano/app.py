@@ -38,6 +38,7 @@ from chano._boundary import (
 from chano._boundary import (
     Wrap as Wrap,
 )
+from chano._multipart import MULTIPART
 from chano._paths import _compile_path, _iter_path_params
 from chano._pipeline import CompiledRoute, RouteEndpoint, _ErrorScope, serve
 from chano._recovery import render_not_found, to_response
@@ -46,6 +47,7 @@ from chano.openapi import openapi_info, openapi_schema, swagger_html
 from chano.params import (
     BodyDecoder,
     CallPlan,
+    MultipartBodyDecoder,
     _is_async,
     build_body_decoders,
 )
@@ -381,34 +383,43 @@ class Chano:
             handler, route_file=_route_file or path, method=", ".join(methods)
         )
         chain = tuple(boundaries)
-        endpoint = RouteEndpoint(
-            plan=CallPlan.compile(
-                handler, path_params=path_params, guards=[b.guards for b in chain]
-            ),
-            representations=tuple(
-                BoundRepresentation(
-                    rep,
-                    view_endpoint=CallPlan.compile(
-                        rep.view, path_params=path_params, leading=1
-                    )
-                    if rep.view is not None
-                    else None,
-                    shape_endpoint=CallPlan.compile(
-                        rep.shape, path_params=path_params, leading=1
-                    )
-                    if rep.shape is not None
-                    else None,
+        plan = CallPlan.compile(
+            handler, path_params=path_params, guards=[b.guards for b in chain]
+        )
+        representations = tuple(
+            BoundRepresentation(
+                rep,
+                view_endpoint=CallPlan.compile(
+                    rep.view, path_params=path_params, leading=1
                 )
-                for rep in declared_representations(handler)
-            ),
+                if rep.view is not None
+                else None,
+                shape_endpoint=CallPlan.compile(
+                    rep.shape, path_params=path_params, leading=1
+                )
+                if rep.shape is not None
+                else None,
+            )
+            for rep in declared_representations(handler)
+        )
+        decoders = self.body_decoders
+        if not isinstance(decoders.get(MULTIPART), MultipartBodyDecoder) and (
+            plan.needs_multipart
+            or any(
+                renderer.needs_multipart
+                for rep in representations
+                if (renderer := rep.renderer) is not None
+            )
+        ):
+            decoders = {**decoders, MULTIPART: MultipartBodyDecoder()}
+        endpoint = RouteEndpoint(
+            plan=plan,
+            decoders=decoders,
+            representations=representations,
             cached=cached,
             skip_accept=skip_accept,
             may_return_raw=may_return_raw(handler),
         )
-        endpoint.plan.require_body_decoders(self.body_decoders)
-        for representation in endpoint.representations:
-            if (renderer := representation.renderer) is not None:
-                renderer.require_body_decoders(self.body_decoders)
         route = self._compiled_routes.get(path)
         if route is None:
             errors = _ErrorScope()

@@ -42,7 +42,10 @@ def test_pulse_unmatched_and_built_404(tmp_path, pulse_app, offline_build):
     (root / "pyproject.toml").write_text(config.split("[[tool.chano.assets]]", 1)[0])
 
     # A separate process isolates SQLStruct's global table registry.
-    options = offline_build(make_dist("vercel-queue", "vercel/queue"))
+    options = offline_build(
+        make_dist("vercel-queue", "vercel/queue")
+        | make_dist("python-multipart", "python_multipart")
+    )
     result = subprocess.run(
         [
             sys.executable,

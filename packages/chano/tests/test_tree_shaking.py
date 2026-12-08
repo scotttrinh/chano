@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from chano import create_app
+from chano._errors import BuildFailedError
+from chano.build import build
 from tests.helpers import HOST_PYTHON, invoke, make_client
 from tests.helpers import project as make_project
 
@@ -313,6 +315,31 @@ def test_disabling_tree_shaking_keeps_unreferenced_workspace_packages(tree_works
     ]
 
 
+def test_build_fails_when_a_multipart_route_has_no_parser_distribution(
+    tmp_path, isolated_project_imports, offline_build
+):
+    project = make_project(
+        tmp_path,
+        {
+            "pyproject.toml": "",
+            "app/route.py": """
+                from typing import Annotated
+                from chano import Body
+
+                def POST(
+                    data: Annotated[
+                        dict[str, str], Body(media_types=("multipart/form-data",))
+                    ],
+                ):
+                    return data
+            """,
+        },
+    )
+    with pytest.raises(BuildFailedError, match="requires 'python-multipart'") as exc:
+        build(project, **offline_build())
+    assert exc.value.hint == 'Install "chano[multipart]" as a project dependency.'
+
+
 @pytest.mark.slow
 def test_multipart_decoder_is_traced_and_works_in_dev_and_built_mode(
     tmp_path, isolated_project_imports
@@ -330,9 +357,6 @@ def test_multipart_decoder_is_traced_and_works_in_dev_and_built_mode(
 
                 [tool.uv.sources]
                 chano = {{path = {json.dumps(str(chano))}}}
-
-                [tool.chano]
-                multipart = true
             """,
             "app/upload/route.py": """
                 from chano import Upload
@@ -341,6 +365,33 @@ def test_multipart_decoder_is_traced_and_works_in_dev_and_built_mode(
                     return {
                         "title": title, "files": [f.content.decode() for f in files],
                     }
+            """,
+            "app/plain/route.py": """
+                from typing import Annotated
+                from chano import Body, after
+
+                def POST(data: Annotated[dict[str, str], Body()]):
+                    after(lambda: None)
+                    return data
+            """,
+            "app/bundled/boundary.py": """
+                from chano import Boundary
+
+                boundary = Boundary(bundle=True)
+            """,
+            "app/bundled/form/route.py": """
+                from typing import Annotated
+                from chano import Body
+
+                def POST(
+                    data: Annotated[
+                        dict[str, str], Body(media_types=("multipart/form-data",))
+                    ],
+                ):
+                    return data
+            """,
+            "app/bundled/plain/route.py": """
+                from app.plain.route import POST
             """,
             "app/manual/route.py": """
                 from chano.params import MultipartBodyDecoder
@@ -370,8 +421,26 @@ def test_multipart_decoder_is_traced_and_works_in_dev_and_built_mode(
     )
     assert explained.returncode == 0, explained.stderr
     assert re.search(r"python-multipart.*app/manual/route\.py", explained.stdout)
+    explained = subprocess.run(
+        [*command, "--explain", "upload"], cwd=project, capture_output=True, text=True
+    )
+    assert explained.returncode == 0, explained.stderr
+    assert re.search(
+        r"python-multipart.*required by multipart route.*app/upload/route\.py",
+        explained.stdout,
+    )
     built = subprocess.run(command, cwd=project, capture_output=True, text=True)
     assert built.returncode == 0, built.stderr
+
+    def parser_in(function):
+        return (
+            output / "functions" / f"{function}.func" / "_vendor/python_multipart"
+        ).is_dir()
+
+    assert parser_in("upload")
+    assert parser_in("_bundles/bundled")
+    assert parser_in("manual")
+    assert not parser_in("plain")
 
     dev = make_client(create_app(project / "app"))
     body = (
@@ -403,3 +472,36 @@ def test_multipart_decoder_is_traced_and_works_in_dev_and_built_mode(
         == built
         == {"type": "array", "items": {"type": "string", "format": "binary"}}
     )
+
+    form = (
+        '--example\r\nContent-Disposition: form-data; name="title"\r\n\r\nTea\r\n'
+        "--example--\r\n"
+    )
+    for function, path, code in [
+        ("_bundles/bundled", "/bundled/form", 200),
+        ("_bundles/bundled", "/bundled/plain", 415),
+        ("plain", "/plain", 415),
+    ]:
+        local = dev("POST", path, headers=headers, content=form)
+        prod = invoke(output, function, path, method="POST", headers=headers, body=form)
+        assert local.status_code == prod["statusCode"] == code
+        assert local.json() == json.loads(prod["body"])
+        if code == 200:
+            assert local.json() == {"title": "Tea"}
+
+    json_headers = {"content-type": "application/json"}
+    data = '{"title":"Tea"}'
+    local = dev("POST", "/plain", headers=json_headers, content=data)
+    prod = invoke(
+        output, "plain", "/plain", method="POST", headers=json_headers, body=data
+    )
+    assert local.status_code == prod["statusCode"] == 200
+    assert local.json() == json.loads(prod["body"]) == {"title": "Tea"}
+
+    for spec in [
+        dev("GET", "/openapi.json").json(),
+        json.loads((output / "static/openapi.json").read_bytes()),
+    ]:
+        for path in ("/plain", "/bundled/plain"):
+            content = spec["paths"][path]["post"]["requestBody"]["content"]
+            assert "multipart/form-data" not in content

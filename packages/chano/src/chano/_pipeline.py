@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from chano._boundary import Boundary, CallNext, Wrap
+from chano._multipart import MULTIPART
 from chano._recovery import ErrorContext, _recover_rules, _RecoverRule, to_response
 from chano.layouts import BoundLayout, apply_layouts_to_response, bind_layout
-from chano.params import BodyDecoder, CallPlan
+from chano.params import BodyDecoder, CallPlan, _parse_media_type
 from chano.representations import (
     BoundRepresentation,
     merge_vary,
@@ -26,7 +27,7 @@ from chano.responses import (
     is_bodyless_status,
 )
 from chano.security import CrossOrigin
-from chano.status import MethodNotAllowed, NotAcceptable
+from chano.status import MethodNotAllowed, NotAcceptable, UnsupportedMediaType
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class _ErrorScope:
 @dataclass(frozen=True)
 class RouteEndpoint:
     plan: CallPlan
+    decoders: Mapping[str, BodyDecoder]
     representations: tuple[BoundRepresentation, ...] = ()
     cached: bool = False
     skip_accept: bool = False
@@ -220,6 +222,11 @@ async def _endpoint_call(
             raise failure
         if rejection is not None and not endpoint.may_return_raw:
             raise rejection
+        if (
+            MULTIPART not in body_decoders
+            and _parse_media_type(request.headers.get("content-type")) == MULTIPART
+        ):
+            raise UnsupportedMediaType(f"Unsupported media type: {MULTIPART}")
         result = await endpoint.plan.call(
             request=request,
             cache=request._dependency_cache,
@@ -300,7 +307,11 @@ async def serve(
         )
         accept_consulted |= negotiation.accept_consulted
         response = await _endpoint_call(
-            route, endpoint, negotiation, incoming, body_decoders
+            route,
+            endpoint,
+            negotiation,
+            incoming,
+            endpoint.decoders if endpoint is not None else body_decoders,
         )
         return finalize(response)
 
@@ -310,7 +321,9 @@ async def serve(
             wrapper,
             call,
             errors,
-            body_decoders,
+            initial_endpoint.decoders
+            if initial_endpoint is not None
+            else body_decoders,
             finalize,
             force_full=initial_endpoint is not None and initial_endpoint.cached,
         )

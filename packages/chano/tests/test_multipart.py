@@ -19,8 +19,10 @@ from chano import (
     Depends,
     MultipartBodyDecoder,
     Query,
+    Representation,
     Upload,
 )
+from chano.status import OK
 from tests.helpers import make_client, simulate_missing_packages
 
 BOUNDARY = b"upload-fixture"
@@ -49,7 +51,7 @@ def multipart(*fields: bytes) -> bytes:
 
 
 def make_upload_client(decoder: MultipartBodyDecoder | None = None):
-    app = Chano(body_decoders=[decoder or MultipartBodyDecoder()])
+    app = Chano(body_decoders=[decoder] if decoder is not None else [])
 
     def upload(file: Upload | None = None) -> Upload | None:
         return file
@@ -59,7 +61,7 @@ def make_upload_client(decoder: MultipartBodyDecoder | None = None):
 
 
 def test_named_and_repeated_uploads_bind_alongside_coerced_form_fields():
-    app = Chano(body_decoders=[MultipartBodyDecoder()])
+    app = Chano()
 
     def POST(
         title: str,
@@ -151,7 +153,7 @@ class DatagramPydantic(BaseModel):
 
 @pytest.mark.parametrize("model", [Datagram, DatagramData, DatagramPydantic])
 def test_upload_models_keep_distinct_json_and_multipart_schema(model):
-    app = Chano(body_decoders=[MultipartBodyDecoder()])
+    app = Chano()
 
     def POST(data: Any) -> dict[str, Any]:
         return {
@@ -191,7 +193,7 @@ def test_upload_models_keep_distinct_json_and_multipart_schema(model):
 
 
 def test_non_embedded_upload_and_optional_empty_form():
-    app = Chano(body_decoders=[MultipartBodyDecoder()])
+    app = Chano()
 
     def POST(file: Annotated[Upload, Body()]) -> Upload:
         return file
@@ -212,29 +214,59 @@ def test_non_embedded_upload_and_optional_empty_form():
     assert response.json() is None
 
 
-@pytest.mark.parametrize(
-    "annotation",
-    [Upload, Upload | None, list[Upload], Datagram, DatagramData, DatagramPydantic],
-)
-def test_upload_requires_registration_for_endpoint_dependency_and_guard(annotation):
-    def consumes(file):
-        return None
+@pytest.mark.parametrize("source", ["dependency", "guard", "view", "shape"])
+def test_upload_inputs_enable_multipart_outside_the_handler(source):
+    app = Chano()
+    seen: list[str] = []
 
-    consumes.__annotations__["file"] = annotation
+    def consumes(file: Upload) -> str:
+        name = file.filename
+        assert name is not None
+        seen.append(name)
+        return name
 
-    def dependent(value: object = Depends(consumes)):
+    def dependent(value: str = Depends(consumes)) -> str:
         return value
 
-    def guarded():
-        return None
+    def view(data: str, file: Upload) -> str:
+        return f"{data}:{consumes(file)}"
 
-    for handler, boundaries in [
-        (consumes, ()),
-        (dependent, ()),
-        (guarded, (Boundary(guards=[consumes]),)),
-    ]:
-        with pytest.raises(TypeError, match="MultipartBodyDecoder"):
-            Chano().add_route("/", handler, ["POST"], boundaries=boundaries)
+    def shape(data: str, file: Upload) -> dict[str, str]:
+        return {data: consumes(file)}
+
+    def handler() -> str:
+        return "ok"
+
+    def represented() -> OK[str]:
+        return OK("ok")
+
+    if source == "dependency":
+        app.add_route("/", dependent, ["POST"])
+    elif source == "guard":
+        app.add_route("/", handler, ["POST"], boundaries=[Boundary(guards=[consumes])])
+    elif source == "view":
+        app.add_route("/", Representation("text/plain", view)(represented), ["POST"])
+    else:
+        app.add_route(
+            "/", Representation("application/json", shape=shape)(represented), ["POST"]
+        )
+
+    client = make_client(app)
+    response = client(
+        "POST",
+        "/",
+        headers=HEADERS,
+        content=multipart(field("file", b"x", b'; filename="evidence.txt"')),
+    )
+    assert response.status_code == 200, response.text
+    assert seen == ["evidence.txt"]
+    content = client("GET", "/openapi.json").json()["paths"]["/"]["post"][
+        "requestBody"
+    ]["content"]
+    assert content["multipart/form-data"]["schema"]["properties"]["file"] == {
+        "type": "string",
+        "format": "binary",
+    }
 
 
 def test_importing_chano_does_not_load_the_parser():
@@ -248,15 +280,71 @@ def test_importing_chano_does_not_load_the_parser():
     )
 
 
-def test_body_schema_has_no_multipart_without_opt_in():
+def test_explicit_body_media_type_enables_multipart_for_only_one_operation():
     app = Chano()
 
-    def POST(body: Annotated[dict[str, str], Body()]) -> dict[str, str]:
+    def form(
+        body: Annotated[dict[str, str], Body(media_types=("multipart/form-data",))],
+    ) -> dict[str, str]:
         return body
 
-    app.add_route("/upload", POST, ["POST"])
-    content = app.openapi()["paths"]["/upload"]["post"]["requestBody"]["content"]
-    assert set(content) == {"application/json", "application/x-www-form-urlencoded"}
+    def plain(body: Annotated[dict[str, str], Body()]) -> dict[str, str]:
+        return body
+
+    def no_body() -> str:
+        return "ok"
+
+    app.add_route("/form", form, ["POST"])
+    app.add_route("/form", plain, ["PUT"])
+    app.add_route("/plain", plain, ["POST"])
+    app.add_route("/no-body", no_body, ["POST"])
+    client = make_client(app)
+    payload = multipart(field("title", b"Tea"))
+    response = client("POST", "/form", headers=HEADERS, content=payload)
+    assert response.status_code == 200, response.text
+    assert response.json() == {"title": "Tea"}
+    for method, path in [("PUT", "/form"), ("POST", "/plain"), ("POST", "/no-body")]:
+        response = client(method, path, headers=HEADERS, content=payload)
+        assert response.status_code == 415, response.text
+    assert client("POST", "/form", json={"title": "Tea"}).status_code == 415
+    paths = client("GET", "/openapi.json").json()["paths"]
+    assert set(paths["/form"]["post"]["requestBody"]["content"]) == {
+        "multipart/form-data"
+    }
+    for path, method in [("/form", "put"), ("/plain", "post")]:
+        assert set(paths[path][method]["requestBody"]["content"]) == {
+            "application/json",
+            "application/x-www-form-urlencoded",
+        }
+    assert "requestBody" not in paths["/no-body"]["post"]
+
+
+def test_explicit_multipart_decoder_overrides_limits_and_enables_all_operations():
+    app = Chano(body_decoders=[MultipartBodyDecoder(max_parts=1)])
+
+    def upload(file: Upload) -> str | None:
+        return file.filename
+
+    def plain(body: Annotated[dict[str, str], Body()]) -> dict[str, str]:
+        return body
+
+    app.add_route("/upload", upload, ["POST"])
+    app.add_route("/plain", plain, ["POST"])
+    client = make_client(app)
+    text = field("title", b"Tea")
+    attachment = field("file", b"x", b'; filename="evidence.txt"')
+    for path, part, expected in [
+        ("/upload", attachment, "evidence.txt"),
+        ("/plain", text, {"title": "Tea"}),
+    ]:
+        response = client("POST", path, headers=HEADERS, content=multipart(part))
+        assert response.status_code == 200, response.text
+        assert response.json() == expected
+        response = client("POST", path, headers=HEADERS, content=multipart(part, part))
+        assert response.status_code == 422, response.text
+        assert "Too many multipart parts" in response.json()["detail"][0]["msg"]
+    paths = client("GET", "/openapi.json").json()["paths"]
+    assert "multipart/form-data" in paths["/plain"]["post"]["requestBody"]["content"]
 
 
 def test_import_is_optional_and_missing_parser_names_the_extra(monkeypatch, capsys):

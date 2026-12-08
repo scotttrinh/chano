@@ -14,6 +14,10 @@ A model remains a body input when its annotation allows `None`; a default makes 
 
 ## Bodies and responses
 
+An [[packages/chano/src/chano/_multipart.py#Upload|upload input]] or [[packages/chano/src/chano/params.py#Body|explicit multipart body media type]] enables buffered multipart for that operation, including when a guard, dependency, or renderer declares the input.
+
+OpenAPI and build dependency selection use the same endpoint policy. Installing the parser extra alone does not enable it for siblings. Registering a [[packages/chano/src/chano/params.py#MultipartBodyDecoder|multipart decoder]] on the app opts every route in and sets the limits. This decoder implements [[packages/chano/src/chano/params.py#FieldsBodyDecoder|field decoding]] so multiple inputs can share the form.
+
 [[packages/chano/src/chano/requests.py#Request#stream|Streaming an upload]] consumes it once without buffering. If [[packages/chano/src/chano/requests.py#Request#body|the buffered body]] is read first, later reads can replay it. Choose one owner for an unbuffered stream; a dependency that consumes it cannot leave the original chunks for the handler.
 
 A plain return value defaults to JSON. An [[packages/chano/src/chano/responses.py#Outcome|outcome]] carries a status and typed payload; a [[packages/chano/src/chano/responses.py#Failure|failure]] can be raised or returned and enters route recovery. A raw [[packages/chano/src/chano/responses.py#Response|response]] controls its own body and headers. [[packages/chano/src/chano/responses.py#StreamingResponse|Streaming responses]] send iterator chunks as they arrive and close the producer on disconnect; [[packages/chano/src/chano/responses.py#SSEResponse|server-sent events]] add event framing and optional keepalives. [[packages/chano/src/chano/app.py#after|Post-response work]] is request-scoped: local execution drains callbacks; deployed functions register them with Vercel rather than changing the client response.

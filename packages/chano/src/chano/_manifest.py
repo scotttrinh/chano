@@ -25,7 +25,6 @@ class RoutesFunction(FunctionManifest, tag="routes"):
     routes: list[ResolvedRoute]
     app_path: str
     base_path: str
-    multipart: bool = False
 
 
 class QueueFunction(FunctionManifest, tag="queue"):

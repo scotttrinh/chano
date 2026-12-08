@@ -548,15 +548,17 @@ class CallPlan:
             request_input.fields.append(field)
         return list(inputs.values())
 
-    def require_body_decoders(self, decoders: Mapping[str, BodyDecoder]) -> None:
-        if isinstance(decoders.get(MULTIPART), MultipartBodyDecoder):
-            return
-        for field in self._walk():
-            if isinstance(field, Field) and _contains_upload(field.annotation):
-                raise TypeError(
-                    f"parameter {field.name!r} uses Upload; register "
-                    "MultipartBodyDecoder in Chano(body_decoders=[...])"
-                )
+    @property
+    def needs_multipart(self) -> bool:
+        """Whether this callable, its dependencies, or its guards use multipart."""
+        return any(
+            isinstance(field, Field)
+            and (
+                _contains_upload(field.annotation)
+                or (field.source == "body" and MULTIPART in (field.media_types or ()))
+            )
+            for field in self._walk()
+        )
 
     def security_schemes(self) -> Iterator[HTTPBearer]:
         """Every credential scheme used here, by a dependency or a guard."""
@@ -992,9 +994,10 @@ class FormBodyDecoder:
 
 
 class MultipartBodyDecoder:
-    """Opt-in buffered decoder for ``multipart/form-data``.
+    """Buffered decoder for ``multipart/form-data``; requires ``chano[multipart]``.
 
-    Install ``chano[multipart]`` and register this decoder on the app.
+    Upload inputs and explicit multipart body media types enable it per endpoint.
+    Register an instance on the app to override the limits and enable it globally.
     """
 
     media_type = MULTIPART

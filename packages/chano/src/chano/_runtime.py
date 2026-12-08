@@ -17,7 +17,6 @@ from chano._manifest import (
 )
 from chano._prerender import snapshot_app
 from chano.app import AfterBackend, ASGIApp
-from chano.params import MultipartBodyDecoder
 from chano.queues import create_queue_app
 from chano.routing import create_resolved_app
 from chano.schedules import create_schedule_app
@@ -42,7 +41,6 @@ def load(manifest_path: str | Path) -> ASGIApp:
                 manifest.routes,
                 base_path=manifest.base_path,
                 after_backend=_DEPLOYED_AFTER_BACKEND,
-                body_decoders=(MultipartBodyDecoder(),) if manifest.multipart else (),
             )
         case QueueFunction():
             return create_queue_app(

@@ -671,10 +671,12 @@ def _request_body_schema(
     # Each whole-body field decodes the entire body; embedded ones are keys
     # of one JSON object. A request must satisfy all of them at once.
     parts: list[dict[str, Any]] = []
-    embedded: list[RequestInput] = []
+    embedded: dict[str, RequestInput] = {}
     for field in body:
         if field.embed or (multipart and all(map(_is_named_upload, field.annotations))):
-            embedded.append(field)
+            embedded.setdefault(field.alias, RequestInput([])).fields.extend(
+                field.fields
+            )
         elif (
             part := _input_schema(field, components, multipart=multipart)
         ) not in parts:
@@ -685,9 +687,9 @@ def _request_body_schema(
                 "type": "object",
                 "properties": {
                     f.alias: _input_schema(f, components, multipart=multipart)
-                    for f in embedded
+                    for f in embedded.values()
                 },
-                "required": [f.alias for f in embedded if f.required],
+                "required": [f.alias for f in embedded.values() if f.required],
             }
         )
     return parts[0] if len(parts) == 1 else {"allOf": parts}
@@ -834,7 +836,6 @@ def _operation(
     components: dict[str, Any],
     security_schemes: dict[str, Any],
     recover: Sequence[_RecoverRule],
-    decoders: Mapping[str, BodyDecoder],
     path_names: Sequence[str],
 ) -> dict[str, Any]:
     info = openapi_info(endpoint.plan.func)
@@ -842,18 +843,23 @@ def _operation(
     operation = _operation_metadata(method, path, info, doc)
 
     fields = endpoint.plan.request_inputs()
-    if path_names:
-        fields.extend(
-            field
-            for rep in endpoint.representations
-            if (shape := rep.shape_endpoint) is not None
-            for field in shape.request_inputs()
-            if field.source == "path"
-        )
+    for rep in endpoint.representations:
+        renderer = rep.renderer
+        if renderer is None:
+            continue
+        include_paths = rep.shape_endpoint is not None and bool(path_names)
+        include_body = renderer.needs_multipart
+        if include_paths or include_body:
+            fields.extend(
+                field
+                for field in renderer.request_inputs()
+                if (include_paths and field.source == "path")
+                or (include_body and field.source == "body")
+            )
     if parameters := _operation_parameters(fields, components, path_names):
         operation["parameters"] = parameters
     if (
-        request_body := _operation_request_body(fields, components, decoders)
+        request_body := _operation_request_body(fields, components, endpoint.decoders)
     ) is not None:
         operation["requestBody"] = request_body
 
@@ -933,7 +939,6 @@ def openapi_schema(app: Chano) -> dict[str, Any]:
                 components,
                 security_schemes,
                 app._route_errors[path].recover,
-                app.body_decoders,
                 names,
             )
             path_item[method.lower()] = operation

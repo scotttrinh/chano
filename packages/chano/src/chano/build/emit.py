@@ -231,7 +231,9 @@ def _emit_staged(
                 f"Function {spec.name!r} requires {names} in the build "
                 "dependency store.",
                 hint=(
-                    "Add the missing package(s) to your project dependencies "
+                    'Install "chano[multipart]" as a project dependency.'
+                    if "python-multipart" in missing_required
+                    else "Add the missing package(s) to your project dependencies "
                     "(for example `vercel-queue`, `vercel-workflow`, or "
                     "`vercel>=0.10.0`)."
                 ),

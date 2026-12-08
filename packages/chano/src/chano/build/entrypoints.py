@@ -113,15 +113,13 @@ def plan_function(
     base_path: str,
     route_config: RouteConfig,
     app_path: Path,
-    *,
-    multipart: bool = False,
 ) -> FunctionSpec:
     config = base_vc_config(python) | function_settings(route_config)
     return FunctionSpec(
         name=route.function,
         routes=(route,),
         manifest=RoutesFunction(
-            [route_to_resolved(route)], app_path.as_posix(), base_path, multipart
+            [route_to_resolved(route)], app_path.as_posix(), base_path
         ),
         vc_config=config,
         trace_roots=tuple(
@@ -152,8 +150,6 @@ def plan_bundle_function(
     python: str,
     base_path: str,
     app_path: Path,
-    *,
-    multipart: bool = False,
 ) -> FunctionSpec:
     routes_tuple = tuple(member_routes)
     trace_roots = tuple(
@@ -174,7 +170,6 @@ def plan_bundle_function(
             [route_to_resolved(route) for route in routes_tuple],
             app_path.as_posix(),
             base_path,
-            multipart,
         ),
         vc_config=base_vc_config(python) | function_settings(bundle),
         trace_roots=trace_roots,

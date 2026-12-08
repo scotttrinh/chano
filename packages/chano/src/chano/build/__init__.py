@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from chano._discovery import AppDiscoveryCache
+from chano._multipart import MULTIPART
 from chano._vendor import (
     DEFAULT_PLATFORM,
     DEFAULT_PYTHON,
@@ -186,6 +187,20 @@ def _assemble_plan(
     names: NameTable,
 ) -> BuildPlan:
     functions = _assemble_functions(layout, config, routes, names, target.python)
+    multipart_paths = {
+        path
+        for path, _, endpoints in app.routes
+        if any(MULTIPART in endpoint.decoders for endpoint in endpoints.values())
+    }
+    functions = tuple(
+        replace(
+            spec,
+            required_distributions=(*spec.required_distributions, "python-multipart"),
+        )
+        if any(route.url_path in multipart_paths for route in spec.routes)
+        else spec
+        for spec in functions
+    )
     if names.snapshot is not None:
         functions = (
             *functions,
@@ -266,7 +281,6 @@ def _assemble_functions(
                     config.base_path,
                     function.config,
                     layout.app_path,
-                    multipart=config.multipart,
                 )
             )
         elif (bundle := bundles.get(route)) is not None:
@@ -280,7 +294,6 @@ def _assemble_functions(
                     python,
                     config.base_path,
                     layout.app_path,
-                    multipart=config.multipart,
                 )
             )
     return tuple(functions)

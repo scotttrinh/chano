@@ -25,7 +25,6 @@ exclude = ["scratch/", "!.env.example"]
 | `tree_shake` | `bool` | `True` | Bundle only traced distributions per function (`False` bundles all dependencies) |
 | `include` | `list[str]` | `[]` | Python distribution names (and their dependencies) bundled into every function |
 | `exclude` | `list[str]` | `[]` | Ordered gitignore-style patterns for project files in function payloads |
-| `multipart` | `bool` | `False` | Enable buffered `multipart/form-data` decoding; requires the `chano[multipart]` extra |
 
 `include` and `exclude` are not opposites: `include` names Python distributions, while `exclude` matches files relative to the project root.
 

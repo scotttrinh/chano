@@ -150,12 +150,12 @@ The form above returns `{"name":"Tea","quantity":2}`. Sending JSON to this handl
 
 ### Multipart file uploads
 
-Install the `chano[multipart]` extra and register `MultipartBodyDecoder()` to accept `multipart/form-data`:
+Install the `chano[multipart]` extra and declare an `Upload` input to enable `multipart/form-data` for that operation:
 
 ```python
-from chano import Chano, MultipartBodyDecoder, Upload
+from chano import Chano, Upload
 
-app = Chano(body_decoders=[MultipartBodyDecoder()])
+app = Chano()
 
 
 def upload(title: str, file: Upload, attachments: list[Upload]):
@@ -165,11 +165,11 @@ def upload(title: str, file: Upload, attachments: list[Upload]):
 app.add_route("/upload", upload, ["POST"])
 ```
 
-For file-based projects using `chano dev` and `chano build`, set `multipart = true` under `[tool.chano]` in `pyproject.toml` instead. Installing the extra alone does not enable the decoder. A route that declares an `Upload` without the decoder fails when it is loaded.
+This works in file-based routes with `chano dev` and `chano build`, too. Chano infers multipart from an `Upload` input (including in dependencies, guards, views, and shapes) or a `Body` marker that lists `multipart/form-data` in `media_types`. Installing the extra alone does not enable multipart for other operations.
 
 An `Upload` contains `filename`, `content_type`, and `content` (the raw bytes). Never trust the client-supplied filename or media type. Use `Upload | None = None` for an optional file and `list[Upload]` for repeated fields. Uploads also work as fields of a body model. Alongside a named upload, unmarked parameters that would otherwise be query parameters become form fields; use `Query()` for actual query parameters. Text fields use the same coercion as URL-encoded forms. `Body(alias=...)` renames a field. A lone upload explicitly marked with `Body()` without an alias accepts a single file field under any name. Use `Body(media_types=("multipart/form-data",))` to restrict accepted media types.
 
-This decoder buffers the complete request. Its default limits are 20 MiB per body, 128 parts, and 16 KiB of headers per part. Override `max_body_bytes`, `max_parts`, and `max_header_bytes` when constructing the decoder. The hosting platform can impose a lower request limit. Nested multipart, invalid UTF-8 in text fields, and unsupported transfer encodings return 422. For larger or streaming uploads, read from `request.stream()` yourself.
+This decoder buffers the complete request. Its default limits are 20 MiB per body, 128 parts, and 16 KiB of headers per part. To change `max_body_bytes`, `max_parts`, or `max_header_bytes`, pass a configured `MultipartBodyDecoder(...)` in `Chano(body_decoders=[...])`. This overrides the inferred decoder and enables multipart for the whole app. The hosting platform can impose a lower request limit. Nested multipart, invalid UTF-8 in text fields, and unsupported transfer encodings return 422. To handle multipart without buffering it in Chano, opt in with an app-level multipart decoder, then read from `request.stream()` instead of declaring a body parameter.
 
 ### Custom body decoders
 
